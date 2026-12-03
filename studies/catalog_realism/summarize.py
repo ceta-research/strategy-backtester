@@ -82,11 +82,37 @@ def baseline_slice(res, start_epoch):
 
 
 def noise_floor(rows):
-    """Per metric, the largest move either placebo makes against B."""
-    b = rows["B"]
-    return {k: max((abs(rows[p][k] - b[k]) for p in ("PL7", "PLM")
-                    if p in rows and rows[p].get(k) is not None and b.get(k) is not None), default=0.0)
+    """Per metric, the largest move a change with no realism content makes: either placebo against B, and W
+    against B-slice (the same data and dates, started fresh instead of carrying B's portfolio in)."""
+    pairs = [(p, "B") for p in ("PL7", "PLM")] + [("W", "B-slice")]
+    return {k: max((abs(rows[a][k] - rows[b][k]) for a, b in pairs
+                    if a in rows and b in rows and rows[a].get(k) is not None and rows[b].get(k) is not None),
+                   default=0.0)
             for k in list(THRESHOLDS) + ["total_trades"]}
+
+
+def moved_split(base_orders, new_orders, max_hold_days):
+    """Orders whose exit moved, split by whether the base exit was the max-hold exit."""
+    key = ["instrument", "entry_epoch", "entry_config_ids", "exit_config_ids"]
+    j = base_orders.join(new_orders.select(key + [pl.col("exit_epoch").alias("new_exit")]), on=key)
+    moved = j.filter(pl.col("exit_epoch") != pl.col("new_exit"))
+    held = moved.filter(pl.col("exit_epoch") - pl.col("entry_epoch") >= max_hold_days * arms.DAY).height
+    return {"moved_max_hold": held, "moved_other": moved.height - held}
+
+
+def jump_exits(trades, events):
+    """Trades that exit on the bar a raw split jump lands on: a fake crash read as a real one."""
+    jumps = set(zip(events["symbol"].to_list(), events["jump_epoch"].to_list()))
+    return [t for t in trades if ((t.get("symbol") or "").split(":")[-1], t["exit_epoch"]) in jumps]
+
+
+def entries_after_jump(trades, events, days=10):
+    """Trades entered within `days` calendar days after a raw split jump: a fake dip or reset read as a signal."""
+    by_symbol = {}
+    for sym, jump in zip(events["symbol"].to_list(), events["jump_epoch"].to_list()):
+        by_symbol.setdefault(sym, []).append(jump)
+    return [t for t in trades if any(0 < t["entry_epoch"] - j <= days * arms.DAY
+                                     for j in by_symbol.get((t.get("symbol") or "").split(":")[-1], []))]
 
 
 def material(base, row, floor):
@@ -146,7 +172,7 @@ def _read_cached(cache_dir, key, columns=None):
     return pl.read_parquet(path, columns=columns) if os.path.exists(path) else None
 
 
-def strategy_summary(strategy, arm_runs, cache_dir, splits, slip_ref):
+def strategy_summary(strategy, arm_runs, cache_dir, splits, slip_ref, runs_dir=""):
     rows, checks = {}, {}
     for arm, run in arm_runs.items():
         if run["result"] is None:
@@ -167,28 +193,43 @@ def strategy_summary(strategy, arm_runs, cache_dir, splits, slip_ref):
         if path and os.path.exists(path):
             rows[label] = metrics(json.load(open(path)))
     floor = noise_floor(rows) if "B" in rows else {}
+    untradeable_x = strategy in arms.NEXT_OPEN  # its exits fill at a close, so exits-first spends that cash at the open
     table = []
     for arm in ROW_ORDER:
         if arm not in rows:
             continue
         comp = {"W": "B-slice", "P": "B-slice", "S-after": "S-before"}.get(arm) or (
             arms.comparator(strategy, arm) if arm in arms.ARMS else None)
-        comp = None if arm in ("B", "B-slice", "S-before") else comp
+        comp = None if arm in ("B", "B-slice", "S-before", "WMIN") else comp
         base = rows.get(comp) if comp else None
         delta = {k: (rows[arm][k] - base[k]) if base and rows[arm].get(k) is not None and base.get(k) is not None
                  else None for k in METRICS}
-        table.append({"arm": arm, "what": WHAT[arm], "vs": comp, **rows[arm], "delta": delta,
-                      "material": material(base, rows[arm], floor) if base and not arm.startswith("S-") else None})
+        judged = base and arm not in ("W", "P", "S-after") and not (arm == "X" and untradeable_x)
+        what = WHAT[arm] + (" (not tradeable: close exits fund open entries)" if arm == "X" and untradeable_x else "")
+        table.append({"arm": arm, "what": what, "vs": comp, **rows[arm], "delta": delta,
+                      "material": material(base, rows[arm], floor) if judged else None})
+    for arm in ("N", "NX"):
+        if arm in arm_runs and "B" in arm_runs and "max_hold_days" in arms.load_base(strategy)["exit"]:
+            orders = [os.path.join(runs_dir, arm_runs[a]["dir"], "orders.parquet") for a in ("B", arm)]
+            if all(map(os.path.exists, orders)):
+                checks[arm]["moved_split"] = moved_split(*map(pl.read_parquet, orders),
+                                                         arms.load_base(strategy)["exit"]["max_hold_days"][0])
     crossings = {}
     b = arm_runs.get("B")
     if splits is not None and b and b["result"]:
         bars = _read_cached(cache_dir, b["meta"]["cache"]["keys"][0], ["symbol", "date_epoch", "close"])
         if bars is not None:
-            events = raw_events(bars, splits, since=arms.Y2011)
-            for arm in ("B", "A"):
+            w = b["meta"]["window"]
+            every = raw_events(bars, splits, since=w["start_epoch"] - w["prefetch_days"] * arms.DAY)
+            events = every.filter(pl.col("jump_epoch") >= arms.Y2011)
+            for arm in ("B", "A", "R"):
                 if arm in arm_runs and arm_runs[arm]["result"]:
                     crossings[arm] = crossing_trades(arm_runs[arm]["result"]["detailed"][0]["trades"], events)
+            b_trades = b["result"]["detailed"][0]["trades"]
             crossings["events_in_window"] = events.height
+            crossings["B_whole_fetch"] = {"events": every.height, "trades_spanning": len(crossing_trades(b_trades, every)),
+                                          "exits_on_jump_bar": len(jump_exits(b_trades, every)),
+                                          "entries_after_jump": len(entries_after_jump(b_trades, every))}
     window = {arm: run["meta"]["window"] for arm, run in arm_runs.items()}
     return {"strategy": strategy, "table": table, "floor": floor, "checks": checks, "crossings": crossings,
             "window": window, "engine_head": (b or {}).get("meta", {}).get("engine_head"),
@@ -222,8 +263,11 @@ def _checks(s):
     for arm in ("N", "NX", "L60", "L120", "L180"):
         vs = (c.get(arm) or {}).get("orders_vs")
         if vs:
+            split = (c.get(arm) or {}).get("moved_split")
             out.append(f"{arm} orders against B: {vs['identical']} identical, {vs['moved']} exits moved one bar to the "
-                       f"next open, {vs['other']} other, {vs['only_base']} only in B, {vs['only_new']} only in {arm}")
+                       f"next open" + (f" ({split['moved_max_hold']} max-hold exits, {split['moved_other']} stop exits)"
+                                       if split else "")
+                       + f", {vs['other']} other, {vs['only_base']} only in B, {vs['only_new']} only in {arm}")
     gaps = {arm: v["identity"] for arm, v in c.items() if v.get("identity")}
     bad = {arm: i["gap"] for arm, i in gaps.items() if not i["ok"]}
     out.append(f"Slippage identity: holds in {len(gaps) - len(bad)} of {len(gaps)} runs"
@@ -233,12 +277,17 @@ def _checks(s):
             if (v.get("order_counts") or {}).get("same_day_orders")}
     out.append(f"End-of-run force-closed trades: {eos or 'none'}. Same-day orders: {same or 'none'}.")
     for arm, hits in s["crossings"].items():
-        if arm != "events_in_window":
+        if arm in ("B", "A", "R"):
             out.append(f"{arm} trades spanning a raw split event on or after 2011-01-01: {len(hits)}"
                        + (f" ({', '.join(sorted({h['symbol'] for h in hits}))})" if hits else ""))
+    whole = s["crossings"].get("B_whole_fetch")
+    if whole:
+        out.append(f"Across B's whole fetch window: {whole['events']} raw split events; {whole['trades_spanning']} B "
+                   f"trades span one, {whole['exits_on_jump_bar']} exit on the jump bar itself, and "
+                   f"{whole['entries_after_jump']} enter within 10 days after one")
     floor = s["floor"]
     if floor:
-        out.append("Placebo floor (largest move either placebo makes against B): "
+        out.append("Noise floor (largest move either placebo makes against B, or W against B-slice): "
                    f"CAGR {_pct(floor['cagr'], True)} pp, max DD {_pct(floor['max_drawdown'], True)} pp, Sharpe "
                    f"{_num(floor['sharpe_ratio'], 2, True)}, Calmar {_num(floor['calmar_ratio'], 2, True)}, "
                    f"trades {floor['total_trades']:+.0f}")
@@ -290,7 +339,7 @@ def main(argv=None):
     a = p.parse_args(argv)
     runs = load_runs(a.runs_dir)
     splits = _read_cached(a.cache, fetch_splits.splits_key())
-    summaries = [strategy_summary(s, runs[s], a.cache, splits, a.slippage_ref)
+    summaries = [strategy_summary(s, runs[s], a.cache, splits, a.slippage_ref, a.runs_dir)
                  for s in arms.STRATEGIES if s in runs]
     with open(a.json, "w") as f:
         json.dump(summaries, f, indent=1, default=str)

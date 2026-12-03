@@ -73,3 +73,18 @@ def test_trades_spanning_a_raw_split_are_listed():
     trades = [trade(D(1), D(3), 10, 101.0, 51.0), trade(D(3), D(3) + 86400, 10, 51.0, 52.0)]
     hits = summarize.crossing_trades(trades, events)
     assert len(hits) == 1 and hits[0]["entry_epoch"] == D(1)
+    assert [t["entry_epoch"] for t in summarize.entries_after_jump(trades, events)] == [D(3)]
+    assert summarize.jump_exits([trade(D(0), D(2), 10, 100.0, 50.5)] + trades, events)[0]["exit_epoch"] == D(2)
+
+
+def test_noise_floor_counts_a_fresh_start_against_the_carried_portfolio():
+    rows = {"B": {"cagr": 0.10}, "PL7": {"cagr": 0.101}, "W": {"cagr": 0.15}, "B-slice": {"cagr": 0.18}}
+    assert summarize.noise_floor(rows)["cagr"] == pytest.approx(0.03)
+
+
+def test_moved_split_tells_max_hold_exits_from_stops():
+    base = pl.DataFrame({"instrument": ["a", "b", "c"], "entry_epoch": [0, 0, 0], "entry_config_ids": ["1"] * 3,
+                         "exit_config_ids": ["1"] * 3, "exit_epoch": [D(0) + 40 * 86400, 5 * 86400, 9 * 86400]})
+    new = base.with_columns(pl.when(pl.col("instrument") != "c").then(pl.col("exit_epoch") + 86400)
+                            .otherwise(pl.col("exit_epoch")).alias("exit_epoch"))
+    assert summarize.moved_split(base, new, 30) == {"moved_max_hold": 1, "moved_other": 1}
