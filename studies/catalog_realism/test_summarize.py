@@ -1,6 +1,4 @@
 """The summary: metrics, the baseline slice, the placebo floor, the slippage identity, raw-split crossings."""
-import io
-
 import polars as pl
 import pytest
 

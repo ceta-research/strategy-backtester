@@ -65,20 +65,8 @@ def order_counts(df):
     return {"orders": df.height, "same_day_orders": df.filter(pl.col("entry_epoch") == pl.col("exit_epoch")).height}
 
 
-def main(argv=None, provider=None):
-    p = argparse.ArgumentParser()
-    p.add_argument("strategy")
-    p.add_argument("arm")
-    p.add_argument("--out", required=True)
-    p.add_argument("--cache", required=True)
-    p.add_argument("--replay-only", action="store_true")
-    p.add_argument("--expect")
-    p.add_argument("--compare-orders")
-    a = p.parse_args(argv)
-    os.makedirs(a.out, exist_ok=True)
-    spec = arms.build(a.strategy, a.arm)
+def _initial_meta(a, spec):
     base_cfg = arms.load_base(a.strategy)
-    meta_path = os.path.join(a.out, "meta.json")
     meta = {
         "strategy": a.strategy, "arm": a.arm, "replay_only": a.replay_only,
         "config_sha256": hashlib.sha256(json.dumps(spec.cfg, sort_keys=True).encode()).hexdigest(),
@@ -93,6 +81,40 @@ def main(argv=None, provider=None):
         "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
     meta["keys_ok"] = meta["changed_keys"] == meta["expected_keys"]
+    return meta
+
+
+def _finish(a, meta, sweep, box):
+    """Save the orders, the comparisons and result.json; True when the run has a result."""
+    if box.get("orders") is not None:
+        box["orders"].write_parquet(os.path.join(a.out, "orders.parquet"))
+        meta["order_counts"] = order_counts(box["orders"])
+        if a.compare_orders:
+            meta["orders_vs"] = oracle.compare(pl.read_parquet(a.compare_orders), box["orders"], box["bars"])
+    result = os.path.join(a.out, "result.json")
+    if sweep.configs:
+        sweep.save(result, catalog=False)
+        if a.expect:
+            meta["gate"] = compare_results(result, a.expect)
+    else:
+        meta["no_result_reason"] = sweep.no_result_reason
+    return bool(sweep.configs)
+
+
+def main(argv=None, provider=None):
+    p = argparse.ArgumentParser()
+    p.add_argument("strategy")
+    p.add_argument("arm")
+    p.add_argument("--out", required=True)
+    p.add_argument("--cache", required=True)
+    p.add_argument("--replay-only", action="store_true")
+    p.add_argument("--expect")
+    p.add_argument("--compare-orders")
+    a = p.parse_args(argv)
+    os.makedirs(a.out, exist_ok=True)
+    spec = arms.build(a.strategy, a.arm)
+    meta_path = os.path.join(a.out, "meta.json")
+    meta = _initial_meta(a, spec)
     t0 = time.time()
     with ExitStack() as stack:
         stats = stack.enter_context(cache.installed(a.cache, replay_only=a.replay_only))
@@ -114,20 +136,9 @@ def main(argv=None, provider=None):
             _dump(meta_path, meta)
             raise
     meta["seconds"] = round(time.time() - t0, 1)
-    if box.get("orders") is not None:
-        box["orders"].write_parquet(os.path.join(a.out, "orders.parquet"))
-        meta["order_counts"] = order_counts(box["orders"])
-        if a.compare_orders:
-            meta["orders_vs"] = oracle.compare(pl.read_parquet(a.compare_orders), box["orders"], box["bars"])
-    result = os.path.join(a.out, "result.json")
-    if sweep.configs:
-        sweep.save(result, catalog=False)
-        if a.expect:
-            meta["gate"] = compare_results(result, a.expect)
-    else:
-        meta["no_result_reason"] = sweep.no_result_reason
+    ok = _finish(a, meta, sweep, box)
     _dump(meta_path, meta)
-    return 0 if sweep.configs else 1
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

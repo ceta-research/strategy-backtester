@@ -1,6 +1,4 @@
 """The study-time variants: the next-open stop fill patches and the fundamentals lag."""
-import copy
-
 import polars as pl
 import pytest
 

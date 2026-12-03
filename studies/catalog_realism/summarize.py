@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Tables and checks for the catalog_realism runs.
 
-Usage: summarize.py RUNS_DIR --cache DIR --md OUT.md --json OUT.json [--slippage-ref DIR]
+Usage: summarize.py RUNS_DIR --cache DIR --md OUT.md --json OUT.json [--slippage-ref DIR] [--engine-ref SHA]
 
 RUNS_DIR holds one folder per run (meta.json, result.json). For each strategy: one row per arm with the
 card metrics, the delta against the arm's comparator and whether it is material (it must clear both the
-threshold and the placebo spread), the baseline sliced from the 2011-window start, the gates, the order
+threshold and the noise floor), the baseline sliced from the 2011-window start, the gates, the order
 comparisons, the slippage identity, and the trades that span a split nse_charting_day still prints raw.
 --slippage-ref DIR/<strategy>/{before,after}.json adds the engine's slippage-in-trades change as two rows.
+--engine-ref names the engine by that commit when every run's engine/, lib/ and run.py trees match it.
 """
 import argparse
 import json
@@ -172,32 +173,33 @@ def _read_cached(cache_dir, key, columns=None):
     return pl.read_parquet(path, columns=columns) if os.path.exists(path) else None
 
 
-def strategy_summary(strategy, arm_runs, cache_dir, splits, slip_ref, runs_dir=""):
+def _rows_and_checks(strategy, arm_runs, slip_ref):
     rows, checks = {}, {}
     for arm, run in arm_runs.items():
+        m = run["meta"]
         if run["result"] is None:
-            checks[arm] = {"no_result": run["meta"].get("no_result_reason") or run["meta"].get("error")}
+            checks[arm] = {"no_result": m.get("no_result_reason") or m.get("error")}
             continue
         if arm != "G1A":
             rows[arm] = metrics(run["result"])
-        m = run["meta"]
         checks[arm] = {"identity": slippage_identity(run["result"]), "gate": m.get("gate"),
                        "orders_vs": {k: v for k, v in (m.get("orders_vs") or {}).items() if k != "examples"} or None,
                        "order_counts": m.get("order_counts"), "keys_ok": m.get("keys_ok"),
                        "lag_in_effect": m.get("lag_in_effect"), "generator_module": m.get("generator_module")}
-    w = arm_runs.get("W")
-    if "B" in arm_runs and arm_runs["B"]["result"] and w:
-        rows["B-slice"] = baseline_slice(arm_runs["B"]["result"], w["meta"]["window"]["start_epoch"])
+    w, b = arm_runs.get("W"), arm_runs.get("B")
+    if b and b["result"] and w:
+        rows["B-slice"] = baseline_slice(b["result"], w["meta"]["window"]["start_epoch"])
     for label, name in (("S-before", "before"), ("S-after", "after")):
         path = os.path.join(slip_ref, strategy, f"{name}.json") if slip_ref else None
         if path and os.path.exists(path):
             rows[label] = metrics(json.load(open(path)))
-    floor = noise_floor(rows) if "B" in rows else {}
+    return rows, checks
+
+
+def _table(strategy, rows, floor):
     untradeable_x = strategy in arms.NEXT_OPEN  # its exits fill at a close, so exits-first spends that cash at the open
     table = []
-    for arm in ROW_ORDER:
-        if arm not in rows:
-            continue
+    for arm in [a for a in ROW_ORDER if a in rows]:
         comp = {"W": "B-slice", "P": "B-slice", "S-after": "S-before"}.get(arm) or (
             arms.comparator(strategy, arm) if arm in arms.ARMS else None)
         comp = None if arm in ("B", "B-slice", "S-before", "WMIN") else comp
@@ -208,31 +210,47 @@ def strategy_summary(strategy, arm_runs, cache_dir, splits, slip_ref, runs_dir="
         what = WHAT[arm] + (" (not tradeable: close exits fund open entries)" if arm == "X" and untradeable_x else "")
         table.append({"arm": arm, "what": what, "vs": comp, **rows[arm], "delta": delta,
                       "material": material(base, rows[arm], floor) if judged else None})
-    for arm in ("N", "NX"):
-        if arm in arm_runs and "B" in arm_runs and "max_hold_days" in arms.load_base(strategy)["exit"]:
-            orders = [os.path.join(runs_dir, arm_runs[a]["dir"], "orders.parquet") for a in ("B", arm)]
-            if all(map(os.path.exists, orders)):
-                checks[arm]["moved_split"] = moved_split(*map(pl.read_parquet, orders),
-                                                         arms.load_base(strategy)["exit"]["max_hold_days"][0])
-    crossings = {}
+    return table
+
+
+def _moved_splits(strategy, arm_runs, checks, runs_dir):
+    exit_cfg = arms.load_base(strategy)["exit"]
+    if "max_hold_days" not in exit_cfg or "B" not in arm_runs:
+        return
+    for arm in [a for a in ("N", "NX") if a in arm_runs]:
+        orders = [os.path.join(runs_dir, arm_runs[a]["dir"], "orders.parquet") for a in ("B", arm)]
+        if all(map(os.path.exists, orders)):
+            checks[arm]["moved_split"] = moved_split(*map(pl.read_parquet, orders), exit_cfg["max_hold_days"][0])
+
+
+def _crossings(arm_runs, cache_dir, splits):
     b = arm_runs.get("B")
-    if splits is not None and b and b["result"]:
-        bars = _read_cached(cache_dir, b["meta"]["cache"]["keys"][0], ["symbol", "date_epoch", "close"])
-        if bars is not None:
-            w = b["meta"]["window"]
-            every = raw_events(bars, splits, since=w["start_epoch"] - w["prefetch_days"] * arms.DAY)
-            events = every.filter(pl.col("jump_epoch") >= arms.Y2011)
-            for arm in ("B", "A", "R"):
-                if arm in arm_runs and arm_runs[arm]["result"]:
-                    crossings[arm] = crossing_trades(arm_runs[arm]["result"]["detailed"][0]["trades"], events)
-            b_trades = b["result"]["detailed"][0]["trades"]
-            crossings["events_in_window"] = events.height
-            crossings["B_whole_fetch"] = {"events": every.height, "trades_spanning": len(crossing_trades(b_trades, every)),
-                                          "exits_on_jump_bar": len(jump_exits(b_trades, every)),
-                                          "entries_after_jump": len(entries_after_jump(b_trades, every))}
-    window = {arm: run["meta"]["window"] for arm, run in arm_runs.items()}
-    return {"strategy": strategy, "table": table, "floor": floor, "checks": checks, "crossings": crossings,
-            "window": window, "engine_head": (b or {}).get("meta", {}).get("engine_head"),
+    bars = (_read_cached(cache_dir, b["meta"]["cache"]["keys"][0], ["symbol", "date_epoch", "close"])
+            if splits is not None and b and b["result"] else None)
+    if bars is None:
+        return {}
+    w = b["meta"]["window"]
+    every = raw_events(bars, splits, since=w["start_epoch"] - w["prefetch_days"] * arms.DAY)
+    events = every.filter(pl.col("jump_epoch") >= arms.Y2011)
+    out = {arm: crossing_trades(arm_runs[arm]["result"]["detailed"][0]["trades"], events)
+           for arm in ("B", "A", "R") if arm in arm_runs and arm_runs[arm]["result"]}
+    b_trades = b["result"]["detailed"][0]["trades"]
+    out["events_in_window"] = events.height
+    out["B_whole_fetch"] = {"events": every.height, "trades_spanning": len(crossing_trades(b_trades, every)),
+                            "exits_on_jump_bar": len(jump_exits(b_trades, every)),
+                            "entries_after_jump": len(entries_after_jump(b_trades, every))}
+    return out
+
+
+def strategy_summary(strategy, arm_runs, cache_dir, splits, slip_ref, runs_dir=""):
+    rows, checks = _rows_and_checks(strategy, arm_runs, slip_ref)
+    floor = noise_floor(rows) if "B" in rows else {}
+    _moved_splits(strategy, arm_runs, checks, runs_dir)
+    b = arm_runs.get("B") or {}
+    return {"strategy": strategy, "table": _table(strategy, rows, floor), "floor": floor, "checks": checks,
+            "crossings": _crossings(arm_runs, cache_dir, splits),
+            "window": {arm: run["meta"]["window"] for arm, run in arm_runs.items()},
+            "engine_head": b.get("meta", {}).get("engine_head"),
             "engine_trees": [run["meta"]["engine_trees"] for run in arm_runs.values() if run["meta"].get("engine_trees")]}
 
 
