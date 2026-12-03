@@ -19,8 +19,10 @@ import polars as pl
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from engine.config_loader import (
+    SWEEP_SECTIONS,
     combinations,
     load_config,
+    sections,
     sweep_sizes,
     get_scanner_config_iterator,
     get_entry_config_iterator,
@@ -31,6 +33,7 @@ from engine.data_provider import CRDataProvider, BhavcopyDataProvider, NseCharti
 from engine import simulator
 from engine.ranking import sort_orders
 from engine.utils import create_epoch_wise_instrument_stats, create_config_df_loc_lookup
+from lib import provenance
 from lib.backtest_result import BacktestResult, SweepResult
 
 import engine.signals  # noqa: F401 — registers all signal generators
@@ -44,6 +47,7 @@ def _no_result(sweep, reason):
     return sweep
 
 
+@provenance.finishes_run
 def run_pipeline(config_path, data_provider=None):
     """Run the full backtesting pipeline.
 
@@ -120,6 +124,8 @@ def run_pipeline(config_path, data_provider=None):
                 mild_threshold=static.get("price_oscillation_mild", 1.3),
                 min_mild_count=static.get("price_oscillation_min_count", 5),
             )
+
+    sweep.provenance = provenance.Run(sections(config), type(data_provider).__name__)
 
     # Extract exchanges from scanner config
     exchanges = set()
@@ -232,7 +238,9 @@ def run_pipeline(config_path, data_provider=None):
                                      symbol=t.get("instrument", ""),
                                      exit_reason=t.get("exit_reason", ""))
 
-                    sweep.add_config(params, br)
+                    cfgs = (scanner_cfg, entry_cfg, exit_cfg, sim_cfg)
+                    values = {s: {k: v for k, v in c.items() if k != "id"} for s, c in zip(SWEEP_SECTIONS, cfgs)}
+                    sweep.add_config(params, br, values)
 
                     s = br.to_dict().get("summary", {})
                     cagr_pct = (s.get("cagr") or 0) * 100

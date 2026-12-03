@@ -11,10 +11,8 @@ import argparse
 import contextlib
 import functools
 import inspect
-import io
 import json
 import os
-import re
 import sys
 import time
 import traceback
@@ -27,6 +25,7 @@ if ROOT not in sys.path:
 import polars as pl  # noqa: E402
 
 from engine import data_provider, pipeline, simulator  # noqa: E402
+from lib import provenance  # noqa: E402
 from lib.backtest_result import SweepResult  # noqa: E402
 from lib.cr_client import CetaResearch  # noqa: E402
 from scripts.benchmark.report import KNOBS  # noqa: E402
@@ -64,17 +63,11 @@ class Recorder:
 
 
 def row_count(data):
-    if data is None:
-        return 0
-    if isinstance(data, (bytes, bytearray)):  # polars reads the footer only; the engine loads it anyway
-        return pl.scan_parquet(io.BytesIO(data)).select(pl.len()).collect().item()
-    if isinstance(data, str):
-        return max(len(data.splitlines()) - 1, 0)
-    return len(data)
+    return provenance.counts(data)[0]
 
 
 def is_cut(rows, limit, row_cap):
-    return (row_cap is not None and rows >= row_cap) or (limit is not None and rows >= limit)
+    return (row_cap is not None and rows >= row_cap) or provenance.truncated(rows, limit, None) is True
 
 
 def _seconds_between(start, end):
@@ -87,8 +80,8 @@ def _seconds_between(start, end):
 
 def query_record(sql, task, rows, limit, seconds, body, row_cap, error=None):
     task = task or {}
-    table = re.search(r"\bFROM\s+([\w.]+)", sql, re.I)
-    return {"table": table.group(1) if table else "", "ok": error is None, "error": error, "rows": rows,
+    tables = provenance.tables(sql)
+    return {"table": tables[0] if tables else "", "ok": error is None, "error": error, "rows": rows,
             "row_count": task.get("rowCount"), "limit": limit, "cut": is_cut(rows, limit, row_cap),
             "seconds": round(seconds, 3), "server_seconds": task.get("executionTime"),
             "queue_seconds": _seconds_between(task.get("submittedAt"), task.get("startedAt")),

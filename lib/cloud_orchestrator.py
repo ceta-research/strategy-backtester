@@ -50,6 +50,7 @@ LIB_FILES = [
     "lib/cr_client.py",
     "lib/metrics.py",
     "lib/backtest_result.py",
+    "lib/provenance.py",
 ]
 
 DEFAULT_DEPENDENCIES = ["requests", "pyyaml", "polars==1.37.1", "pyarrow"]

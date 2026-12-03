@@ -5,6 +5,7 @@ the benchmark child's copy of the platform wrapper's steps (scripts/benchmark/ch
 """
 
 import copy
+import io
 import json
 import os
 import socket
@@ -23,7 +24,7 @@ from engine import hosted, pipeline  # noqa: E402
 from engine.config_loader import read_config  # noqa: E402
 from engine.signals import factor_composite, low_pe, trending_value  # noqa: E402
 from engine.signals.base import DataFetchError  # noqa: E402
-from lib import backtest_result  # noqa: E402
+from lib import backtest_result, provenance  # noqa: E402
 from lib.cr_client import CetaResearch, CetaResearchError  # noqa: E402
 from scripts.benchmark import child  # noqa: E402
 from scripts.benchmark.cases import load_base as form_default  # noqa: E402
@@ -405,6 +406,67 @@ def test_no_result_exits_1_and_says_why(setup, reason, tmp_path, monkeypatch, ca
 def test_a_local_run_with_no_result_still_exits_0(tmp_path, monkeypatch, stub_data):
     code, out = run_main(tmp_path, monkeypatch, empty_data(stub_data, monkeypatch), is_hosted=False)
     assert code == 0 and not out.exists()
+
+
+@pytest.fixture
+def stub_http(monkeypatch):
+    """The real providers and CetaResearch.query with only the HTTP calls stubbed: a query on
+    nse.nse_charting_day gets stub_http.frame as parquet, every other query no rows."""
+    sent = []
+
+    class Stub:
+        frame = make_deterministic_data()
+
+    def submit(self, sql, **kwargs):
+        sent.append(sql)
+        return f"task-{len(sent)}"
+
+    def download(self, task, format="json"):
+        if "nse.nse_charting_day" not in sent[-1]:
+            return b"" if format == "parquet" else []
+        buf = io.BytesIO()
+        Stub.frame.drop("instrument", "exchange").write_parquet(buf)
+        return buf.getvalue()
+    monkeypatch.setenv("CR_API_KEY", "test-only")
+    monkeypatch.setattr(CetaResearch, "_tier_limits", lambda self: None)
+    monkeypatch.setattr(CetaResearch, "_submit", submit)
+    monkeypatch.setattr(CetaResearch, "_poll", lambda self, *a, **k: {"status": "completed", "artifactId": "a"})
+    monkeypatch.setattr(CetaResearch, "_download", download)
+    return Stub
+
+
+def test_a_hosted_result_records_its_image_provider_and_fetch(tmp_path, monkeypatch, stub_http):
+    digest = "sha256:" + "ab" * 32
+    monkeypatch.setenv("BACKTESTER_IMAGE", "registry.example/backtester@" + digest)
+    code, out = run_main(tmp_path, monkeypatch, synthetic_config())
+    block = json.loads(out.read_text())["provenance"]
+    assert code == 0 and provenance._current is None
+    assert (block["image_digest"], block["provider"]) == (digest, "NseChartingDataProvider")
+    assert block["config"]["static"]["data_provider"] == "nse_charting"
+    assert block["fetches"] == [{"tables": ["nse.nse_charting_day"], "rows": 300, "first_date": "2020-01-01",
+                                 "last_date": "2020-02-29", "truncated": None, "task_id": "task-1"}]
+
+
+def test_a_signals_own_query_is_recorded_and_a_run_with_no_result_ends(tmp_path, stub_http):
+    path = tmp_path / "config.json"
+    cfg = low_pe_on_synthetic_data(stub_http)
+    cfg["static"]["data_provider"] = "nse_charting"
+    path.write_text(json.dumps(cfg))
+    sweep = pipeline.run_pipeline(str(path))
+    assert sweep.configs == [] and provenance._current is None
+    assert [f["tables"] for f in sweep.provenance.fetches] == [["nse.nse_charting_day"],
+                                                                ["fmp.key_metrics", "fmp.financial_ratios"]]
+
+
+def test_a_run_that_raises_ends_its_record(tmp_path, monkeypatch, stub_data):
+    def broken(*a, **k):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(pipeline, "validate_orders", broken)
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(synthetic_config()))
+    with pytest.raises(RuntimeError):
+        pipeline.run_pipeline(str(path))
+    assert provenance._current is None
 
 
 def test_the_pipeline_still_returns_an_empty_sweep_with_the_reason(tmp_path, monkeypatch, stub_data):

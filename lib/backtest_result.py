@@ -33,6 +33,7 @@ from datetime import datetime, timezone
 
 from lib.metrics import compute_metrics_from_curve
 from lib.equity_curve import EquityCurve, Frequency
+from lib.provenance import json_copy
 
 _logger = logging.getLogger(__name__)
 
@@ -530,12 +531,24 @@ class SweepResult:
         }
         self.configs = []  # [(params_dict, BacktestResult)]
         self.no_result_reason = None  # set when the pipeline stops before any config runs
+        self.provenance = None  # a lib.provenance.Run, written as "provenance" when set
+        self.param_values = {}  # config_id -> each sweep section's values, written beside params
 
-    def add_config(self, params, result):
-        """Add a completed config. result.compute() is called if needed."""
+    def add_config(self, params, result, values=None):
+        """Add a completed config. result.compute() is called if needed.
+
+        values: each sweep section's values for this config, keyed by params["config_id"].
+        """
         if result._computed is None:
             result.compute()
         self.configs.append((params, result))
+        if values is not None:
+            self.param_values[params["config_id"]] = json_copy(values)
+
+    def _row(self, params):
+        """A row's params, and its param_values when the sweep has them."""
+        values = self.param_values.get(params.get("config_id"))
+        return {"params": params} if values is None else {"params": params, "param_values": values}
 
     def _to_dict(self, top_n=20, sort_by="calmar_ratio"):
         """Build sweep output dict without writing to disk."""
@@ -545,7 +558,7 @@ class SweepResult:
         all_summaries = []
         for params, result in sorted_configs:
             d = result.to_dict()
-            all_summaries.append({"params": params, **d["summary"]})
+            all_summaries.append({**self._row(params), **d["summary"]})
 
         # Top N: full detail
         detailed = []
@@ -553,7 +566,7 @@ class SweepResult:
             d = result.to_dict()
             detailed.append({
                 "rank": i + 1,
-                "params": params,
+                **self._row(params),
                 "summary": d["summary"],
                 "benchmark": d.get("benchmark"),
                 "comparison": d.get("comparison"),
@@ -564,10 +577,12 @@ class SweepResult:
                 "costs": d.get("costs", {}),
             })
 
+        provenance = {} if self.provenance is None else {"provenance": self.provenance.to_dict()}
         return {
             "version": "1.0",
             "type": "sweep",
             "meta": self.meta,
+            **provenance,
             "sort_by": sort_by,
             "total_configs": len(self.configs),
             "top_n_detailed": min(top_n, len(self.configs)),

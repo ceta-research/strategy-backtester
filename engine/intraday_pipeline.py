@@ -21,6 +21,7 @@ from engine.intraday_sql_builder import (
     build_orb_signal_sql, build_rvol_atr_sql, build_vwap_mr_signal_sql,
 )
 from engine.intraday_simulator_v2 import _date_to_epoch, simulate_intraday_v2
+from lib import provenance
 from lib.backtest_result import BacktestResult, SweepResult
 from lib.cr_client import CetaResearch
 from lib.equity_curve import Frequency
@@ -54,6 +55,7 @@ EXCHANGE_SQL_DEFAULTS = {
 }
 
 
+@provenance.finishes_run
 def run_intraday_pipeline(config_path: str) -> SweepResult:
     """Run the intraday backtesting pipeline.
 
@@ -87,6 +89,7 @@ def run_intraday_pipeline(config_path: str) -> SweepResult:
 
     sweep = SweepResult(strategy_name, "PORTFOLIO", exchange, initial_capital,
                         description="Intraday v2 sweep")
+    sweep.provenance = provenance.Run(raw, None)
 
     # Build all param combos from scanner + entry + exit + simulation sections
     all_params = {}

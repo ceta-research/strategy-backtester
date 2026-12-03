@@ -329,6 +329,17 @@ Cross-exchange ratios must normalize to a common currency.
 }
 ```
 
+The engine's pipelines (`engine/pipeline.py`, `intraday_pipeline.py`, `intraday_breakout_pipeline.py`) add two keys; nothing else changes, and a result without them still reads the same:
+
+- `provenance`, after `meta`: what produced the result (`lib/provenance.py`).
+  - `engine`: `commit`, and `source` `"ENGINE_SHA"` (the platform image's stamp next to `run.py`) or `"git"` (a checkout, with `dirty` true for uncommitted changes to tracked files); all `null` when neither says.
+  - `image_digest`: the `sha256:` digest of the platform image the run used, from `BACKTESTER_IMAGE`; `null` outside the platform.
+  - `provider`: the class of the data provider that fetched prices, such as `NseChartingDataProvider`; `null` for the intraday pipelines.
+  - `config`: the input config with every default filled in (EOD), or the config file as read (intraday).
+  - `fetches`: one entry per data API query: `tables` it names, `rows` returned, `first_date` and `last_date` of its date column, `truncated` (`true` when it hit a row limit, `false` when the API says it didn't, `null` when unknown) and `task_id`.
+  - `started_at`, `seconds`, `peak_rss_mb`, `peak_child_rss_mb`: when the run started, how long it took from the first fetch on, and the peak memory of the process and of its largest child, in MiB.
+- `param_values`, in each `all_configs` and `detailed` row of an EOD sweep, after `params`: the row's value of every scanner, entry, exit and simulation param, the values its `config_id` stands for (`scripts/decode_config_id.py` gives the same).
+
 ## Running Remotely
 
 ### Setup (once)

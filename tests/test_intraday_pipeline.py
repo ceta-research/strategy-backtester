@@ -11,6 +11,7 @@ from engine.intraday_pipeline import (
     _cartesian, _make_config_id, SQL_KEYS_V2, SIM_KEYS_V2,
     EXCHANGE_SQL_DEFAULTS, run_intraday_pipeline,
 )
+from lib import provenance
 from tests.test_intraday_simulator_v2 import signal_rows
 
 
@@ -289,6 +290,9 @@ class TestSweepResultStructure(unittest.TestCase):
             self.assertIn("detailed", data)
             self.assertEqual(len(data["detailed"]), 1)
             self.assertIn("equity_curve", data["detailed"][0])
+            self.assertEqual(data["provenance"]["config"]["static"]["exchange"], "NSE")
+            self.assertIsNone(data["provenance"]["provider"])
+            self.assertIsNone(provenance._current)
         finally:
             os.unlink(out_path)
 
