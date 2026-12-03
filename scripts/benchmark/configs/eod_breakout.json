@@ -1,10 +1,9 @@
 {
  "static": {
-  "start_margin": 1000000,
+  "start_margin": 10000000,
   "start_epoch": 1262304000,
   "end_epoch": 1773878400,
   "prefetch_days": 500,
-  "data_granularity": "day",
   "data_provider": "nse_charting",
   "strategy_type": "eod_breakout"
  },
@@ -24,12 +23,6 @@
    {
     "period": 125,
     "threshold": 70000000
-   }
-  ],
-  "n_day_gain_threshold": [
-   {
-    "n": 360,
-    "threshold": -999
    }
   ]
  },

@@ -1,0 +1,75 @@
+"""The summary: metrics, the baseline slice, the placebo floor, the slippage identity, raw-split crossings."""
+import io
+
+import polars as pl
+import pytest
+
+import summarize
+import synth
+from engine.charges import calculate_charges
+
+D = synth.day
+
+
+def result(trades, curve, capital=1_000_000):
+    return {"meta": {"capital": capital}, "detailed": [{"summary": {}, "trades": trades, "costs": {"total_cost": 0},
+                                                         "equity_curve": [{"epoch": e, "value": v} for e, v in curve]}]}
+
+
+def trade(entry, exit_, qty, p_in, p_out, reason="natural", symbol="NSE:S0", slip=0.0005):
+    gross = (p_out - p_in) * qty
+    sell = calculate_charges("NSE", qty * p_out, segment="EQUITY", trade_type="DELIVERY", which_side="SELL_SIDE")
+    buy = calculate_charges("NSE", qty * p_in, segment="EQUITY", trade_type="DELIVERY", which_side="BUY_SIDE")
+    slippage = qty * (p_in + p_out) * slip
+    return {"entry_epoch": entry, "exit_epoch": exit_, "entry_price": p_in, "exit_price": p_out, "quantity": qty,
+            "net_pnl": round(gross - buy - sell - slippage, 2), "charges": round(buy + sell, 2),
+            "slippage": round(slippage, 2), "exit_reason": reason, "symbol": symbol}
+
+
+def test_identity_holds_when_end_of_sim_sell_costs_are_the_only_gap():
+    t1 = trade(D(1), D(5), 100, 100.0, 110.0)
+    t2 = trade(D(2), D(9), 50, 200.0, 190.0, reason="end_of_sim")
+    eos_sell = (calculate_charges("NSE", 50 * 190.0, segment="EQUITY", trade_type="DELIVERY", which_side="SELL_SIDE")
+                + 50 * 190.0 * 0.0005)
+    last = 1_000_000 + t1["net_pnl"] + t2["net_pnl"] + eos_sell
+    out = summarize.slippage_identity(result([t1, t2], [(D(0), 1_000_000), (D(9), last)]))
+    assert out["ok"] and abs(out["gap"]) < 0.02 and out["end_of_sim_trades"] == 1
+
+
+def test_identity_flags_a_planted_one_rupee_gap():
+    t1 = trade(D(1), D(5), 100, 100.0, 110.0)
+    out = summarize.slippage_identity(result([t1], [(D(0), 1_000_000), (D(9), 1_000_000 + t1["net_pnl"] + 1.0)]))
+    assert not out["ok"] and out["gap"] == pytest.approx(-1.0, abs=0.01)
+
+
+def test_baseline_slice_starts_at_the_window_and_keeps_trades_entered_after_it():
+    curve = [(D(i), 1_000_000 * (1 + 0.001 * i)) for i in range(400)]
+    trades = [trade(D(10), D(20), 10, 100.0, 101.0), trade(D(300), D(320), 10, 100.0, 105.0)]
+    s = summarize.baseline_slice(result(trades, curve), D(200))
+    assert s["total_trades"] == 1
+    assert s["cagr"] == pytest.approx((curve[-1][1] / curve[200][1]) ** (365.25 / 199) - 1, rel=0.02)
+
+
+def test_noise_floor_is_the_largest_placebo_move():
+    rows = {"B": {"cagr": 0.10, "max_drawdown": -0.2}, "PL7": {"cagr": 0.107, "max_drawdown": -0.21},
+            "PLM": {"cagr": 0.098, "max_drawdown": -0.19}}
+    floor = summarize.noise_floor(rows)
+    assert floor["cagr"] == pytest.approx(0.007) and floor["max_drawdown"] == pytest.approx(0.01)
+
+
+def test_material_needs_both_threshold_and_floor():
+    floor = {"cagr": 0.007, "max_drawdown": 0.0, "sharpe_ratio": 0.0, "calmar_ratio": 0.0, "total_trades": 0}
+    base = {"cagr": 0.10, "max_drawdown": -0.20, "sharpe_ratio": 1.0, "calmar_ratio": 0.5, "total_trades": 100}
+    assert summarize.material(base, {**base, "cagr": 0.106}, floor) == []          # over 0.5 pp, under the floor
+    assert summarize.material(base, {**base, "cagr": 0.108}, floor) == ["cagr"]
+    assert summarize.material(base, {**base, "total_trades": 106}, floor) == ["total_trades"]
+
+
+def test_trades_spanning_a_raw_split_are_listed():
+    bars = pl.DataFrame({"symbol": ["S0"] * 4, "date_epoch": [D(0), D(1), D(2), D(3)],
+                         "close": [100.0, 101.0, 50.5, 51.0]})
+    splits = pl.DataFrame({"symbol": ["S0"], "ex_epoch": [D(2)], "ex_date": ["2019-01-03"], "num": [2.0], "den": [1.0]})
+    events = summarize.raw_events(bars, splits, since=D(0))
+    trades = [trade(D(1), D(3), 10, 101.0, 51.0), trade(D(3), D(3) + 86400, 10, 51.0, 52.0)]
+    hits = summarize.crossing_trades(trades, events)
+    assert len(hits) == 1 and hits[0]["entry_epoch"] == D(1)
