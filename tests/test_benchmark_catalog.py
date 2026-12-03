@@ -21,6 +21,7 @@ sys.path.insert(0, ROOT)
 
 from engine import pipeline  # noqa: E402
 from engine.signals.base import get_signal_generator  # noqa: E402
+from lib import provenance  # noqa: E402
 from lib.cr_client import CetaResearch  # noqa: E402
 from scripts import benchmark_catalog as cli  # noqa: E402
 from scripts.benchmark import cases, child, measure, report, stages  # noqa: E402
@@ -75,10 +76,10 @@ def _parquet(n):
 
 
 def test_row_count_reads_each_format():
-    assert child.row_count(_parquet(7)) == 7
-    assert child.row_count([{"x": 1}, {"x": 2}]) == 2
-    assert child.row_count("x\n1\n2\n3\n") == 3
-    assert child.row_count(None) == 0
+    assert provenance.rows(_parquet(7)) == 7
+    assert provenance.rows([{"x": 1}, {"x": 2}]) == 2
+    assert provenance.rows("x\n1\n2\n3\n") == 3
+    assert provenance.rows(None) == 0
 
 
 def test_cut_flag():
@@ -241,10 +242,12 @@ def test_simulate_hook_counts_configs_without_orders(tmp_path):
     assert len(sweep.configs) == 2 and rec.empty_orders == 1
 
 
-def test_hooks_leave_the_result_byte_identical(tmp_path):
+def test_hooks_leave_what_the_run_computed_unchanged(tmp_path):
     _run_fake(tmp_path, "plain", hooks=False)
     _run_fake(tmp_path, "hooked", hooks=True)
-    assert (tmp_path / "plain.json").read_bytes() == (tmp_path / "hooked.json").read_bytes()
+    plain, hooked = (json.loads((tmp_path / f"{n}.json").read_text()) for n in ("plain", "hooked"))
+    assert "seconds" in plain["provenance"]
+    assert provenance.outputs(plain) == provenance.outputs(hooked)
 
 
 def _child_main(tmp_path, monkeypatch, *extra):

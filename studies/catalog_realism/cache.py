@@ -17,7 +17,7 @@ import time
 import polars as pl
 
 from lib.cr_client import CetaResearch
-from scripts.benchmark.child import row_count
+from lib.provenance import rows as row_count, truncated
 
 
 class CacheMiss(RuntimeError):
@@ -86,7 +86,7 @@ def installed(cache_dir, replay_only=False):
                             memory_mb=memory_mb, threads=threads, disk_mb=disk_mb)
         task = getattr(self, "_last_task", {}) or {}
         rows, server_rows = row_count(result), task.get("rowCount")
-        if task.get("rowLimitApplied") or rows >= limit or (server_rows is not None and server_rows > rows):
+        if truncated(rows, limit, task):
             raise RowCapHit(f"query {k}: {rows} rows returned, server count {server_rows}, limit {limit}")
         _store(cache_dir, k, result, format, {
             "sql": sql, "format": format, "limit": limit, "rows": rows, "server_row_count": server_rows,

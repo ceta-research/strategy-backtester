@@ -33,6 +33,7 @@ import harness  # noqa: E402
 import oracle  # noqa: E402
 import patches  # noqa: E402
 from engine.signals import base  # noqa: E402
+from lib import provenance  # noqa: E402
 
 
 def _dump(path, obj):
@@ -41,17 +42,17 @@ def _dump(path, obj):
 
 
 def compare_results(path_a, path_b):
-    """Equality of two result.json files, field by field where they differ."""
-    with open(path_a, "rb") as f:
-        raw_a = f.read()
-    with open(path_b, "rb") as f:
-        raw_b = f.read()
-    a, b = json.loads(raw_a), json.loads(raw_b)
+    """Equality of two result.json files on what they computed (lib.provenance.outputs), field by field where
+    they differ."""
+    with open(path_a) as f:
+        a = provenance.outputs(json.load(f))
+    with open(path_b) as f:
+        b = provenance.outputs(json.load(f))
     da, db = a["detailed"][0], b["detailed"][0]
     key = lambda t: (t.get("symbol"), t["entry_epoch"], t["exit_epoch"], t["entry_price"], t["exit_price"], t["quantity"])
     summary_diff = {k: [da["summary"].get(k), db["summary"].get(k)]
                     for k in set(da["summary"]) | set(db["summary"]) if da["summary"].get(k) != db["summary"].get(k)}
-    return {"equal_bytes": raw_a == raw_b, "equal_json": a == b,
+    return {"equal_json": a == b,
             "trades_equal": sorted(map(key, da["trades"])) == sorted(map(key, db["trades"])),
             "equity_equal": da["equity_curve"] == db["equity_curve"], "summary_diff": summary_diff,
             "costs": [da.get("costs"), db.get("costs")] if da.get("costs") != db.get("costs") else None}

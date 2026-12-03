@@ -31,6 +31,7 @@ sys.path.insert(0, PROJECT_ROOT)
 
 from engine.charges import nse_intraday_charges
 from engine.internal_regime import compute_internal_regime_epochs_hysteresis, compute_internal_regime_epochs
+from lib import provenance
 from lib.backtest_result import BacktestResult, SweepResult
 from lib.cr_client import CetaResearch
 from lib.equity_curve import Frequency
@@ -435,6 +436,7 @@ def simulate_intraday_day(
 
 # ── Pipeline orchestrator ────────────────────────────────────────────────
 
+@provenance.finishes_run
 def run_intraday_breakout_pipeline(config_path: str) -> SweepResult:
     """Run the full intraday breakout backtest."""
     pipeline_start = time.time()
@@ -469,6 +471,7 @@ def run_intraday_breakout_pipeline(config_path: str) -> SweepResult:
 
     sweep = SweepResult("intraday_breakout", "PORTFOLIO", "NSE",
                         initial_capital, description="Intraday breakout sweep")
+    sweep.provenance = provenance.Run(raw, None)
 
     client = CetaResearch()
 

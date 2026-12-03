@@ -41,6 +41,10 @@ TERMINAL_STATUSES = ("completed", "failed", "execution_timed_out", "wait_timed_o
 
 _UNSET = object()  # tier-limits cache sentinel; None means "fetch failed"
 
+# Called as hook(sql, data, limit, task_id, task) each time query() returns data; lib/provenance.py adds one.
+# A hook that raises never fails the query.
+QUERY_HOOKS = []
+
 
 def _read_dotenv_key(key):
     """Read a key from .env file (simple KEY=VALUE format). Used in cloud containers."""
@@ -186,7 +190,15 @@ class CetaResearch:
         task = self._poll(task_id, timeout=timeout, verbose=verbose)
 
         if task["status"] == "completed":
-            return self._download(task, format=format)
+            data = self._download(task, format=format)
+            for hook in QUERY_HOOKS:
+                try:
+                    hook(sql, data, limit, task_id, task)
+                except (KeyboardInterrupt, SystemExit):
+                    raise
+                except BaseException as e:  # polars panics are BaseException
+                    print(f"  Warning: a query hook failed ({type(e).__name__}); the query's data is unaffected")
+            return data
         elif task["status"] in ("failed", "execution_timed_out", "wait_timed_out", "cancelled"):
             error_msg = task.get("error", task["status"])
             raise QueryFailedError(f"Query failed: {error_msg}")
