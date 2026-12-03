@@ -19,9 +19,9 @@ import polars as pl
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from engine.config_loader import (
-    SWEEP_SECTIONS,
     combinations,
     load_config,
+    row_values,
     sections,
     sweep_sizes,
     get_scanner_config_iterator,
@@ -238,9 +238,8 @@ def run_pipeline(config_path, data_provider=None):
                                      symbol=t.get("instrument", ""),
                                      exit_reason=t.get("exit_reason", ""))
 
-                    cfgs = (scanner_cfg, entry_cfg, exit_cfg, sim_cfg)
-                    values = {s: {k: v for k, v in c.items() if k != "id"} for s, c in zip(SWEEP_SECTIONS, cfgs)}
-                    sweep.add_config(params, br, values)
+                    values = row_values(scanner_cfg, entry_cfg, exit_cfg, sim_cfg)
+                    sweep.add_config(params, br, provenance.json_copy(values))
 
                     s = br.to_dict().get("summary", {})
                     cagr_pct = (s.get("cagr") or 0) * 100

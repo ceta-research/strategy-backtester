@@ -17,8 +17,7 @@ import time
 import polars as pl
 
 from lib.cr_client import CetaResearch
-from lib.provenance import truncated
-from scripts.benchmark.child import row_count
+from lib.provenance import rows as row_count, truncated
 
 
 class CacheMiss(RuntimeError):

@@ -5,7 +5,6 @@ the benchmark child's copy of the platform wrapper's steps (scripts/benchmark/ch
 """
 
 import copy
-import io
 import json
 import os
 import socket
@@ -28,7 +27,9 @@ from lib import backtest_result, provenance  # noqa: E402
 from lib.cr_client import CetaResearch, CetaResearchError  # noqa: E402
 from scripts.benchmark import child  # noqa: E402
 from scripts.benchmark.cases import load_base as form_default  # noqa: E402
+from tests.api_stub import parquet_bytes, stub_queries  # noqa: E402
 from tests.test_pipeline import MINIMAL_CONFIG, make_deterministic_data  # noqa: E402
+from tests.test_provenance import DIGEST  # noqa: E402
 
 DELETE = object()
 
@@ -412,36 +413,23 @@ def test_a_local_run_with_no_result_still_exits_0(tmp_path, monkeypatch, stub_da
 def stub_http(monkeypatch):
     """The real providers and CetaResearch.query with only the HTTP calls stubbed: a query on
     nse.nse_charting_day gets stub_http.frame as parquet, every other query no rows."""
-    sent = []
-
     class Stub:
         frame = make_deterministic_data()
 
-    def submit(self, sql, **kwargs):
-        sent.append(sql)
-        return f"task-{len(sent)}"
-
-    def download(self, task, format="json"):
-        if "nse.nse_charting_day" not in sent[-1]:
-            return b"" if format == "parquet" else []
-        buf = io.BytesIO()
-        Stub.frame.drop("instrument", "exchange").write_parquet(buf)
-        return buf.getvalue()
-    monkeypatch.setenv("CR_API_KEY", "test-only")
-    monkeypatch.setattr(CetaResearch, "_tier_limits", lambda self: None)
-    monkeypatch.setattr(CetaResearch, "_submit", submit)
-    monkeypatch.setattr(CetaResearch, "_poll", lambda self, *a, **k: {"status": "completed", "artifactId": "a"})
-    monkeypatch.setattr(CetaResearch, "_download", download)
+    def answer(sql, format):
+        if "nse.nse_charting_day" in sql:
+            return parquet_bytes(Stub.frame.drop("instrument", "exchange"))
+        return b"" if format == "parquet" else []
+    stub_queries(monkeypatch, answer)
     return Stub
 
 
 def test_a_hosted_result_records_its_image_provider_and_fetch(tmp_path, monkeypatch, stub_http):
-    digest = "sha256:" + "ab" * 32
-    monkeypatch.setenv("BACKTESTER_IMAGE", "registry.example/backtester@" + digest)
+    monkeypatch.setenv("BACKTESTER_IMAGE", "registry.example/backtester@" + DIGEST)
     code, out = run_main(tmp_path, monkeypatch, synthetic_config())
     block = json.loads(out.read_text())["provenance"]
     assert code == 0 and provenance._current is None
-    assert (block["image_digest"], block["provider"]) == (digest, "NseChartingDataProvider")
+    assert (block["image_digest"], block["provider"]) == (DIGEST, "NseChartingDataProvider")
     assert block["config"]["static"]["data_provider"] == "nse_charting"
     assert block["fetches"] == [{"tables": ["nse.nse_charting_day"], "rows": 300, "first_date": "2020-01-01",
                                  "last_date": "2020-02-29", "truncated": None, "task_id": "task-1"}]

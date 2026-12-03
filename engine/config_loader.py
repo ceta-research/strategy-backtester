@@ -53,6 +53,12 @@ def sections(config: dict) -> dict:
     return {"static": config["static_config"], **{s: config[f"{s}_config_input"] for s in SWEEP_SECTIONS}}
 
 
+def row_values(scanner: dict, entry: dict, exit: dict, simulation: dict) -> dict:
+    """One config's values by section, from its four sweep iterators' dicts (each without its id)."""
+    picked = (scanner, entry, exit, simulation)
+    return {s: {k: v for k, v in c.items() if k != "id"} for s, c in zip(SWEEP_SECTIONS, picked)}
+
+
 def sweep_sizes(config: dict) -> dict:
     """How many configs each sweep section of a build_config result runs."""
     return {s: create_config_iterator(**config[f"{s}_config_input"])[0] for s in SWEEP_SECTIONS}

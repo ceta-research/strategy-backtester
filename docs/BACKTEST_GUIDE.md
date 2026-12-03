@@ -336,7 +336,7 @@ The engine's pipelines (`engine/pipeline.py`, `intraday_pipeline.py`, `intraday_
   - `image_digest`: the `sha256:` digest of the platform image the run used, from `BACKTESTER_IMAGE`; `null` outside the platform.
   - `provider`: the class of the data provider that fetched prices, such as `NseChartingDataProvider`; `null` for the intraday pipelines.
   - `config`: the input config with every default filled in (EOD), or the config file as read (intraday).
-  - `fetches`: one entry per data API query: `tables` it names, `rows` returned, `first_date` and `last_date` of its first date column (`date_epoch`, `dateEpoch`, `period_epoch`, `trade_date` or `date`), `truncated` (`true` when it returned exactly its row limit, the API says a limit applied, or the API counted more rows than came back; `false` when the API says no limit applied; `null` when unknown) and `task_id`.
+  - `fetches`: one entry per data API query: `tables` it names, `rows` returned, `first_date` and `last_date` of its first date column (`DATE_COLUMNS` in `lib/provenance.py`), `truncated` (`true` when it returned exactly its row limit, the API says a limit applied, or the API counted more rows than came back; `false` when the API says no limit applied; `null` when unknown) and `task_id`.
   - `started_at`, `seconds`, `peak_rss_mb`, `peak_child_rss_mb`: when the run started, how long it took from the first fetch on, and the peak memory of the process and of its largest child, in MiB.
 - `param_values`, in each `all_configs` and `detailed` row of an EOD sweep, after `params`: the row's value of every scanner, entry, exit and simulation param, the values its `config_id` stands for (`scripts/decode_config_id.py` gives the same).
 

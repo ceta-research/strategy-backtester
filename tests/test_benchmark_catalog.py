@@ -76,10 +76,10 @@ def _parquet(n):
 
 
 def test_row_count_reads_each_format():
-    assert child.row_count(_parquet(7)) == 7
-    assert child.row_count([{"x": 1}, {"x": 2}]) == 2
-    assert child.row_count("x\n1\n2\n3\n") == 3
-    assert child.row_count(None) == 0
+    assert provenance.rows(_parquet(7)) == 7
+    assert provenance.rows([{"x": 1}, {"x": 2}]) == 2
+    assert provenance.rows("x\n1\n2\n3\n") == 3
+    assert provenance.rows(None) == 0
 
 
 def test_cut_flag():
@@ -242,12 +242,12 @@ def test_simulate_hook_counts_configs_without_orders(tmp_path):
     assert len(sweep.configs) == 2 and rec.empty_orders == 1
 
 
-def test_hooks_leave_the_result_unchanged_but_its_run_cost(tmp_path):
+def test_hooks_leave_what_the_run_computed_unchanged(tmp_path):
     _run_fake(tmp_path, "plain", hooks=False)
     _run_fake(tmp_path, "hooked", hooks=True)
     plain, hooked = (json.loads((tmp_path / f"{n}.json").read_text()) for n in ("plain", "hooked"))
     assert "seconds" in plain["provenance"]
-    assert provenance.without_run_cost(plain) == provenance.without_run_cost(hooked)
+    assert provenance.without_provenance(plain) == provenance.without_provenance(hooked)
 
 
 def _child_main(tmp_path, monkeypatch, *extra):

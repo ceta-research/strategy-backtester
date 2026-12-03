@@ -62,13 +62,9 @@ class Recorder:
                 self.on_event()
 
 
-def row_count(data):
-    return provenance.counts(data)[0]
-
-
-def is_cut(rows, limit, row_cap):
-    """Cut at the benchmark's row cap, or as provenance.truncated says from the query's own limit."""
-    return (row_cap is not None and rows >= row_cap) or provenance.truncated(rows, limit, None) is True
+def is_cut(rows, limit, row_cap, task=None):
+    """Cut at the benchmark's row cap, or as provenance.truncated says from the query's limit and task."""
+    return (row_cap is not None and rows >= row_cap) or provenance.truncated(rows, limit, task) is True
 
 
 def _seconds_between(start, end):
@@ -83,7 +79,7 @@ def query_record(sql, task, rows, limit, seconds, body, row_cap, error=None):
     task = task or {}
     tables = provenance.tables(sql)
     return {"table": tables[0] if tables else "", "ok": error is None, "error": error, "rows": rows,
-            "row_count": task.get("rowCount"), "limit": limit, "cut": is_cut(rows, limit, row_cap),
+            "row_count": task.get("rowCount"), "limit": limit, "cut": is_cut(rows, limit, row_cap, task),
             "seconds": round(seconds, 3), "server_seconds": task.get("executionTime"),
             "queue_seconds": _seconds_between(task.get("submittedAt"), task.get("startedAt")),
             "size_bytes": task.get("sizeBytes"), "status": task.get("status"),
@@ -186,7 +182,7 @@ def install(rec, provider_classes=None, query_tier_limits=None, row_cap=None):
                     raise
                 finally:
                     rec.queries.append(query_record(
-                        bound.arguments["sql"], rec.last_task, row_count(data), bound.arguments["limit"],
+                        bound.arguments["sql"], rec.last_task, provenance.rows(data), bound.arguments["limit"],
                         rec.clock() - start, rec.last_body, row_cap, error))
         return query_logged
     _wrap(CetaResearch, "query", query_for, undo)

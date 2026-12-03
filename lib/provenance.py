@@ -28,8 +28,6 @@ _DIGEST = re.compile(r"@(sha256:[0-9a-f]{64})$")
 _COMMENT = re.compile(r"--[^\n]*")
 _TABLE = re.compile(r"\b(?:FROM|JOIN)\s+([A-Za-z_]\w*\.[A-Za-z_]\w*)\b(?!\s*\()", re.I)
 _IN_CALL = re.compile(r"\b(?:EXTRACT|SUBSTRING|TRIM|OVERLAY)\s*\([^()]*$", re.I)
-_NO_ENGINE = {"commit": None, "source": None, "dirty": None}
-RUN_COST = ("started_at", "seconds", "peak_rss_mb", "peak_child_rss_mb")  # differ between any two runs
 
 _current = None
 
@@ -38,17 +36,27 @@ def engine(root=ROOT):
     """The engine commit: HEAD when root is the top of a git checkout, else the image's ENGINE_SHA stamp."""
     try:
         if os.path.realpath(_git(root, "rev-parse", "--show-toplevel")) == os.path.realpath(root):
-            head = _git(root, "rev-parse", "HEAD")
-            dirty = bool(_git(root, "status", "--porcelain", "--untracked-files=no"))
-            return {"commit": head, "source": "git", "dirty": dirty} if _SHA.fullmatch(head) else dict(_NO_ENGINE)
+            return _commit(_git(root, "rev-parse", "HEAD"), "git",
+                           bool(_git(root, "status", "--porcelain", "--untracked-files=no")))
     except (OSError, subprocess.SubprocessError):
         pass
     try:
         with open(os.path.join(root, "ENGINE_SHA")) as f:
-            stamp = f.read().strip()
+            return _commit(f.read().strip(), "ENGINE_SHA", None)
     except OSError:
-        stamp = ""
-    return {"commit": stamp, "source": "ENGINE_SHA", "dirty": None} if _SHA.fullmatch(stamp) else dict(_NO_ENGINE)
+        return _commit("", None, None)
+
+
+@functools.cache
+def _this_engine():
+    """engine() once per process: the code a process imported doesn't change while it runs."""
+    return engine()
+
+
+def _commit(sha, source, dirty):
+    if not _SHA.fullmatch(sha):
+        return {"commit": None, "source": None, "dirty": None}
+    return {"commit": sha, "source": source, "dirty": dirty}
 
 
 def _git(root, *args):
@@ -78,36 +86,46 @@ def tables(sql):
     return names
 
 
-def counts(data):
-    """Rows in a query's data, and the first and last date of its first date column (None when it has none).
-    Parquet is read from its footer and that one column only, before the caller parses the whole result."""
+def rows(data):
+    """Rows in a query's data: parquet bytes (read from the footer only), a list of rows, or CSV text."""
     if not data:
-        return 0, None, None
+        return 0
     if isinstance(data, str):
-        return max(len(data.splitlines()) - 1, 0), None, None
+        return max(len(data.splitlines()) - 1, 0)
     if isinstance(data, (bytes, bytearray)):
-        return _parquet_counts(data)
-    col = next((c for c in DATE_COLUMNS if c in data[0]), None)
-    values = [r.get(col) for r in data if r.get(col) is not None] if col else []
-    return len(data), *((_as_date(min(values)), _as_date(max(values))) if values else (None, None))
+        import io
+        import polars as pl
+        return pl.scan_parquet(io.BytesIO(data)).select(pl.len()).collect().item()
+    return len(data)
 
 
-def _parquet_counts(data):
-    import io
-    import polars as pl
+def counts(data):
+    """rows(data), and the first and last date of its first date column (None when it has none). Parquet
+    is read from its footer and that one column only, before the caller parses the whole result."""
+    if not data or isinstance(data, str):
+        return rows(data), None, None
+    if isinstance(data, (bytes, bytearray)):
+        import io
+        import polars as pl
+        frame = pl.scan_parquet(io.BytesIO(data))
+        col = _date_column(frame.collect_schema().names())
+        span = [pl.col(col).min().alias("first"), pl.col(col).max().alias("last")] if col else []
+        n, *dates = frame.select(pl.len(), *span).collect().row(0)
+        first, last = dates or (None, None)
+        return n, _as_date(first), _as_date(last)
+    col = _date_column(data[0])
+    values = [r[col] for r in data if r.get(col) is not None] if col else []
+    return len(data), _as_date(min(values, default=None)), _as_date(max(values, default=None))
 
-    frame = pl.scan_parquet(io.BytesIO(data))
-    col = next((c for c in DATE_COLUMNS if c in frame.collect_schema().names()), None)
-    span = [pl.col(col).min().alias("first"), pl.col(col).max().alias("last")] if col else []
-    rows, *dates = frame.select(pl.len(), *span).collect().row(0)
-    first, last = dates or (None, None)
-    return rows, _as_date(first), _as_date(last)
+
+def _date_column(names):
+    return next((c for c in DATE_COLUMNS if c in names), None)
 
 
 def _as_date(value):
     if value is None:
         return None
-    if isinstance(value, (date, datetime)):
+    if isinstance(value, date):
         return value.isoformat()[:10]
     if isinstance(value, (int, float)):
         return datetime.fromtimestamp(int(value), tz=timezone.utc).strftime("%Y-%m-%d")
@@ -164,11 +182,11 @@ def peak_memory():
 class Run:
     """One pipeline run's provenance; the current run from its start until finish()."""
 
-    def __init__(self, config, provider, root=ROOT, environ=os.environ):
+    def __init__(self, config, provider):
         global _current
         self.config = json_copy(config)
         self.provider = provider
-        self.engine, self.image_digest = engine(root), image_digest(environ)
+        self.engine, self.image_digest = _this_engine(), image_digest()
         self.fetches = []
         self._started_at, self._start = time.time(), time.monotonic()
         self._seconds, self._peak = None, (None, None)
@@ -198,11 +216,10 @@ class Run:
         }
 
 
-def without_run_cost(result):
-    """A result dict with its provenance's run time and memory left out, to compare two runs' results."""
-    if not result.get("provenance"):
-        return result
-    return {**result, "provenance": {k: v for k, v in result["provenance"].items() if k not in RUN_COST}}
+def without_provenance(result):
+    """A result dict without its provenance block: what the run computed, not how it ran (its time, memory,
+    task ids, and whether its data came from the API or a snapshot)."""
+    return {k: v for k, v in result.items() if k != "provenance"}
 
 
 def finishes_run(pipeline):

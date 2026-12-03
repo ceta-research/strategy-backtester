@@ -33,7 +33,6 @@ from datetime import datetime, timezone
 
 from lib.metrics import compute_metrics_from_curve
 from lib.equity_curve import EquityCurve, Frequency
-from lib.provenance import json_copy
 
 _logger = logging.getLogger(__name__)
 
@@ -537,13 +536,14 @@ class SweepResult:
     def add_config(self, params, result, values=None):
         """Add a completed config. result.compute() is called if needed.
 
-        values: each sweep section's values for this config, keyed by params["config_id"].
+        values: each sweep section's values for this config, kept under params["config_id"]; written as
+        they are, so they must be what json.dump can write (lib.provenance.json_copy makes them so).
         """
         if result._computed is None:
             result.compute()
         self.configs.append((params, result))
         if values is not None:
-            self.param_values[params["config_id"]] = json_copy(values)
+            self.param_values[params["config_id"]] = values
 
     def _row(self, params):
         """A row's params, and its param_values when the sweep has them."""

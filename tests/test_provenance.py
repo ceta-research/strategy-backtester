@@ -1,7 +1,6 @@
 """A result's provenance block (lib/provenance.py) and each sweep row's parameter values."""
 
 import datetime
-import io
 import json
 import os
 import subprocess
@@ -21,17 +20,12 @@ from lib import provenance  # noqa: E402
 from lib.backtest_result import BacktestResult, SweepResult  # noqa: E402
 from lib.cr_client import CetaResearch  # noqa: E402
 from scripts.decode_config_id import decode  # noqa: E402
+from tests.api_stub import parquet_bytes, stub_queries  # noqa: E402
 from tests.test_pipeline import MINIMAL_CONFIG, FakeProvider  # noqa: E402
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
 DIGEST = "sha256:" + "ab" * 32
 JAN1, FEB1 = 1577836800, 1580515200  # 2020-01-01, 2020-02-01 UTC
-
-
-def parquet(df):
-    buf = io.BytesIO()
-    df.write_parquet(buf)
-    return buf.getvalue()
 
 
 @pytest.fixture(autouse=True)
@@ -112,45 +106,23 @@ def test_the_image_digest_comes_from_the_ref_the_backend_ran(environ, want):
 
 # --- one fetch -----------------------------------------------------------------------------------
 
-def test_parquet_rows_and_date_range():
-    data = parquet(pl.DataFrame({"symbol": ["A", "B", "A"], "date_epoch": [FEB1, JAN1, FEB1]}))
-    rec = provenance.fetch_record("SELECT * FROM nse.nse_charting_day", data, 1000, "t1", {})
-    assert (rec["rows"], rec["first_date"], rec["last_date"]) == (3, "2020-01-01", "2020-02-01")
-
-
-def test_a_list_result_with_date_epoch_in_fmp_spelling():
-    data = [{"symbol": "A", "dateEpoch": JAN1}, {"symbol": "A", "dateEpoch": FEB1}]
-    rec = provenance.fetch_record("SELECT * FROM fmp.financial_ratios", data, 1000, "t1", {})
-    assert (rec["rows"], rec["first_date"], rec["last_date"]) == (2, "2020-01-01", "2020-02-01")
-
-
-def test_a_fundamentals_period_column():
-    data = parquet(pl.DataFrame({"symbol": ["A", "A"], "period_epoch": [FEB1, JAN1]}))
-    rec = provenance.fetch_record("SELECT * FROM fmp.key_metrics k JOIN fmp.financial_ratios f", data, 1000, "t1", {})
-    assert (rec["first_date"], rec["last_date"]) == ("2020-01-01", "2020-02-01")
-
-
-def test_a_date_string_column():
-    data = [{"date": "2024-01-02 09:15:00"}, {"date": "2023-12-29"}]
-    rec = provenance.fetch_record("SELECT * FROM fmp.stock_eod", data, 1000, "t1", {})
-    assert (rec["first_date"], rec["last_date"]) == ("2023-12-29", "2024-01-02")
-
-
-def test_a_date_typed_trade_date_column():
-    data = parquet(pl.DataFrame({"trade_date": [datetime.date(2024, 1, 3), datetime.date(2024, 1, 2)]}))
-    rec = provenance.fetch_record("SELECT * FROM fmp.stock_prices_minute", data, 1000, "t1", {})
-    assert (rec["first_date"], rec["last_date"]) == ("2024-01-02", "2024-01-03")
-
-
-def test_no_date_column_gives_no_dates():
-    rec = provenance.fetch_record("SELECT symbol, sector FROM fmp.profile", [{"symbol": "A"}], 1000, "t1", {})
-    assert (rec["rows"], rec["first_date"], rec["last_date"]) == (1, None, None)
-
-
-@pytest.mark.parametrize("data", [None, [], b"", ""])
-def test_an_empty_result_has_no_rows(data):
-    rec = provenance.fetch_record("SELECT * FROM fmp.profile", data, 1000, "t1", {})
-    assert (rec["rows"], rec["first_date"], rec["last_date"]) == (0, None, None)
+@pytest.mark.parametrize("data,want", [
+    (parquet_bytes(pl.DataFrame({"symbol": ["A", "B", "A"], "date_epoch": [FEB1, JAN1, FEB1]})),
+     (3, "2020-01-01", "2020-02-01")),
+    ([{"symbol": "A", "dateEpoch": JAN1}, {"symbol": "A", "dateEpoch": FEB1}], (2, "2020-01-01", "2020-02-01")),
+    (parquet_bytes(pl.DataFrame({"period_epoch": [FEB1, JAN1]})), (2, "2020-01-01", "2020-02-01")),
+    ([{"date": "2024-01-02 09:15:00"}, {"date": "2023-12-29"}], (2, "2023-12-29", "2024-01-02")),
+    (parquet_bytes(pl.DataFrame({"trade_date": [datetime.date(2024, 1, 3), datetime.date(2024, 1, 2)]})),
+     (2, "2024-01-02", "2024-01-03")),
+    ([{"symbol": "A", "sector": "Energy"}], (1, None, None)),
+    ([{"date_epoch": None}, {"date_epoch": JAN1}], (2, "2020-01-01", "2020-01-01")),
+    ("symbol\nA\nB\n", (2, None, None)),
+    (None, (0, None, None)), ([], (0, None, None)), (b"", (0, None, None)), ("", (0, None, None)),
+], ids=["parquet date_epoch", "list dateEpoch", "period_epoch", "date strings", "Date type", "no date column",
+        "a null date", "csv", "None", "empty list", "empty bytes", "empty text"])
+def test_rows_and_date_range(data, want):
+    assert provenance.counts(data) == want
+    assert provenance.rows(data) == want[0]
 
 
 def test_unreadable_bytes_give_no_counts():
@@ -172,6 +144,7 @@ def test_a_record_holds_the_task_and_nothing_of_the_sql_text():
      ["fmp.stock_eod", "fmp.profile"]),
     ("SELECT * FROM fmp.stock_eod UNION ALL SELECT * FROM FMP.Stock_EOD", ["fmp.stock_eod"]),
     ("SELECT EXTRACT(YEAR FROM e.date) FROM fmp.stock_eod e", ["fmp.stock_eod"]),
+    ("SELECT TRIM(LEADING '0' FROM p.code) FROM fmp.profile p", ["fmp.profile"]),
     ("SELECT 1 -- FROM fmp.secret_table\nFROM fmp.stock_eod", ["fmp.stock_eod"]),
     ("SELECT * FROM profile", []),
 ])
@@ -189,6 +162,7 @@ def test_the_intraday_builders_sql_names_its_two_tables():
 @pytest.mark.parametrize("rows,task,want", [
     (1000, {}, True),
     (1500, {}, None),
+    (10, None, None),
     (999, {"rowLimitApplied": True}, True),
     (999, {"rowLimitApplied": False}, False),
     (1000, {"rowLimitApplied": False}, True),
@@ -198,8 +172,7 @@ def test_the_intraday_builders_sql_names_its_two_tables():
     (999, None, None),
 ])
 def test_truncated_says_only_what_is_known(rows, task, want):
-    rec = provenance.fetch_record("SELECT * FROM fmp.profile", [{}] * rows, 1000, "t1", task)
-    assert rec["truncated"] is want
+    assert provenance.truncated(rows, 1000, task) is want
 
 
 def test_no_limit_is_never_reached():
@@ -232,14 +205,6 @@ def test_a_new_run_takes_over_from_the_last():
     assert first.fetches == [] and [f["task_id"] for f in second.fetches] == ["t1", "t2"]
 
 
-def stub_client(monkeypatch, data):
-    client = CetaResearch(api_key="test-only")
-    monkeypatch.setattr(client, "_submit", lambda *a, **k: "task-7")
-    monkeypatch.setattr(client, "_poll", lambda *a, **k: {"status": "completed", "artifactId": "x"})
-    monkeypatch.setattr(client, "_download", lambda *a, **k: data)
-    return client
-
-
 class Panic(BaseException):
     """Stands in for polars' PanicException, which isn't an Exception."""
 
@@ -248,8 +213,9 @@ def test_a_failing_record_never_fails_the_query(monkeypatch):
     def panics(*a):
         raise Panic("boom")
     monkeypatch.setattr(provenance, "fetch_record", panics)
+    stub_queries(monkeypatch, lambda sql, format: [{"a": 1}])
     run = provenance.Run({}, "P")
-    assert stub_client(monkeypatch, [{"a": 1}]).query("SELECT * FROM fmp.profile") == [{"a": 1}]
+    assert CetaResearch().query("SELECT * FROM fmp.profile") == [{"a": 1}]
     assert run.fetches == []
 
 
@@ -262,21 +228,22 @@ def test_a_panic_reading_the_data_still_records_the_fetch(monkeypatch):
 
 
 def test_a_query_records_its_fetch_into_the_current_run(monkeypatch):
-    data = parquet(pl.DataFrame({"date_epoch": [JAN1, FEB1]}))
-    client = stub_client(monkeypatch, data)
+    data = parquet_bytes(pl.DataFrame({"date_epoch": [JAN1, FEB1]}))
+    stub_queries(monkeypatch, lambda sql, format: data)
     run = provenance.Run({}, "P")
-    assert client.query("SELECT * FROM nse.nse_charting_day", limit=5, format="parquet") is data
+    assert CetaResearch().query("SELECT * FROM nse.nse_charting_day", limit=5, format="parquet") is data
     assert run.fetches == [{"tables": ["nse.nse_charting_day"], "rows": 2, "first_date": "2020-01-01",
-                            "last_date": "2020-02-01", "truncated": None, "task_id": "task-7"}]
+                            "last_date": "2020-02-01", "truncated": None, "task_id": "task-1"}]
 
 
 # --- the block -----------------------------------------------------------------------------------
 
-def test_the_block_holds_every_field_the_issue_names(tmp_path):
+def test_the_block_holds_every_field_the_issue_names(tmp_path, monkeypatch):
     (tmp_path / "ENGINE_SHA").write_text(SHA)
+    monkeypatch.setattr(provenance, "_this_engine", lambda: provenance.engine(str(tmp_path)))
+    monkeypatch.setenv("BACKTESTER_IMAGE", "registry.example/backtester@" + DIGEST)
     config = {"static": {"start_epoch": JAN1}, "entry": {"n": [1]}}
-    run = provenance.Run(config, "CRDataProvider", root=str(tmp_path),
-                         environ={"BACKTESTER_IMAGE": "registry.example/backtester@" + DIGEST})
+    run = provenance.Run(config, "CRDataProvider")
     provenance.record_fetch("SELECT * FROM fmp.stock_eod", [{"date_epoch": FEB1}] * 3, 3, "t1", {})
     run.finish()
     block = json.loads(json.dumps(run.to_dict(), allow_nan=False))
@@ -354,24 +321,21 @@ def test_every_row_lists_the_values_its_config_id_stands_for(swept):
 
 def test_the_new_keys_are_the_only_change(swept):
     _, sweep, result = swept
-    sweep.provenance, values = None, sweep.param_values
-    sweep.param_values = {}
+    kept = sweep.provenance, sweep.param_values
+    sweep.provenance, sweep.param_values = None, {}
     try:
         before = json.loads(json.dumps(sweep._to_dict()))
     finally:
-        sweep.param_values = values
+        sweep.provenance, sweep.param_values = kept
     assert strip_new_keys(result) == before
     assert "provenance" not in before and all("param_values" not in r for r in before["all_configs"])
 
 
-def test_row_values_are_copied_as_json_writes_them():
-    sweep = SweepResult("test", "NIFTYBEES", "NSE", 1_000_000)
-    result = BacktestResult("test", {"config_id": "1_1_1_1"}, "NIFTYBEES", "NSE", 1_000_000)
-    result.add_equity_point(JAN1, 1_000_000)
+def test_json_copy_is_a_copy_json_can_write():
     values = {"entry": {"since": datetime.date(2024, 1, 2), "n": [1]}}
-    sweep.add_config({"config_id": "1_1_1_1"}, result, values)
+    copied = provenance.json_copy(values)
     values["entry"]["n"].append(2)
-    assert sweep._to_dict()["all_configs"][0]["param_values"] == {"entry": {"since": "2024-01-02", "n": [1]}}
+    assert copied == {"entry": {"since": "2024-01-02", "n": [1]}}
 
 
 def test_a_sweep_built_by_hand_writes_neither_key():
