@@ -10,13 +10,15 @@ comparisons, the slippage identity, and the trades that span a split nse_chartin
 --slippage-ref DIR/<strategy>/{before,after}.json adds the engine's slippage-in-trades change as two rows.
 """
 import argparse
-import io
 import json
 import os
+import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path[:0] = [os.path.dirname(os.path.dirname(HERE)), HERE]
+ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path[:0] = [ROOT, HERE]
 
 import polars as pl  # noqa: E402
 
@@ -175,8 +177,8 @@ def strategy_summary(strategy, arm_runs, cache_dir, splits, slip_ref):
         base = rows.get(comp) if comp else None
         delta = {k: (rows[arm][k] - base[k]) if base and rows[arm].get(k) is not None and base.get(k) is not None
                  else None for k in METRICS}
-        table.append({"arm": arm, "what": WHAT[arm], "vs": comp, **rows[arm],
-                      "delta": delta, "material": material(base, rows[arm], floor) if base else None})
+        table.append({"arm": arm, "what": WHAT[arm], "vs": comp, **rows[arm], "delta": delta,
+                      "material": material(base, rows[arm], floor) if base and not arm.startswith("S-") else None})
     crossings = {}
     b = arm_runs.get("B")
     if splits is not None and b and b["result"]:
@@ -189,36 +191,92 @@ def strategy_summary(strategy, arm_runs, cache_dir, splits, slip_ref):
             crossings["events_in_window"] = events.height
     window = {arm: run["meta"]["window"] for arm, run in arm_runs.items()}
     return {"strategy": strategy, "table": table, "floor": floor, "checks": checks, "crossings": crossings,
-            "window": window, "engine_head": (b or {}).get("meta", {}).get("engine_head")}
+            "window": window, "engine_head": (b or {}).get("meta", {}).get("engine_head"),
+            "engine_trees": [run["meta"]["engine_trees"] for run in arm_runs.values() if run["meta"].get("engine_trees")]}
 
 
-def _pct(v):
-    return "" if v is None else f"{v * 100:.2f}%"
+def _pct(v, signed=False):
+    return "" if v is None else (f"{v * 100:+.2f}" if signed else f"{v * 100:.2f}%")
 
 
-def _num(v, nd=2):
-    return "" if v is None else f"{v:.{nd}f}"
+def _num(v, nd=2, signed=False):
+    return "" if v is None else (f"{v:+.{nd}f}" if signed else f"{v:,.{nd}f}")
 
 
-def markdown(summaries):
+def _date(epoch):
+    return "" if epoch is None else time.strftime("%Y-%m-%d", time.gmtime(epoch))
+
+
+def _window(w):
+    fetch = w["start_epoch"] - w["prefetch_days"] * arms.DAY
+    return f"{_date(w['start_epoch'])} to {_date(w['end_epoch'])}, fetch from {_date(fetch)}"
+
+
+def _checks(s):
+    c, out = s["checks"], []
+    for arm, label in (("B", "G1b, B against the earlier 2abbc12 run"), ("G1A", "G1a, plain engine replay of B")):
+        g = (c.get(arm) or {}).get("gate")
+        if g:
+            out.append(f"{label}: trades {'equal' if g['trades_equal'] else 'DIFFER'}, equity "
+                       f"{'equal' if g['equity_equal'] else 'DIFFERS'}, {len(g['summary_diff'])} summary fields differ")
+    for arm in ("N", "NX", "L60", "L120", "L180"):
+        vs = (c.get(arm) or {}).get("orders_vs")
+        if vs:
+            out.append(f"{arm} orders against B: {vs['identical']} identical, {vs['moved']} exits moved one bar to the "
+                       f"next open, {vs['other']} other, {vs['only_base']} only in B, {vs['only_new']} only in {arm}")
+    gaps = {arm: v["identity"] for arm, v in c.items() if v.get("identity")}
+    bad = {arm: i["gap"] for arm, i in gaps.items() if not i["ok"]}
+    out.append(f"Slippage identity: holds in {len(gaps) - len(bad)} of {len(gaps)} runs"
+               + (f"; gaps {bad}" if bad else ""))
+    eos = {arm: i["end_of_sim_trades"] for arm, i in gaps.items() if i["end_of_sim_trades"]}
+    same = {arm: v["order_counts"]["same_day_orders"] for arm, v in c.items()
+            if (v.get("order_counts") or {}).get("same_day_orders")}
+    out.append(f"End-of-run force-closed trades: {eos or 'none'}. Same-day orders: {same or 'none'}.")
+    for arm, hits in s["crossings"].items():
+        if arm != "events_in_window":
+            out.append(f"{arm} trades spanning a raw split event on or after 2011-01-01: {len(hits)}"
+                       + (f" ({', '.join(sorted({h['symbol'] for h in hits}))})" if hits else ""))
+    floor = s["floor"]
+    if floor:
+        out.append("Placebo floor (largest move either placebo makes against B): "
+                   f"CAGR {_pct(floor['cagr'], True)} pp, max DD {_pct(floor['max_drawdown'], True)} pp, Sharpe "
+                   f"{_num(floor['sharpe_ratio'], 2, True)}, Calmar {_num(floor['calmar_ratio'], 2, True)}, "
+                   f"trades {floor['total_trades']:+.0f}")
+    return out
+
+
+def markdown(summaries, engine_note):
     lines = []
     for s in summaries:
         lines += [f"### {s['strategy']}", ""]
         bw = s["window"].get("B", {})
-        lines.append(f"Engine {str(s['engine_head'])[:7]}, provider {bw.get('data_provider')}, B window start "
-                     f"{bw.get('start_epoch')} (prefetch {bw.get('prefetch_days')} days) to {bw.get('end_epoch')}.")
-        lines += ["", "| Arm | What | vs | CAGR | Max DD | Sharpe | Calmar | Trades | Win rate | PF | Costs | ΔCAGR | ΔMax DD | ΔSharpe | ΔCalmar | ΔTrades | Material |",
+        lines.append(f"{engine_note}, provider {bw.get('data_provider')}, NSE, every symbol the default's scanner passes. "
+                     f"B: {_window(bw)}." + (f" W: {_window(s['window']['W'])}." if "W" in s["window"] else ""))
+        lines += ["", "| Arm | What | vs | CAGR | Max DD | Sharpe | Calmar | Trades | Win rate | PF | Costs (Rs) | ΔCAGR pp | ΔMax DD pp | ΔSharpe | ΔCalmar | ΔTrades | Material |",
                   "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
         for r in s["table"]:
             d = r["delta"]
             lines.append("| " + " | ".join([
                 r["arm"], r["what"], r["vs"] or "", _pct(r["cagr"]), _pct(r["max_drawdown"]), _num(r["sharpe_ratio"]),
                 _num(r["calmar_ratio"]), str(r["total_trades"] or ""), _pct(r["win_rate"]), _num(r["profit_factor"]),
-                _num(r["total_cost"], 0), _pct(d["cagr"]), _pct(d["max_drawdown"]), _num(d["sharpe_ratio"]),
-                _num(d["calmar_ratio"]), "" if d["total_trades"] is None else f"{d['total_trades']:+d}",
+                _num(r["total_cost"], 0), _pct(d["cagr"], True), _pct(d["max_drawdown"], True),
+                _num(d["sharpe_ratio"], 2, True), _num(d["calmar_ratio"], 2, True),
+                "" if d["total_trades"] is None else f"{d['total_trades']:+d}",
                 "" if r["material"] is None else (", ".join(r["material"]) or "no")]) + " |")
-        lines += ["", f"Placebo floor: {json.dumps({k: round(v, 4) for k, v in s['floor'].items()})}", ""]
+        lines += [""] + [f"- {c}" for c in _checks(s)] + [""]
     return "\n".join(lines) + "\n"
+
+
+def engine_note(summaries, ref):
+    """Name the engine by a commit whose engine/, lib/ and run.py trees every run matched."""
+    trees = {json.dumps(t, sort_keys=True) for s in summaries for t in s.get("engine_trees", [])}
+    head = next((s["engine_head"] for s in summaries if s.get("engine_head")), None)
+    if ref and len(trees) == 1:
+        want = {d: subprocess.run(["git", "-C", ROOT, "rev-parse", f"{ref}:{d}"], capture_output=True,
+                                  text=True).stdout.strip() for d in ("engine", "lib", "run.py")}
+        if json.dumps(want, sort_keys=True) in trees:
+            return f"Engine {ref} (every run's engine/, lib/ and run.py trees match it)"
+    return f"Engine at {str(head)[:7]}"
 
 
 def main(argv=None):
@@ -228,6 +286,7 @@ def main(argv=None):
     p.add_argument("--md", required=True)
     p.add_argument("--json", required=True)
     p.add_argument("--slippage-ref")
+    p.add_argument("--engine-ref", help="a commit to name the engine by, when every run's trees match it")
     a = p.parse_args(argv)
     runs = load_runs(a.runs_dir)
     splits = _read_cached(a.cache, fetch_splits.splits_key())
@@ -236,7 +295,7 @@ def main(argv=None):
     with open(a.json, "w") as f:
         json.dump(summaries, f, indent=1, default=str)
     with open(a.md, "w") as f:
-        f.write(markdown(summaries))
+        f.write(markdown(summaries, engine_note(summaries, a.engine_ref)))
     return 0
 
 
