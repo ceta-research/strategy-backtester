@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run one arm of the catalog_realism study for one catalog default.
+"""Run one arm of the catalog_realism study for one case (arms.CASES).
 
 Usage: run_arm.py CASE ARM --out DIR --cache DIR [--replay-only] [--expect RESULT_JSON]
                   [--compare-orders ORDERS_PARQUET]
@@ -81,6 +81,7 @@ def _initial_meta(a, spec, typ):
         "engine_trees": harness.engine_trees(),
         "python": platform.python_version(), "polars": pl.__version__,
         "pythonhashseed": os.environ.get("PYTHONHASHSEED"),
+        "orders_vs_ref": _run_name(os.path.dirname(a.compare_orders)) if a.compare_orders else None,
         "api_host": urllib.parse.urlsplit(os.environ.get("CR_BASE_URL", "")).hostname,
         "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
@@ -95,7 +96,6 @@ def _finish(a, meta, sweep, box):
         meta["order_counts"] = order_counts(box["orders"])
         if a.compare_orders:
             meta["orders_vs"] = oracle.compare(pl.read_parquet(a.compare_orders), box["orders"], box["bars"])
-            meta["orders_vs_ref"] = _run_name(os.path.dirname(a.compare_orders))
     result = os.path.join(a.out, "result.json")
     if sweep.configs:
         sweep.save(result, catalog=False)

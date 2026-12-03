@@ -101,6 +101,13 @@ def test_cold_then_replay_then_summary(offline, tmp_path):
     assert "### momentum_cascade" in text and "| N | next-open fills | B |" in text
 
 
+def test_an_orders_reference_without_its_meta_fails_before_any_fetch(offline):
+    env = offline
+    with pytest.raises(FileNotFoundError):
+        run(env, "mc_N", "momentum_cascade", "N", cold=True, compare_orders="nowhere/orders.parquet")
+    assert env["sent"] == []
+
+
 def test_a_replay_that_misses_fails_before_any_fetch(offline):
     env = offline
     with pytest.raises(Exception, match="snapshot miss"):
