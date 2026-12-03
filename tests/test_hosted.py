@@ -33,8 +33,9 @@ DELETE = object()
 
 
 def older_form_default(strategy):
-    """The same submit in the platform's older catalog, which stored runs still resend: data_granularity,
-    n_day_gain_threshold on every strategy, and a 1,000,000 start margin (momentum_cascade 10,000,000)."""
+    """The same submit in the platform's older catalog, which stored runs still resend: data_granularity
+    (accepted, though no engine code reads it), n_day_gain_threshold on every strategy, and a 1,000,000
+    start margin (momentum_cascade 10,000,000)."""
     cfg = form_default(strategy)
     cfg["static"]["data_granularity"] = "day"
     cfg["scanner"].setdefault("n_day_gain_threshold", [{"n": 360, "threshold": -999}])
@@ -97,11 +98,6 @@ CATALOG = ["eod_breakout", "eod_technical", "factor_composite", "low_pe", "momen
 @pytest.mark.parametrize("shape", [form_default, older_form_default])
 def test_form_defaults_pass(strategy, shape):
     hosted.check(as_wrapper_writes(shape(strategy)))
-
-
-def test_data_granularity_is_accepted():
-    """Older configs send it, though no engine code reads it."""
-    hosted.check(as_wrapper_writes(with_value(form_default("eod_breakout"), "static.data_granularity", "day")))
 
 
 def test_the_contract_names_the_catalog():

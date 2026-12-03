@@ -5,12 +5,12 @@ import arms
 from scripts.benchmark.cases import load_base
 
 ALL = arms.STRATEGIES
-Y2011 = 1293840000
-DAY = 86400
+Y2011 = 1293840000  # pinned here on its own, not read from arms
+DAY = arms.DAY
 
 
 def fetch_start(cfg):
-    return cfg["static"]["start_epoch"] - cfg["static"]["prefetch_days"] * DAY
+    return arms.fetch_start(cfg["static"])
 
 
 @pytest.mark.parametrize("strategy", ALL)

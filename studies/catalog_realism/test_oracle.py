@@ -1,15 +1,17 @@
 """The order comparison the N runs are gated on: same orders, close-triggered exits one bar later at the open."""
 import polars as pl
 
+import harness
 import oracle
 import synth
+from scripts.benchmark.cases import load_base
 
 D = synth.day
 BARS = synth.bars()
 
 
 def bar(sym, i, col):
-    return BARS.filter((pl.col("symbol") == sym) & (pl.col("date_epoch") == D(i)))[col][0]
+    return synth.at(BARS, sym, i, col)
 
 
 def orders(rows):
@@ -45,15 +47,10 @@ def test_orders_on_one_side_only_are_counted():
     assert (out["identical"], out["only_base"], out["only_new"]) == (1, 1, 1)
 
 
-def test_momentum_cascade_native_next_open_matches_the_oracle(monkeypatch, tmp_path):
+def test_momentum_cascade_native_next_open_matches_the_oracle(tmp_path):
     """momentum_cascade's own exit_fill knob is the reference the oracle must agree with."""
-    import harness
-    from scripts.benchmark.cases import load_base
     df = synth.bars({("S0", 600): 0.8, ("S3", 640): 0.8, ("S5", 660): 0.8})
-    cfg = load_base("momentum_cascade")
-    cfg["static"].update(start_epoch=D(400), end_epoch=D(729), prefetch_days=400)
-    cfg["entry"].update(regime_sma_period=[0], breakout_window=[60], min_momentum_pct=[2], accel_threshold_pct=[0.5])
-    cfg["exit"]["max_hold_days"] = [60]
+    cfg = synth.tune(load_base("momentum_cascade"), "momentum_cascade", 400, 729, 400)
     close = harness.run_config(cfg, synth.Provider(df), tmp_path / "close")[1]["orders"]
     cfg["exit"]["exit_fill"] = ["next_open"]
     nxt = harness.run_config(cfg, synth.Provider(df), tmp_path / "next")[1]["orders"]

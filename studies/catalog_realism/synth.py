@@ -9,16 +9,44 @@ import math
 
 import polars as pl
 
+from engine.constants import SECONDS_IN_ONE_DAY as DAY
 from lib.cr_client import CetaResearch
 
 EPOCH0 = 1546300800  # 2019-01-01
-DAY = 86400
 N_DAYS = 730
 SYMBOLS = [f"S{i}" for i in range(7)]
+# What lets each default trade inside two synthetic years: no regime filter, shorter look-backs and holds,
+# and a seven-symbol universe.
+TUNING = {
+    "momentum_cascade": {"entry": {"regime_sma_period": [0], "breakout_window": [60], "min_momentum_pct": [2],
+                                   "accel_threshold_pct": [0.5]}, "exit": {"max_hold_days": [60]}},
+    "low_pe": {"entry": {"min_stocks": [1], "max_stocks": [7]}},
+    "quality_dip_tiered": {"entry": {"regime_sma_period": [0]}, "exit": {"max_hold_days": [40]}},
+    "trending_value": {"exit": {"min_hold_days": [30]}},
+}
 
 
 def day(i):
     return EPOCH0 + i * DAY
+
+
+def at(df, symbol, i, column):
+    """One value of a symbol's bar on day i."""
+    return df.filter((pl.col("symbol") == symbol) & (pl.col("date_epoch") == day(i)))[column][0]
+
+
+def tune(cfg, strategy, start, end, prefetch):
+    """cfg windowed to synthetic days and tuned so its strategy trades on synthetic bars (in place)."""
+    cfg["static"].update(start_epoch=day(start), end_epoch=day(end), prefetch_days=prefetch)
+    for section, values in TUNING.get(strategy, {}).items():
+        cfg[section].update(values)
+    return cfg
+
+
+def parquet_bytes(df):
+    buf = io.BytesIO()
+    df.write_parquet(buf)
+    return buf.getvalue()
 
 
 def bars(crashes=None, n_days=N_DAYS):
@@ -77,9 +105,6 @@ def fundamentals(period_epochs=None):
 
 def serve_fundamentals(monkeypatch, frame=None):
     """Answer every query the generators send with the fundamentals frame, as parquet."""
-    frame = fundamentals() if frame is None else frame
-    buf = io.BytesIO()
-    frame.write_parquet(buf)
-    data = buf.getvalue()
+    data = parquet_bytes(fundamentals() if frame is None else frame)
     monkeypatch.setenv("CR_API_KEY", "test")
     monkeypatch.setattr(CetaResearch, "query", lambda self, sql, **kw: data)

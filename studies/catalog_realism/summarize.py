@@ -13,7 +13,6 @@ comparisons, the slippage identity, and the trades that span a split nse_chartin
 import argparse
 import json
 import os
-import subprocess
 import sys
 import time
 
@@ -24,7 +23,9 @@ sys.path[:0] = [ROOT, HERE]
 import polars as pl  # noqa: E402
 
 import arms  # noqa: E402
+import cache  # noqa: E402
 import fetch_splits  # noqa: E402
+import harness  # noqa: E402
 from engine.charges import calculate_charges  # noqa: E402
 from engine.charting_repairs import detect_raw_events  # noqa: E402
 from lib.backtest_result import BacktestResult  # noqa: E402
@@ -32,14 +33,29 @@ from lib.backtest_result import BacktestResult  # noqa: E402
 METRICS = ["cagr", "max_drawdown", "sharpe_ratio", "calmar_ratio", "total_trades", "win_rate", "profit_factor"]
 THRESHOLDS = {"cagr": 0.005, "max_drawdown": 0.02, "sharpe_ratio": 0.1, "calmar_ratio": 0.1}
 TRADES_THRESHOLD = 0.05  # relative
-ROW_ORDER = ["B", "B-slice", "PL7", "PLM", "W", "WMIN", "P", "L60", "L120", "L180", "X", "N", "NX", "A", "A60", "R",
-             "S-before", "S-after"]
-WHAT = {"B": "form default", "B-slice": "B from W's start", "PL7": "placebo: start +7 days", "PLM": "placebo: margin +1%",
-        "W": "fetch from 2011, form prefetch", "WMIN": "fetch from 2011, trimmed prefetch",
-        "P": "W's start, raw-era warm-up", "L60": "lag 60", "L120": "lag 120", "L180": "lag 180",
-        "X": "exits first", "N": "next-open fills", "NX": "next-open + exits first",
-        "A": "all (lag 120)", "A60": "all (lag 60)", "R": "repaired provider", "G1A": "plain engine replay",
-        "S-before": "engine without slippage in trades", "S-after": "engine with slippage in trades"}
+ARM = object()  # a row compared by its own arm's comparator (arms.comparator)
+# Table rows in order: (what it is, the row its deltas are taken against, whether it gets a material verdict).
+# W and P against B's slice measure the starting portfolio, so they set the noise floor instead of being judged.
+ROWS = {
+    "B": ("form default", None, False),
+    "B-slice": ("B from W's start", None, False),
+    "PL7": ("placebo: start +7 days", ARM, True),
+    "PLM": ("placebo: margin +1%", ARM, True),
+    "W": ("fetch from 2011, form prefetch", "B-slice", False),
+    "WMIN": ("fetch from 2011, trimmed prefetch", None, False),
+    "P": ("W's start, raw-era warm-up", "B-slice", False),
+    "L60": ("lag 60", ARM, True),
+    "L120": ("lag 120", ARM, True),
+    "L180": ("lag 180", ARM, True),
+    "X": ("exits first", ARM, True),
+    "N": ("next-open fills", ARM, True),
+    "NX": ("next-open + exits first", ARM, True),
+    "A": ("all (lag 120)", ARM, True),
+    "A60": ("all (lag 60)", ARM, True),
+    "R": ("repaired provider", ARM, True),
+    "S-before": ("engine without slippage in trades", None, False),
+    "S-after": ("engine with slippage in trades", "S-before", False),
+}
 SLIPPAGE_RATE = 0.0005  # the pipeline's default; the form sends none
 
 
@@ -101,19 +117,29 @@ def moved_split(base_orders, new_orders, max_hold_days):
     return {"moved_max_hold": held, "moved_other": moved.height - held}
 
 
+def _sym(t):
+    """A trade's bare symbol, as the split calendar spells it ("NSE:TCS" -> "TCS")."""
+    return (t.get("symbol") or "").split(":")[-1]
+
+
+def _jumps_by_symbol(events):
+    """{symbol: [jump epochs]} in the events' order."""
+    out = {}
+    for sym, jump in zip(events["symbol"].to_list(), events["jump_epoch"].to_list()):
+        out.setdefault(sym, []).append(jump)
+    return out
+
+
 def jump_exits(trades, events):
     """Trades that exit on the bar a raw split jump lands on: a fake crash read as a real one."""
-    jumps = set(zip(events["symbol"].to_list(), events["jump_epoch"].to_list()))
-    return [t for t in trades if ((t.get("symbol") or "").split(":")[-1], t["exit_epoch"]) in jumps]
+    jumps = _jumps_by_symbol(events)
+    return [t for t in trades if t["exit_epoch"] in jumps.get(_sym(t), ())]
 
 
 def entries_after_jump(trades, events, days=10):
     """Trades entered within `days` calendar days after a raw split jump: a fake dip or reset read as a signal."""
-    by_symbol = {}
-    for sym, jump in zip(events["symbol"].to_list(), events["jump_epoch"].to_list()):
-        by_symbol.setdefault(sym, []).append(jump)
-    return [t for t in trades if any(0 < t["entry_epoch"] - j <= days * arms.DAY
-                                     for j in by_symbol.get((t.get("symbol") or "").split(":")[-1], []))]
+    jumps = _jumps_by_symbol(events)
+    return [t for t in trades if any(0 < t["entry_epoch"] - j <= days * arms.DAY for j in jumps.get(_sym(t), ()))]
 
 
 def material(base, row, floor):
@@ -137,13 +163,10 @@ def raw_events(bars, splits, since):
 
 
 def crossing_trades(trades, events):
-    by_symbol = {}
-    for sym, jump in zip(events["symbol"].to_list(), events["jump_epoch"].to_list()):
-        by_symbol.setdefault(sym, []).append(jump)
+    jumps = _jumps_by_symbol(events)
     out = []
     for t in trades:
-        sym = (t.get("symbol") or "").split(":")[-1]
-        hit = [j for j in by_symbol.get(sym, []) if t["entry_epoch"] < j <= t["exit_epoch"]]
+        hit = [j for j in jumps.get(_sym(t), ()) if t["entry_epoch"] < j <= t["exit_epoch"]]
         if hit:
             out.append({k: t[k] for k in ("symbol", "entry_epoch", "exit_epoch", "net_pnl")} | {"jump_epoch": hit[0]})
     return out
@@ -166,11 +189,6 @@ def load_runs(runs_dir):
         if arm not in slot or meta.get("started_utc", "") >= slot[arm]["meta"].get("started_utc", ""):
             slot[arm] = {"meta": meta, "result": result, "dir": name}
     return runs
-
-
-def _read_cached(cache_dir, key, columns=None):
-    path = os.path.join(cache_dir, f"{key}.parquet")
-    return pl.read_parquet(path, columns=columns) if os.path.exists(path) else None
 
 
 def _rows_and_checks(strategy, arm_runs, slip_ref):
@@ -197,19 +215,18 @@ def _rows_and_checks(strategy, arm_runs, slip_ref):
 
 
 def _table(strategy, rows, floor):
-    untradeable_x = strategy in arms.NEXT_OPEN  # its exits fill at a close, so exits-first spends that cash at the open
     table = []
-    for arm in [a for a in ROW_ORDER if a in rows]:
-        comp = {"W": "B-slice", "P": "B-slice", "S-after": "S-before"}.get(arm) or (
-            arms.comparator(strategy, arm) if arm in arms.ARMS else None)
-        comp = None if arm in ("B", "B-slice", "S-before", "WMIN") else comp
+    for arm, (what, vs, judged) in ROWS.items():
+        if arm not in rows:
+            continue
+        comp = arms.comparator(strategy, arm) if vs is ARM else vs
         base = rows.get(comp) if comp else None
+        if arm == "X" and strategy in arms.NEXT_OPEN:  # its exits fill at a close; exits first spends that at the open
+            what, judged = what + " (not tradeable: close exits fund open entries)", False
         delta = {k: (rows[arm][k] - base[k]) if base and rows[arm].get(k) is not None and base.get(k) is not None
                  else None for k in METRICS}
-        judged = base and arm not in ("W", "P", "S-after") and not (arm == "X" and untradeable_x)
-        what = WHAT[arm] + (" (not tradeable: close exits fund open entries)" if arm == "X" and untradeable_x else "")
         table.append({"arm": arm, "what": what, "vs": comp, **rows[arm], "delta": delta,
-                      "material": material(base, rows[arm], floor) if judged else None})
+                      "material": material(base, rows[arm], floor) if judged and base else None})
     return table
 
 
@@ -217,20 +234,23 @@ def _moved_splits(strategy, arm_runs, checks, runs_dir):
     exit_cfg = arms.load_base(strategy)["exit"]
     if "max_hold_days" not in exit_cfg or "B" not in arm_runs:
         return
-    for arm in [a for a in ("N", "NX") if a in arm_runs]:
-        orders = [os.path.join(runs_dir, arm_runs[a]["dir"], "orders.parquet") for a in ("B", arm)]
-        if all(map(os.path.exists, orders)):
-            checks[arm]["moved_split"] = moved_split(*map(pl.read_parquet, orders), exit_cfg["max_hold_days"][0])
+    path = lambda arm: os.path.join(runs_dir, arm_runs[arm]["dir"], "orders.parquet")
+    arms_with_orders = [a for a in ("N", "NX") if a in arm_runs and os.path.exists(path(a))]
+    if not arms_with_orders or not os.path.exists(path("B")):
+        return
+    base_orders = pl.read_parquet(path("B"))
+    for arm in arms_with_orders:
+        checks[arm]["moved_split"] = moved_split(base_orders, pl.read_parquet(path(arm)), exit_cfg["max_hold_days"][0])
 
 
 def _crossings(arm_runs, cache_dir, splits):
     b = arm_runs.get("B")
-    bars = (_read_cached(cache_dir, b["meta"]["cache"]["keys"][0], ["symbol", "date_epoch", "close"])
+    # The pipeline fetches prices before the generator runs, so a run's first query is its price bars.
+    bars = (cache.read_frame(cache_dir, b["meta"]["cache"]["keys"][0], ["symbol", "date_epoch", "close"])
             if splits is not None and b and b["result"] else None)
     if bars is None:
         return {}
-    w = b["meta"]["window"]
-    every = raw_events(bars, splits, since=w["start_epoch"] - w["prefetch_days"] * arms.DAY)
+    every = raw_events(bars, splits, since=arms.fetch_start(b["meta"]["window"]))
     events = every.filter(pl.col("jump_epoch") >= arms.Y2011)
     out = {arm: crossing_trades(arm_runs[arm]["result"]["detailed"][0]["trades"], events)
            for arm in ("B", "A", "R") if arm in arm_runs and arm_runs[arm]["result"]}
@@ -267,8 +287,7 @@ def _date(epoch):
 
 
 def _window(w):
-    fetch = w["start_epoch"] - w["prefetch_days"] * arms.DAY
-    return f"{_date(w['start_epoch'])} to {_date(w['end_epoch'])}, fetch from {_date(fetch)}"
+    return f"{_date(w['start_epoch'])} to {_date(w['end_epoch'])}, fetch from {_date(arms.fetch_start(w))}"
 
 
 def _checks(s):
@@ -339,9 +358,7 @@ def engine_note(summaries, ref):
     trees = {json.dumps(t, sort_keys=True) for s in summaries for t in s.get("engine_trees", [])}
     head = next((s["engine_head"] for s in summaries if s.get("engine_head")), None)
     if ref and len(trees) == 1:
-        want = {d: subprocess.run(["git", "-C", ROOT, "rev-parse", f"{ref}:{d}"], capture_output=True,
-                                  text=True).stdout.strip() for d in ("engine", "lib", "run.py")}
-        if json.dumps(want, sort_keys=True) in trees:
+        if json.dumps(harness.engine_trees(ref), sort_keys=True) in trees:
             return f"Engine {ref} (every run's engine/, lib/ and run.py trees match it)"
     return f"Engine at {str(head)[:7]}"
 
@@ -356,7 +373,7 @@ def main(argv=None):
     p.add_argument("--engine-ref", help="a commit to name the engine by, when every run's trees match it")
     a = p.parse_args(argv)
     runs = load_runs(a.runs_dir)
-    splits = _read_cached(a.cache, fetch_splits.splits_key())
+    splits = cache.read_frame(a.cache, fetch_splits.splits_key())
     summaries = [strategy_summary(s, runs[s], a.cache, splits, a.slippage_ref, a.runs_dir)
                  for s in arms.STRATEGIES if s in runs]
     with open(a.json, "w") as f:

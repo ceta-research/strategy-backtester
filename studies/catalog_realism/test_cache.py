@@ -5,6 +5,7 @@ import polars as pl
 import pytest
 
 import cache
+import synth
 from lib.cr_client import CetaResearch
 
 
@@ -22,11 +23,7 @@ def api(monkeypatch):
         return dict(calls["task"])
 
     def download(self, task, format="json"):
-        if format == "parquet":
-            buf = io.BytesIO()
-            frame.write_parquet(buf)
-            return buf.getvalue()
-        return frame.to_dicts()
+        return synth.parquet_bytes(frame) if format == "parquet" else frame.to_dicts()
 
     monkeypatch.setattr(CetaResearch, "_submit", submit)
     monkeypatch.setattr(CetaResearch, "_poll", poll)

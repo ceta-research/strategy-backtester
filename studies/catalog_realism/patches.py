@@ -10,8 +10,8 @@ the exit either way. quality_dip_tiered takes the engine's own next-open path, w
 exits too, as momentum_cascade's exit_fill does.
 
 lag(days): sets FILING_LAG_DAYS in the three fundamentals modules (each reads its own binding when it
-screens) and in any patched copy passed as extra. lag_in_effect reads back the binding the registered
-generator's screens will use.
+screens) and in the module of every registered generator that holds one, a patched copy included.
+lag_in_effect reads back the binding the registered generator's screens will use.
 """
 import contextlib
 import hashlib
@@ -21,9 +21,8 @@ import types
 
 from engine.signals import base
 
-LAG_MODULES = ("low_pe", "trending_value", "factor_composite")
 LAG_READERS = {"low_pe": ["screen_at_date"], "trending_value": ["quality_screen", "growth_rank"],
-               "factor_composite": ["compute_fundamental_scores"]}
+               "factor_composite": ["compute_fundamental_scores"]}  # the FY strategies and the screens that lag
 
 
 class PatchError(RuntimeError):
@@ -97,16 +96,18 @@ def next_open(strategy):
 
 
 @contextlib.contextmanager
-def lag(days, extra=()):
-    mods = [_module(m) for m in LAG_MODULES] + [m for m in extra if hasattr(m, "FILING_LAG_DAYS")]
-    saved = [(m, m.FILING_LAG_DAYS) for m in mods]
-    for m in mods:
-        m.FILING_LAG_DAYS = days
+def lag(days):
+    spaces = {id(g): g for g in [vars(_module(m)) for m in LAG_READERS]
+              + [cls.generate_orders.__globals__ for cls in base._STRATEGY_REGISTRY.values()]
+              if "FILING_LAG_DAYS" in g}
+    saved = [(g, g["FILING_LAG_DAYS"]) for g in spaces.values()]
+    for g in spaces.values():
+        g["FILING_LAG_DAYS"] = days
     try:
         yield
     finally:
-        for m, value in reversed(saved):
-            m.FILING_LAG_DAYS = value
+        for g, value in reversed(saved):
+            g["FILING_LAG_DAYS"] = value
 
 
 def lag_in_effect(strategy):

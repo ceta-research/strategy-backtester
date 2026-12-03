@@ -10,14 +10,14 @@ row limit, reports more rows than it returned, or returned as many rows as the l
 """
 import contextlib
 import hashlib
-import io
 import json
 import os
 import time
 
-import pyarrow.parquet as pq
+import polars as pl
 
 from lib.cr_client import CetaResearch
+from scripts.benchmark.child import row_count
 
 
 class CacheMiss(RuntimeError):
@@ -37,8 +37,10 @@ def entry_meta(cache_dir, k):
         return json.load(f)
 
 
-def _rows(result, fmt):
-    return pq.read_metadata(io.BytesIO(result)).num_rows if fmt == "parquet" else len(result)
+def read_frame(cache_dir, k, columns=None):
+    """A stored parquet result as a frame, or None when the snapshot doesn't hold it."""
+    path = os.path.join(cache_dir, f"{k}.parquet")
+    return pl.read_parquet(path, columns=columns) if os.path.exists(path) else None
 
 
 def _store(cache_dir, k, result, fmt, meta):
@@ -83,7 +85,7 @@ def installed(cache_dir, replay_only=False):
         result = orig_query(self, sql, timeout=timeout, limit=limit, format=format, verbose=verbose,
                             memory_mb=memory_mb, threads=threads, disk_mb=disk_mb)
         task = getattr(self, "_last_task", {}) or {}
-        rows, server_rows = _rows(result, format), task.get("rowCount")
+        rows, server_rows = row_count(result), task.get("rowCount")
         if task.get("rowLimitApplied") or rows >= limit or (server_rows is not None and server_rows > rows):
             raise RowCapHit(f"query {k}: {rows} rows returned, server count {server_rows}, limit {limit}")
         _store(cache_dir, k, result, format, {

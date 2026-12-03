@@ -9,19 +9,20 @@ import copy
 import math
 from dataclasses import dataclass, field
 
+import patches
+from engine.constants import SECONDS_IN_ONE_DAY as DAY
 from scripts.benchmark.cases import load_base
 
-DAY = 86400
 Y2011 = 1293840000  # 2011-01-01 UTC: the first year nse_charting_day is mostly split-adjusted
 TRADING_TO_CALENDAR = 365 / 248  # NSE trades about 248 days a year
 WARMUP_MARGIN_DAYS = 30
 
 STRATEGIES = ["eod_breakout", "eod_technical", "factor_composite", "low_pe", "momentum_cascade",
               "quality_dip_tiered", "trending_value"]
-FY = {"low_pe", "trending_value", "factor_composite"}
-PATCHED_NEXT_OPEN = {"low_pe", "factor_composite", "trending_value", "quality_dip_tiered"}
+FY = set(patches.LAG_READERS)
+PATCHED_NEXT_OPEN = set(patches.SNIPPETS)
 NEXT_OPEN = PATCHED_NEXT_OPEN | {"momentum_cascade"}  # eod_breakout and eod_technical already fill at the next open
-HEADLINE_LAG = 120
+LAG = {"L60": 60, "L120": 120, "L180": 180, "A": 120, "A60": 60}
 
 # The longest look-back each default's signals, scanner and ranking read, as (trading rows, calendar days).
 # W-min fetches from 2011 with only that much warm-up. eod_technical is absent: its scanner's 360-row
@@ -50,12 +51,13 @@ class Spec:
     expected_keys: set = field(default_factory=set)
 
 
-def _fetch_start(cfg):
-    return cfg["static"]["start_epoch"] - cfg["static"]["prefetch_days"] * DAY
+def fetch_start(static):
+    """The first epoch a run fetches: start minus prefetch, from a config's static section or a run's window."""
+    return static["start_epoch"] - static["prefetch_days"] * DAY
 
 
 def _fetches_before_2011(strategy):
-    return _fetch_start(load_base(strategy)) < Y2011
+    return fetch_start(load_base(strategy)["static"]) < Y2011
 
 
 def wmin_prefetch(strategy):
@@ -73,11 +75,15 @@ def applicable(arm):
     }.get(arm, list(STRATEGIES))
 
 
+def _carries_window(strategy):
+    """A and A60 take the 2011 window wherever W applies."""
+    return strategy in applicable("W")
+
+
 def comparator(strategy, arm):
-    """The row an arm's deltas are taken against."""
-    if arm in ("A", "A60"):
-        return "W" if strategy in applicable("W") else "B"
-    return "B"
+    """The arm's comparator by its own run: A and A60 against the window they share (W, or B where W doesn't
+    apply), every other arm against B. Rows a summary derives (B's slice, W against it) set their own."""
+    return "W" if arm in ("A", "A60") and _carries_window(strategy) else "B"
 
 
 def _set(cfg, dotted, value, keys):
@@ -93,10 +99,10 @@ def _window(cfg, prefetch, keys):
 
 
 def _next_open(strategy, spec):
-    if strategy == "momentum_cascade":
-        _set(spec.cfg, "exit.exit_fill", ["next_open"], spec.expected_keys)
-    else:
+    if strategy in PATCHED_NEXT_OPEN:
         spec.next_open_patch = True
+    else:  # momentum_cascade has the engine's own key
+        _set(spec.cfg, "exit.exit_fill", ["next_open"], spec.expected_keys)
 
 
 def build(strategy, arm):
@@ -116,9 +122,9 @@ def build(strategy, arm):
     elif arm == "P":
         start = Y2011 + static["prefetch_days"] * DAY
         _set(cfg, "static.start_epoch", start, keys)
-        _set(cfg, "static.prefetch_days", (start - _fetch_start(base)) // DAY, keys)
+        _set(cfg, "static.prefetch_days", (start - fetch_start(static)) // DAY, keys)
     elif arm in ("L60", "L120", "L180"):
-        spec.lag = int(arm[1:])
+        spec.lag = LAG[arm]
     elif arm == "X":
         _set(cfg, "simulation.exit_before_entry", [True], keys)
     elif arm in ("N", "NX"):
@@ -126,10 +132,10 @@ def build(strategy, arm):
         if arm == "NX":
             _set(cfg, "simulation.exit_before_entry", [True], keys)
     elif arm in ("A", "A60"):
-        if strategy in applicable("W"):
+        if _carries_window(strategy):
             _window(cfg, static["prefetch_days"], keys)
         if strategy in FY:
-            spec.lag = 60 if arm == "A60" else HEADLINE_LAG
+            spec.lag = LAG[arm]
         if strategy in NEXT_OPEN:
             _next_open(strategy, spec)
         _set(cfg, "simulation.exit_before_entry", [True], keys)

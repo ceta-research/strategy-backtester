@@ -15,7 +15,6 @@ import hashlib
 import json
 import os
 import platform
-import subprocess
 import sys
 import time
 import urllib.parse
@@ -33,10 +32,6 @@ import harness  # noqa: E402
 import oracle  # noqa: E402
 import patches  # noqa: E402
 from engine.signals import base  # noqa: E402
-
-
-def _git(*args):
-    return subprocess.run(["git", "-C", ROOT, *args], capture_output=True, text=True).stdout.strip()
 
 
 def _dump(path, obj):
@@ -73,8 +68,9 @@ def _initial_meta(a, spec):
         "changed_keys": sorted(arms.changed_keys(base_cfg, spec.cfg)), "expected_keys": sorted(spec.expected_keys),
         "lag": spec.lag, "next_open_patch": spec.next_open_patch, "plain": spec.plain,
         "window": {k: spec.cfg["static"][k] for k in ("start_epoch", "end_epoch", "prefetch_days", "data_provider")},
-        "engine_head": _git("rev-parse", "HEAD"), "engine_dirty": _git("status", "--porcelain", "engine", "lib", "run.py"),
-        "engine_trees": {d: _git("rev-parse", f"HEAD:{d}") for d in ("engine", "lib", "run.py")},
+        "engine_head": harness.git("rev-parse", "HEAD"),
+        "engine_dirty": harness.git("status", "--porcelain", *harness.ENGINE_PATHS),
+        "engine_trees": harness.engine_trees(),
         "python": platform.python_version(), "polars": pl.__version__,
         "pythonhashseed": os.environ.get("PYTHONHASHSEED"),
         "api_host": urllib.parse.urlsplit(os.environ.get("CR_BASE_URL", "")).hostname,
@@ -118,9 +114,10 @@ def main(argv=None, provider=None):
     t0 = time.time()
     with ExitStack() as stack:
         stats = stack.enter_context(cache.installed(a.cache, replay_only=a.replay_only))
-        patched = stack.enter_context(patches.next_open(a.strategy)) if spec.next_open_patch else None
-        if spec.lag is not None:
-            stack.enter_context(patches.lag(spec.lag, extra=[patched] if patched else []))
+        if spec.next_open_patch:
+            stack.enter_context(patches.next_open(a.strategy))
+        if spec.lag is not None:  # after the patch, so the lag reaches the patched copy too
+            stack.enter_context(patches.lag(spec.lag))
         meta["generator_module"] = base._STRATEGY_REGISTRY[a.strategy].__module__
         if a.strategy in patches.LAG_READERS:
             meta["lag_in_effect"] = patches.lag_in_effect(a.strategy)

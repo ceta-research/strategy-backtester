@@ -1,4 +1,6 @@
 """The study-time variants: the next-open stop fill patches and the fundamentals lag."""
+import contextlib
+
 import polars as pl
 import pytest
 
@@ -25,21 +27,9 @@ CRASHES = {
 }
 
 
-def cfg_for(strategy, **section_values):
-    cfg = load_base(strategy)
-    cfg["static"].update(start_epoch=D(365), end_epoch=D(729), prefetch_days=365)
-    if strategy == "quality_dip_tiered":
-        cfg["static"].update(start_epoch=D(520), prefetch_days=520)
-        cfg["entry"]["regime_sma_period"] = [0]
-        cfg["exit"]["max_hold_days"] = [40]  # the 504-day default can't end inside this window
-    if strategy == "low_pe":
-        cfg["entry"].update(min_stocks=[1], max_stocks=[7])
-    if strategy == "trending_value":
-        cfg["exit"]["min_hold_days"] = [30]
-    for dotted, value in section_values.items():
-        section, key = dotted.split("__")
-        cfg[section][key] = value
-    return cfg
+def cfg_for(strategy):
+    start = 520 if strategy == "quality_dip_tiered" else 365  # it needs two years of bars before its first entry
+    return synth.tune(load_base(strategy), strategy, start, 729, start)
 
 
 @pytest.fixture
@@ -49,10 +39,8 @@ def data(monkeypatch):
 
 
 def orders(strategy, cfg, df, tmp_path, patched):
-    if patched:
-        with patches.next_open(strategy):
-            return harness.run_config(cfg, synth.Provider(df), tmp_path)[1]["orders"]
-    return harness.run_config(cfg, synth.Provider(df), tmp_path)[1]["orders"]
+    with patches.next_open(strategy) if patched else contextlib.nullcontext():
+        return harness.run_config(cfg, synth.Provider(df), tmp_path)[1]["orders"]
 
 
 def exit_of(df_orders, symbol, entry_after, entry_before):
@@ -63,11 +51,11 @@ def exit_of(df_orders, symbol, entry_after, entry_before):
 
 
 def close_on(df, symbol, i):
-    return df.filter((pl.col("symbol") == symbol) & (pl.col("date_epoch") == D(i)))["close"][0]
+    return synth.at(df, symbol, i, "close")
 
 
 def open_on(df, symbol, i):
-    return df.filter((pl.col("symbol") == symbol) & (pl.col("date_epoch") == D(i)))["open"][0]
+    return synth.at(df, symbol, i, "open")
 
 
 # --- applying ------------------------------------------------------------------------------------
@@ -180,16 +168,16 @@ def test_lag_restores_every_binding():
     assert (low_pe.FILING_LAG_DAYS, trending_value.FILING_LAG_DAYS, factor_composite.FILING_LAG_DAYS) == before
 
 
-def test_lag_reaches_a_patched_copy():
-    with patches.next_open("low_pe") as mod, patches.lag(120, extra=[mod]):
-        assert set(patches.lag_in_effect("low_pe").values()) == {120}
-    with patches.next_open("trending_value") as mod, patches.lag(60, extra=[mod]):
-        assert set(patches.lag_in_effect("trending_value").values()) == {60}
+@pytest.mark.parametrize("strategy", sorted(patches.LAG_READERS))
+def test_lag_reaches_a_patched_copy_and_restores_it(strategy):
+    with patches.next_open(strategy) as mod:
+        with patches.lag(180):
+            assert set(patches.lag_in_effect(strategy).values()) == {180}
+        assert mod.FILING_LAG_DAYS == 45  # the copy's own binding is back
 
 
 def test_lag_in_effect_reads_the_registered_generator():
     with patches.next_open("factor_composite") as mod:
-        with patches.lag(180):
-            assert set(patches.lag_in_effect("factor_composite").values()) == {45}  # the copy's own binding
-        with patches.lag(180, extra=[mod]):
-            assert set(patches.lag_in_effect("factor_composite").values()) == {180}
+        mod.FILING_LAG_DAYS = 99  # only the copy: the original module still says 45
+        assert set(patches.lag_in_effect("factor_composite").values()) == {99}
+    assert set(patches.lag_in_effect("factor_composite").values()) == {45}

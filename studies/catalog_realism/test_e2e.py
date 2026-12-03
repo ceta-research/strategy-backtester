@@ -1,5 +1,4 @@
 """End to end, offline: cold runs fill the snapshot, every other arm replays it, the summary renders."""
-import io
 import json
 import re
 
@@ -18,33 +17,23 @@ CRASHES = {("S0", 600): 0.8, ("S3", 640): 0.8, ("S5", 660): 0.8, ("S1", 500): 0.
 
 
 def synthetic_base(strategy):
-    cfg = real_load_base(strategy)
-    cfg["static"].update(start_epoch=D(400), end_epoch=D(729), prefetch_days=400)
-    if strategy == "momentum_cascade":
-        cfg["entry"].update(regime_sma_period=[0], breakout_window=[60], min_momentum_pct=[2], accel_threshold_pct=[0.5])
-        cfg["exit"]["max_hold_days"] = [60]
-    if strategy == "low_pe":  # as in the real defaults, its fetch starts after the clean-data date
-        cfg["static"]["prefetch_days"] = 100
-        cfg["entry"].update(min_stocks=[1], max_stocks=[7])
-    return cfg
+    # As in the real defaults, low_pe's fetch starts after the clean-data date.
+    return synth.tune(real_load_base(strategy), strategy, 400, 729, 100 if strategy == "low_pe" else 400)
 
 
 @pytest.fixture
 def offline(monkeypatch, tmp_path):
     """The real provider and cache path, with the API answered from synthetic bars and fundamentals."""
     bars = synth.bars(CRASHES).drop(["instrument", "exchange"])
-    fund = io.BytesIO()
-    synth.fundamentals().write_parquet(fund)
+    fund = synth.parquet_bytes(synth.fundamentals())
     sent = []
 
     def query(self, sql, timeout=300, limit=100000, format="json", **kw):
         sent.append(sql)
         if "nse_charting_day" in sql:
             lo, hi = map(int, re.search(r"date_epoch >= (\d+)\s+AND date_epoch <= (\d+)", sql).groups())
-            buf = io.BytesIO()
-            bars.filter((pl.col("date_epoch") >= lo) & (pl.col("date_epoch") <= hi)).write_parquet(buf)
-            return buf.getvalue()
-        return fund.getvalue()
+            return synth.parquet_bytes(bars.filter((pl.col("date_epoch") >= lo) & (pl.col("date_epoch") <= hi)))
+        return fund
 
     monkeypatch.setenv("CR_API_KEY", "offline")
     monkeypatch.setattr(CetaResearch, "query", query)
