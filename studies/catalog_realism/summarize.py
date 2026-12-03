@@ -228,6 +228,8 @@ def _table(strategy, rows, floor):
         base = rows.get(comp) if comp else None
         if arm == "X" and strategy in arms.NEXT_OPEN:  # its exits fill at a close; exits first spends that at the open
             what, judged = what + " (not tradeable: close exits fund open entries)", False
+        if arm == "B" and strategy in arms.CHAMPIONS:
+            what = "the champion config"
         if arm == "W" and arms.w_prefetch(strategy) != arms.base(strategy)["static"]["prefetch_days"]:
             what = f"fetch from 2011, prefetch {arms.w_prefetch(strategy):,} days (its warm-up)"
         delta = {k: (rows[arm][k] - base[k]) if base and rows[arm].get(k) is not None and base.get(k) is not None

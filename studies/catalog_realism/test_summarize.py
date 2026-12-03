@@ -122,6 +122,11 @@ def test_exits_first_alone_is_tradeable_only_where_stops_already_fill_at_the_nex
     assert "not tradeable" not in ea["X"]["what"] and ea["X"]["material"] == ["cagr"]
 
 
+def test_a_champions_baseline_is_its_config_not_a_form_default():
+    assert table("eod_technical_atsl", {})["B"]["what"] == "the champion config"
+    assert table("eod_technical", {})["B"]["what"] == "form default"
+
+
 def test_ws_caption_names_an_extended_prefetch():
     assert table("enhanced_breakout", {"W": 0.0})["W"]["what"] == "fetch from 2011, prefetch 1,143 days (its warm-up)"
     assert table("eod_breakout", {"W": 0.0})["W"]["what"] == "fetch from 2011, form prefetch"
