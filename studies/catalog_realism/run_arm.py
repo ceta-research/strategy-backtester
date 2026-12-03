@@ -42,11 +42,12 @@ def _dump(path, obj):
 
 
 def compare_results(path_a, path_b):
-    """Equality of two result.json files without their provenance blocks, field by field where they differ."""
+    """Equality of two result.json files on what they computed (lib.provenance.outputs), field by field where
+    they differ."""
     with open(path_a) as f:
-        a = provenance.without_provenance(json.load(f))
+        a = provenance.outputs(json.load(f))
     with open(path_b) as f:
-        b = provenance.without_provenance(json.load(f))
+        b = provenance.outputs(json.load(f))
     da, db = a["detailed"][0], b["detailed"][0]
     key = lambda t: (t.get("symbol"), t["entry_epoch"], t["exit_epoch"], t["entry_price"], t["exit_price"], t["quantity"])
     summary_diff = {k: [da["summary"].get(k), db["summary"].get(k)]

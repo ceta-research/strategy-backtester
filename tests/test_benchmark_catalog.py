@@ -247,7 +247,7 @@ def test_hooks_leave_what_the_run_computed_unchanged(tmp_path):
     _run_fake(tmp_path, "hooked", hooks=True)
     plain, hooked = (json.loads((tmp_path / f"{n}.json").read_text()) for n in ("plain", "hooked"))
     assert "seconds" in plain["provenance"]
-    assert provenance.without_provenance(plain) == provenance.without_provenance(hooked)
+    assert provenance.outputs(plain) == provenance.outputs(hooked)
 
 
 def _child_main(tmp_path, monkeypatch, *extra):

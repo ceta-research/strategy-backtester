@@ -123,12 +123,16 @@ def _date_column(names):
 
 
 def _as_date(value):
+    """A date as YYYY-MM-DD; None for no value or one that isn't a date in seconds (NaN, milliseconds)."""
     if value is None:
         return None
     if isinstance(value, date):
         return value.isoformat()[:10]
     if isinstance(value, (int, float)):
-        return datetime.fromtimestamp(int(value), tz=timezone.utc).strftime("%Y-%m-%d")
+        try:
+            return datetime.fromtimestamp(int(value), tz=timezone.utc).strftime("%Y-%m-%d")
+        except (ValueError, OverflowError, OSError):
+            return None
     return str(value)[:10]
 
 
@@ -216,10 +220,14 @@ class Run:
         }
 
 
-def without_provenance(result):
-    """A result dict without its provenance block: what the run computed, not how it ran (its time, memory,
-    task ids, and whether its data came from the API or a snapshot)."""
-    return {k: v for k, v in result.items() if k != "provenance"}
+def outputs(result):
+    """A result dict with what this module's change adds taken out, the provenance block and each row's
+    param_values, so a run compares with another, or with a result written before them, on what it computed."""
+    out = {k: v for k, v in result.items() if k != "provenance"}
+    for key in ("all_configs", "detailed"):
+        if key in result:
+            out[key] = [{k: v for k, v in row.items() if k != "param_values"} for row in result[key]]
+    return out
 
 
 def finishes_run(pipeline):

@@ -275,6 +275,7 @@ class TestSweepResultStructure(unittest.TestCase):
 
         rows = signal_rows(("TEST.NS", "2024-01-15", 16, [100, 101, 102], 0.05, 0.001))
         sweep, _ = _run_with_rows(MockCR, rows)
+        self.assertIsNone(provenance._current)  # the run ended with the pipeline, before save()
 
         with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as f:
             out_path = f.name
@@ -292,7 +293,6 @@ class TestSweepResultStructure(unittest.TestCase):
             self.assertIn("equity_curve", data["detailed"][0])
             self.assertEqual(data["provenance"]["config"]["static"]["exchange"], "NSE")
             self.assertIsNone(data["provenance"]["provider"])
-            self.assertIsNone(provenance._current)
         finally:
             os.unlink(out_path)
 

@@ -125,6 +125,12 @@ def test_rows_and_date_range(data, want):
     assert provenance.rows(data) == want[0]
 
 
+@pytest.mark.parametrize("bad", [float("nan"), 1_577_836_800_000])
+def test_a_date_that_isnt_one_in_seconds_blanks_only_the_dates(bad):
+    rec = provenance.fetch_record("SELECT * FROM fmp.profile", [{"date_epoch": bad}] * 10, 10, "t1", {})
+    assert (rec["rows"], rec["first_date"], rec["last_date"], rec["truncated"]) == (10, None, None, True)
+
+
 def test_unreadable_bytes_give_no_counts():
     rec = provenance.fetch_record("SELECT * FROM fmp.profile", b"not parquet", 1000, "t1", {})
     assert (rec["rows"], rec["first_date"], rec["last_date"], rec["truncated"]) == (None, None, None, None)
@@ -219,6 +225,16 @@ def test_a_failing_record_never_fails_the_query(monkeypatch):
     assert run.fetches == []
 
 
+def test_an_interrupt_in_a_hook_still_stops_the_query(monkeypatch):
+    def interrupted(*a):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(provenance, "fetch_record", interrupted)
+    stub_queries(monkeypatch, lambda sql, format: [{"a": 1}])
+    provenance.Run({}, "P")
+    with pytest.raises(KeyboardInterrupt):
+        CetaResearch().query("SELECT * FROM fmp.profile")
+
+
 def test_a_panic_reading_the_data_still_records_the_fetch(monkeypatch):
     def panics(data):
         raise Panic("boom")
@@ -276,13 +292,6 @@ def test_finishing_twice_keeps_the_first_end():
 
 # --- a pipeline's result -------------------------------------------------------------------------
 
-def strip_new_keys(result):
-    out = {k: v for k, v in result.items() if k != "provenance"}
-    for key in ("all_configs", "detailed"):
-        out[key] = [{k: v for k, v in row.items() if k != "param_values"} for row in result[key]]
-    return out
-
-
 @pytest.fixture(scope="module")
 def swept(tmp_path_factory):
     """A 2 x 2 entry-by-exit sweep on the synthetic data, saved and read back."""
@@ -327,7 +336,7 @@ def test_the_new_keys_are_the_only_change(swept):
         before = json.loads(json.dumps(sweep._to_dict()))
     finally:
         sweep.provenance, sweep.param_values = kept
-    assert strip_new_keys(result) == before
+    assert provenance.outputs(result) == before
     assert "provenance" not in before and all("param_values" not in r for r in before["all_configs"])
 
 
