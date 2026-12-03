@@ -32,14 +32,15 @@ from tests.test_pipeline import MINIMAL_CONFIG, make_deterministic_data  # noqa:
 DELETE = object()
 
 
-def next_form_default(strategy):
-    """The same submit in the platform's next catalog: no data_granularity, n_day_gain_threshold only
-    where the strategy reads it, and a 10,000,000 start margin."""
+def older_form_default(strategy):
+    """The same submit in the platform's older catalog, which stored runs still resend: data_granularity
+    (accepted, though no engine code reads it), n_day_gain_threshold on every strategy, and a 1,000,000
+    start margin (momentum_cascade 10,000,000)."""
     cfg = form_default(strategy)
-    cfg["static"].pop("data_granularity", None)
-    if strategy != "eod_technical":
-        cfg["scanner"].pop("n_day_gain_threshold", None)
-    cfg["static"]["start_margin"] = 10000000
+    cfg["static"]["data_granularity"] = "day"
+    cfg["scanner"].setdefault("n_day_gain_threshold", [{"n": 360, "threshold": -999}])
+    if strategy != "momentum_cascade":
+        cfg["static"]["start_margin"] = 1000000
     return cfg
 
 
@@ -94,16 +95,9 @@ CATALOG = ["eod_breakout", "eod_technical", "factor_composite", "low_pe", "momen
 
 
 @pytest.mark.parametrize("strategy", CATALOG)
-@pytest.mark.parametrize("shape", [form_default, next_form_default])
+@pytest.mark.parametrize("shape", [form_default, older_form_default])
 def test_form_defaults_pass(strategy, shape):
     hosted.check(as_wrapper_writes(shape(strategy)))
-
-
-def test_data_granularity_is_accepted():
-    """The form and older configs send it, though no engine code reads it."""
-    cfg = form_default("eod_breakout")
-    assert cfg["static"]["data_granularity"] == "day"
-    hosted.check(as_wrapper_writes(cfg))
 
 
 def test_the_contract_names_the_catalog():

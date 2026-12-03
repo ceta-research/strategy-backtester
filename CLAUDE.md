@@ -26,7 +26,7 @@ A position-level backtester for trading strategies. A YAML config drives a pipel
 - `scripts/`: sweep, walk-forward, ensemble, audit, cloud and live observe scripts. See `scripts/CLAUDE.md`.
 - `prod_runner/`: standalone intraday runners for a machine with local NSE parquet data, with hand copies of engine code. See `prod_runner/CLAUDE.md`.
 - `docs/`: guides, status, leaderboard, inspection reports. See `docs/CLAUDE.md`.
-- `studies/`: research write-ups with their scripts and logs (`bluechip_derating`, `long_window`, `momentum_cascade_audit`). The scripts read cached data the repo doesn't hold, and nothing outside imports them except `scripts/momentum_cascade_daily.py --snapshot`, which loads `studies/long_window/providers.py`.
+- `studies/`: research write-ups with their scripts and logs (`bluechip_derating`, `catalog_realism`, `long_window`, `momentum_cascade_audit`). The scripts read cached data the repo doesn't hold, and nothing outside imports them except `scripts/momentum_cascade_daily.py --snapshot`, which loads `studies/long_window/providers.py`.
 - `templates/`: starter configs (`eod/config.yaml`, `intraday/config.yaml`).
 - `run.py`: local CLI, `python run.py --list | --strategy <name> | --config <yaml> [--output <json>]` (`--strategy` and `--config` not run here: need `CR_API_KEY`). It sends `static.strategy_type: intraday` to `engine/intraday_pipeline.py` and everything else to `engine/pipeline.py`. With `PIPELINE_CONFIG` set, as the platform's run wrapper sets it, the run is hosted: it checks the config before fetching (`engine/hosted.py`), exits 2 on a refusal and 1 when there is no result, with the reason as the last stderr line, and doesn't append to `results/catalog.jsonl`. A local run with no result still exits 0.
 - `run_remote.py`: runs a script or pipeline YAML on Ceta Research cloud compute. It writes the gitignored `.remote_project.json` and `.remote_hashes.json`.
@@ -53,7 +53,7 @@ There is no CI: no `.github/workflows/`, Makefile or pyproject. The gate is the 
 .venv/bin/python -m pytest tests -q
 ```
 
-- It collects 683 tests, needs no key and makes no API calls.
+- It collects 682 tests, needs no key and makes no API calls.
 - Use pytest, not `python -m unittest discover -s tests`. unittest skips the 150 plain `def test_*` functions in thirteen files, `tests/test_charges.py` among them.
 - On `b45c980` two tests fail before any change: `tests/test_determinism.py::TestGroupByMaintainOrderAudit::test_engine_root_group_by_has_maintain_order` and `tests/test_edge_cases.py::TestConfigLoaderFallbacks::test_simulation_config_defaults_for_missing_keys`. Any other failure comes from your change.
 - The four skips are a slow regression: `STRATEGY_BACKTESTER_AUDIT_REGRESSION=1 .venv/bin/python -m pytest tests/test_audit_noninvasive.py` (not run here: needs `CR_API_KEY` and the gitignored `results/<strategy>/champion_pre_audit_baseline.json` files).
