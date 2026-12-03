@@ -67,6 +67,7 @@ def row_count(data):
 
 
 def is_cut(rows, limit, row_cap):
+    """Cut at the benchmark's row cap, or as provenance.truncated says from the query's own limit."""
     return (row_cap is not None and rows >= row_cap) or provenance.truncated(rows, limit, None) is True
 
 

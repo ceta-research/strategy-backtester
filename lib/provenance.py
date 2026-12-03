@@ -21,7 +21,7 @@ from datetime import date, datetime, timezone
 from lib import cr_client
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATE_COLUMNS = ("date_epoch", "dateEpoch", "trade_date", "date")
+DATE_COLUMNS = ("date_epoch", "dateEpoch", "period_epoch", "trade_date", "date")  # period_epoch: fundamentals
 
 _SHA = re.compile(r"[0-9a-f]{40}")
 _DIGEST = re.compile(r"@(sha256:[0-9a-f]{64})$")
@@ -115,16 +115,18 @@ def _as_date(value):
 
 
 def truncated(rows, limit, task):
-    """True when a fetch was cut: it reached its own row limit, the API says a row limit applied, or the API
-    counted more rows than came back. False when none of that holds and the API says no limit applied; None
-    when the API says nothing. A tier limit not applied says nothing of the query's own limit."""
+    """True when a fetch was cut: it returned exactly its own row limit, the API says a row limit applied, or
+    the API counted more rows than came back. False when none of that holds and the API says no limit
+    applied; None when the API says nothing. The data API doesn't apply a query's own limit today (3 Dec
+    2026: a limit of 1,000 returned 129,952 rows), so more rows than the limit means it wasn't applied, and a
+    tier limit not applied says nothing of the query's own limit."""
     task = task or {}
     flag, server_rows = task.get("rowLimitApplied"), task.get("rowCount")
     if flag is True:
         return True
     if rows is None:
         return None
-    if rows >= limit or (isinstance(server_rows, int) and server_rows > rows):
+    if rows == limit or (isinstance(server_rows, int) and server_rows > rows):
         return True
     return False if flag is False else None
 

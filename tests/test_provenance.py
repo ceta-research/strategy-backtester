@@ -124,6 +124,12 @@ def test_a_list_result_with_date_epoch_in_fmp_spelling():
     assert (rec["rows"], rec["first_date"], rec["last_date"]) == (2, "2020-01-01", "2020-02-01")
 
 
+def test_a_fundamentals_period_column():
+    data = parquet(pl.DataFrame({"symbol": ["A", "A"], "period_epoch": [FEB1, JAN1]}))
+    rec = provenance.fetch_record("SELECT * FROM fmp.key_metrics k JOIN fmp.financial_ratios f", data, 1000, "t1", {})
+    assert (rec["first_date"], rec["last_date"]) == ("2020-01-01", "2020-02-01")
+
+
 def test_a_date_string_column():
     data = [{"date": "2024-01-02 09:15:00"}, {"date": "2023-12-29"}]
     rec = provenance.fetch_record("SELECT * FROM fmp.stock_eod", data, 1000, "t1", {})
@@ -182,6 +188,7 @@ def test_the_intraday_builders_sql_names_its_two_tables():
 
 @pytest.mark.parametrize("rows,task,want", [
     (1000, {}, True),
+    (1500, {}, None),
     (999, {"rowLimitApplied": True}, True),
     (999, {"rowLimitApplied": False}, False),
     (1000, {"rowLimitApplied": False}, True),
@@ -193,6 +200,10 @@ def test_the_intraday_builders_sql_names_its_two_tables():
 def test_truncated_says_only_what_is_known(rows, task, want):
     rec = provenance.fetch_record("SELECT * FROM fmp.profile", [{}] * rows, 1000, "t1", task)
     assert rec["truncated"] is want
+
+
+def test_no_limit_is_never_reached():
+    assert provenance.truncated(10, None, {}) is None
 
 
 # --- recording -----------------------------------------------------------------------------------
