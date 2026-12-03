@@ -101,10 +101,14 @@ def test_cold_then_replay_then_summary(offline, tmp_path):
     assert "### momentum_cascade" in text and "| N | next-open fills | B |" in text
 
 
-def test_an_orders_reference_without_its_meta_fails_before_any_fetch(offline):
+def test_an_orders_reference_missing_its_meta_or_its_orders_fails_before_any_fetch(offline):
     env = offline
     with pytest.raises(FileNotFoundError):
         run(env, "mc_N", "momentum_cascade", "N", cold=True, compare_orders="nowhere/orders.parquet")
+    (env["runs"] / "failed_B").mkdir(parents=True)
+    (env["runs"] / "failed_B" / "meta.json").write_text(json.dumps({"strategy": "momentum_cascade", "arm": "B"}))
+    with pytest.raises(FileNotFoundError):
+        run(env, "mc_N2", "momentum_cascade", "N", cold=True, compare_orders="failed_B/orders.parquet")
     assert env["sent"] == []
 
 
@@ -135,6 +139,8 @@ def test_champions_beside_the_catalog_default_they_share_a_type_with(offline, tm
     assert run(env, "et_X", "eod_technical", "X") == 0
     assert len(env["sent"]) == fetched  # the adaptive config sends eod_technical's queries; P and A replay en's
 
+    g = meta(env, "en_G1A")["gate"]
+    assert g["equal_json"] and g["trades_equal"] and not g["summary_diff"]
     assert meta(env, "en_W")["window"]["prefetch_days"] == 401 and meta(env, "en_W")["keys_ok"]
     assert meta(env, "en_A")["cache"]["keys"][0] == meta(env, "en_W")["cache"]["keys"][0]
     assert meta(env, "en_P")["cache"]["keys"][0] == meta(env, "en_B")["cache"]["keys"][0]

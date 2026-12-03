@@ -124,4 +124,5 @@ quality_dip_tiered and trending_value move 2 to 3 pp of CAGR when the start move
 ## Rerun
 - **Commands** are in [CLAUDE.md](CLAUDE.md). Run the baseline and the 2011 window cold, and replay the rest with `--replay-only`.
 - **Order.** Each next-open and lag run compares its orders with the baseline's (`--compare-orders`), so the baseline runs first.
+- **The champions alone.** Two of their runs lean on the seven's runs. enhanced_breakout's END sends trending_value's baseline query, so run that cold first, or END cold. eod_technical_atsl's baseline compares its orders with eod_technical's baseline run, whose folder must hold its `orders.parquet` and `meta.json`.
 - **Expected outcome.** A rerun on the same engine and a later data vintage repeats the method, not necessarily these digits.

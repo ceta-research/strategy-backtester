@@ -57,9 +57,12 @@ def compare_results(path_a, path_b):
             "costs": [da.get("costs"), db.get("costs")] if da.get("costs") != db.get("costs") else None}
 
 
-def _run_name(run_dir):
-    """"<case>'s <arm>" from a run folder's meta.json."""
-    with open(os.path.join(run_dir, "meta.json")) as f:
+def _orders_ref(orders_path):
+    """"<case>'s <arm>" for the run that wrote orders_path, from the meta.json beside it. Called before the run,
+    so a reference missing either file fails before any fetch."""
+    if not os.path.exists(orders_path):
+        raise FileNotFoundError(f"no orders to compare with: {orders_path}")
+    with open(os.path.join(os.path.dirname(orders_path), "meta.json")) as f:
         m = json.load(f)
     return f"{m['strategy']}'s {m['arm']}"
 
@@ -81,7 +84,7 @@ def _initial_meta(a, spec, typ):
         "engine_trees": harness.engine_trees(),
         "python": platform.python_version(), "polars": pl.__version__,
         "pythonhashseed": os.environ.get("PYTHONHASHSEED"),
-        "orders_vs_ref": _run_name(os.path.dirname(a.compare_orders)) if a.compare_orders else None,
+        "orders_vs_ref": _orders_ref(a.compare_orders) if a.compare_orders else None,
         "api_host": urllib.parse.urlsplit(os.environ.get("CR_BASE_URL", "")).hostname,
         "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
