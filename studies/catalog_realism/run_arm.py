@@ -65,7 +65,7 @@ def _initial_meta(a, spec):
     meta = {
         "strategy": a.strategy, "arm": a.arm, "replay_only": a.replay_only,
         "config_sha256": hashlib.sha256(json.dumps(spec.cfg, sort_keys=True).encode()).hexdigest(),
-        "changed_keys": sorted(arms.changed_keys(base_cfg, spec.cfg)), "expected_keys": sorted(spec.expected_keys),
+        "changed_keys": sorted(arms.changed_keys(base_cfg, spec.cfg)), "expected_keys": sorted(arms.expected_keys(a.strategy, a.arm)),
         "lag": spec.lag, "next_open_patch": spec.next_open_patch, "plain": spec.plain,
         "window": {k: spec.cfg["static"][k] for k in ("start_epoch", "end_epoch", "prefetch_days", "data_provider")},
         "engine_head": harness.git("rev-parse", "HEAD"),

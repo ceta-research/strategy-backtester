@@ -9,6 +9,6 @@ The seven catalog defaults (`scripts/benchmark/configs/`) run under realism vari
 - **Commands** (from the repo root; a run needs `CR_API_KEY` unless it replays):
   - `.venv/bin/python studies/catalog_realism/run_arm.py STRATEGY ARM --out DIR --cache DIR [--replay-only] [--expect RESULT_JSON] [--compare-orders ORDERS_PARQUET]`
   - `.venv/bin/python studies/catalog_realism/fetch_splits.py --out DIR --cache DIR`
-  - `.venv/bin/python studies/catalog_realism/summarize.py RUNS_DIR --cache DIR --md OUT.md --json OUT.json`
+  - `.venv/bin/python studies/catalog_realism/summarize.py RUNS_DIR --cache DIR --md OUT.md --json OUT.json [--slippage-ref DIR] [--engine-ref SHA]`. TABLES.md was made with `--slippage-ref` (two result.json files per strategy, from the engine before and after slippage reached trades) and `--engine-ref 2abbc12`.
 - **Arms, comparators and per-strategy coverage** are in `arms.py`.
 - **Tests:** `.venv/bin/python -m pytest studies/catalog_realism -q`, offline on synthetic bars (`synth.py`). The repo suite under `tests/` doesn't collect them, so an engine change can fail this pinned study without failing the repo's gate.

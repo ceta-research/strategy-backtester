@@ -14,6 +14,7 @@ Engine 2abbc12 (every run's engine/, lib/ and run.py trees match it), provider n
 | X | exits first | B | 10.01% | -36.22% | 0.50 | 0.28 | 2087 | 41.93% | 1.19 | 14,582,562 | -7.26 | -8.05 | -0.47 | -0.34 | +78 | cagr, max_drawdown, sharpe_ratio, calmar_ratio |
 | A | all (lag 120) | W | 12.77% | -37.33% | 0.64 | 0.34 | 1918 | 42.13% | 1.20 | 15,421,413 | -4.89 | -8.95 | -0.29 | -0.28 | +88 | cagr, max_drawdown, sharpe_ratio, calmar_ratio |
 | R | repaired provider | B | 13.08% | -35.00% | 0.68 | 0.37 | 2072 | 42.81% | 1.27 | 17,501,490 | -4.20 | -6.84 | -0.29 | -0.24 | +63 | cagr, max_drawdown, sharpe_ratio, calmar_ratio |
+| R-slice | R from W's start | W | 14.60% | -35.00% | 0.74 | 0.42 | 1839 | 43.01% | 1.27 | 16,965,981 | -3.07 | -6.62 | -0.19 | -0.21 | +9 | cagr, max_drawdown, sharpe_ratio, calmar_ratio |
 | S-before | engine without slippage in trades |  | 17.28% | -28.17% | 0.97 | 0.61 | 2009 | 43.70% | 1.39 | 17,749,031 |  |  |  |  |  |  |
 | S-after | engine with slippage in trades | S-before | 17.28% | -28.17% | 0.97 | 0.61 | 2009 | 43.50% | 1.36 | 25,698,891 | +0.00 | +0.00 | +0.00 | +0.00 | +0 |  |
 
@@ -42,6 +43,7 @@ Engine 2abbc12 (every run's engine/, lib/ and run.py trees match it), provider n
 | X | exits first | B | 14.69% | -37.14% | 0.59 | 0.40 | 1407 | 40.65% | 1.41 | 12,197,873 | +0.36 | +0.09 | +0.02 | +0.01 | -5 | no |
 | A | all (lag 120) | W | 19.34% | -37.65% | 0.77 | 0.51 | 1241 | 41.34% | 1.45 | 14,292,515 | +2.82 | -0.13 | +0.12 | +0.07 | +13 | cagr, sharpe_ratio |
 | R | repaired provider | B | 15.56% | -29.26% | 0.75 | 0.53 | 1439 | 41.07% | 1.38 | 14,825,115 | +1.24 | +7.98 | +0.18 | +0.15 | +27 | cagr, max_drawdown, sharpe_ratio, calmar_ratio |
+| R-slice | R from W's start | W | 18.02% | -29.26% | 0.87 | 0.62 | 1244 | 41.40% | 1.39 | 14,385,487 | +1.50 | +8.26 | +0.22 | +0.18 | +16 | cagr, max_drawdown, sharpe_ratio, calmar_ratio |
 | S-before | engine without slippage in trades |  | 14.33% | -37.24% | 0.57 | 0.38 | 1412 | 40.86% | 1.38 | 8,953,687 |  |  |  |  |  |  |
 | S-after | engine with slippage in trades | S-before | 14.33% | -37.24% | 0.57 | 0.38 | 1412 | 40.72% | 1.35 | 12,956,146 | +0.00 | +0.00 | +0.00 | +0.00 | +0 |  |
 
@@ -77,6 +79,7 @@ Engine 2abbc12 (every run's engine/, lib/ and run.py trees match it), provider n
 | A | all (lag 120) | W | 17.13% | -42.80% | 0.63 | 0.40 | 2218 | 53.20% | 1.29 | 17,350,685 | +0.42 | +0.39 | +0.02 | +0.01 | +1 | no |
 | A60 | all (lag 60) | W | 16.70% | -44.12% | 0.60 | 0.38 | 2215 | 53.09% | 1.30 | 15,692,859 | -0.02 | -0.93 | -0.00 | -0.01 | -2 | no |
 | R | repaired provider | B | 13.55% | -44.02% | 0.48 | 0.31 | 2705 | 51.35% | 1.25 | 18,272,147 | -0.41 | -1.10 | -0.02 | -0.02 | -3 | no |
+| R-slice | R from W's start | W | 16.57% | -44.02% | 0.59 | 0.38 | 2215 | 51.87% | 1.26 | 17,276,530 | -0.15 | -0.83 | -0.02 | -0.01 | -2 | no |
 | S-before | engine without slippage in trades |  | 13.96% | -42.92% | 0.50 | 0.33 | 2708 | 52.58% | 1.32 | 12,078,875 |  |  |  |  |  |  |
 | S-after | engine with slippage in trades | S-before | 13.96% | -42.92% | 0.50 | 0.33 | 2708 | 52.22% | 1.29 | 17,460,224 | +0.00 | +0.00 | +0.00 | +0.00 | +0 |  |
 
@@ -149,6 +152,7 @@ Engine 2abbc12 (every run's engine/, lib/ and run.py trees match it), provider n
 | NX | next-open + exits first | B | 16.78% | -25.56% | 0.86 | 0.66 | 548 | 49.09% | 1.87 | 6,566,083 | -1.10 | -2.27 | -0.08 | -0.11 | +0 | no |
 | A | all (lag 120) | W | 19.32% | -30.24% | 0.95 | 0.64 | 499 | 51.10% | 1.89 | 5,738,319 | -0.88 | -2.11 | -0.06 | -0.08 | -4 | no |
 | R | repaired provider | B | 18.08% | -29.92% | 0.94 | 0.60 | 568 | 48.42% | 2.00 | 7,395,832 | +0.20 | -6.63 | -0.00 | -0.16 | +20 | max_drawdown |
+| R-slice | R from W's start | W | 21.65% | -29.92% | 1.11 | 0.72 | 499 | 50.30% | 2.02 | 7,256,625 | +1.45 | -1.80 | +0.10 | +0.01 | -4 | no |
 | S-before | engine without slippage in trades |  | 17.88% | -23.29% | 0.94 | 0.77 | 548 | 48.54% | 2.05 | 4,877,229 |  |  |  |  |  |  |
 | S-after | engine with slippage in trades | S-before | 17.88% | -23.29% | 0.94 | 0.77 | 548 | 48.36% | 2.03 | 7,065,235 | +0.00 | +0.00 | +0.00 | +0.00 | +0 |  |
 
@@ -182,6 +186,7 @@ Engine 2abbc12 (every run's engine/, lib/ and run.py trees match it), provider n
 | NX | next-open + exits first | B | 14.16% | -41.48% | 0.58 | 0.34 | 514 | 67.12% | 2.10 | 3,639,861 | -2.65 | -2.18 | -0.13 | -0.09 | -14 | no |
 | A | all (lag 120) | W | 16.62% | -44.72% | 0.63 | 0.37 | 398 | 66.58% | 2.04 | 2,256,268 | +0.59 | +2.40 | +0.02 | +0.03 | +7 | no |
 | R | repaired provider | B | 15.25% | -44.52% | 0.64 | 0.34 | 510 | 69.02% | 2.07 | 4,350,033 | -1.56 | -5.22 | -0.08 | -0.09 | -18 | no |
+| R-slice | R from W's start | W | 18.58% | -44.52% | 0.73 | 0.42 | 368 | 70.11% | 2.09 | 3,963,355 | +2.55 | +2.59 | +0.13 | +0.08 | -23 | total_trades |
 | S-before | engine without slippage in trades |  | 16.81% | -39.30% | 0.71 | 0.43 | 528 | 69.51% | 2.37 | 3,384,156 |  |  |  |  |  |  |
 | S-after | engine with slippage in trades | S-before | 16.81% | -39.30% | 0.71 | 0.43 | 528 | 69.51% | 2.35 | 4,899,917 | +0.00 | +0.00 | +0.00 | +0.00 | +0 |  |
 
@@ -219,6 +224,7 @@ Engine 2abbc12 (every run's engine/, lib/ and run.py trees match it), provider n
 | A | all (lag 120) | W | 16.31% | -49.49% | 0.70 | 0.33 | 143 | 55.24% | 2.06 | 1,357,910 | -3.14 | +4.99 | -0.16 | -0.03 | +4 | max_drawdown |
 | A60 | all (lag 60) | W | 19.86% | -54.94% | 0.89 | 0.36 | 138 | 57.97% | 3.07 | 1,336,580 | +0.41 | -0.46 | +0.03 | +0.00 | -1 | no |
 | R | repaired provider | B | 15.19% | -56.59% | 0.66 | 0.27 | 180 | 52.22% | 2.51 | 1,468,433 | +1.12 | -4.01 | +0.08 | +0.00 | +2 | max_drawdown |
+| R-slice | R from W's start | W | 17.82% | -56.59% | 0.78 | 0.31 | 143 | 54.55% | 2.60 | 1,386,480 | -1.63 | -2.11 | -0.08 | -0.04 | +4 | no |
 | S-before | engine without slippage in trades |  | 14.07% | -52.59% | 0.59 | 0.27 | 178 | 53.37% | 2.21 | 969,822 |  |  |  |  |  |  |
 | S-after | engine with slippage in trades | S-before | 14.07% | -52.59% | 0.59 | 0.27 | 178 | 53.37% | 2.20 | 1,405,048 | +0.00 | +0.00 | +0.00 | +0.00 | +0 |  |
 

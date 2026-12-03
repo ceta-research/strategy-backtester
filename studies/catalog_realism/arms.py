@@ -7,7 +7,7 @@ arm meant to replay a snapshot sends the same SQL as the run that fetched it.
 """
 import copy
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import patches
 from engine.constants import SECONDS_IN_ONE_DAY as DAY
@@ -36,6 +36,14 @@ WARMUP = {
 }
 
 ARMS = ["B", "G1A", "W", "WMIN", "P", "L60", "L120", "L180", "X", "N", "NX", "A", "A60", "PL7", "PLM", "R"]
+EXITS_FIRST = "simulation.exit_before_entry"
+# The config keys each arm may change, written out apart from build() so a key build() writes to the wrong
+# place fails the run's check (meta keys_ok). expected_keys() adds the per-strategy ones.
+KEYS = {"B": set(), "G1A": set(), "L60": set(), "L120": set(), "L180": set(), "N": set(),
+        "W": {"static.start_epoch"}, "WMIN": {"static.start_epoch", "static.prefetch_days"},
+        "P": {"static.start_epoch", "static.prefetch_days"}, "PL7": {"static.start_epoch", "static.prefetch_days"},
+        "PLM": {"static.start_margin"}, "R": {"static.data_provider"},
+        "X": {EXITS_FIRST}, "NX": {EXITS_FIRST}, "A": {EXITS_FIRST}, "A60": {EXITS_FIRST}}
 
 
 class NotApplicable(ValueError):
@@ -48,7 +56,6 @@ class Spec:
     lag: int | None = None
     next_open_patch: bool = False
     plain: bool = False
-    expected_keys: set = field(default_factory=set)
 
 
 def fetch_start(static):
@@ -86,23 +93,31 @@ def comparator(strategy, arm):
     return "W" if arm in ("A", "A60") and _carries_window(strategy) else "B"
 
 
-def _set(cfg, dotted, value, keys):
+def expected_keys(strategy, arm):
+    keys = set(KEYS[arm])
+    if strategy == "momentum_cascade" and arm in ("N", "NX", "A", "A60"):
+        keys.add("exit.exit_fill")
+    if arm in ("A", "A60") and _carries_window(strategy):
+        keys.add("static.start_epoch")
+    return keys
+
+
+def _set(cfg, dotted, value):
     section, key = dotted.split(".")
     cfg[section][key] = value
-    keys.add(dotted)
 
 
-def _window(cfg, prefetch, keys):
-    _set(cfg, "static.start_epoch", Y2011 + prefetch * DAY, keys)
+def _window(cfg, prefetch):
+    _set(cfg, "static.start_epoch", Y2011 + prefetch * DAY)
     if prefetch != cfg["static"]["prefetch_days"]:
-        _set(cfg, "static.prefetch_days", prefetch, keys)
+        _set(cfg, "static.prefetch_days", prefetch)
 
 
 def _next_open(strategy, spec):
     if strategy in PATCHED_NEXT_OPEN:
         spec.next_open_patch = True
     else:  # momentum_cascade has the engine's own key
-        _set(spec.cfg, "exit.exit_fill", ["next_open"], spec.expected_keys)
+        _set(spec.cfg, "exit.exit_fill", ["next_open"])
 
 
 def build(strategy, arm):
@@ -112,40 +127,40 @@ def build(strategy, arm):
         raise NotApplicable(f"{arm} doesn't apply to {strategy}")
     base = load_base(strategy)
     spec = Spec(cfg=copy.deepcopy(base))
-    keys, cfg, static = spec.expected_keys, spec.cfg, base["static"]
+    cfg, static = spec.cfg, base["static"]
     if arm == "G1A":
         spec.plain = True
     elif arm == "W":
-        _window(cfg, static["prefetch_days"], keys)
+        _window(cfg, static["prefetch_days"])
     elif arm == "WMIN":
-        _window(cfg, wmin_prefetch(strategy), keys)
+        _window(cfg, wmin_prefetch(strategy))
     elif arm == "P":
         start = Y2011 + static["prefetch_days"] * DAY
-        _set(cfg, "static.start_epoch", start, keys)
-        _set(cfg, "static.prefetch_days", (start - fetch_start(static)) // DAY, keys)
+        _set(cfg, "static.start_epoch", start)
+        _set(cfg, "static.prefetch_days", (start - fetch_start(static)) // DAY)
     elif arm in ("L60", "L120", "L180"):
         spec.lag = LAG[arm]
     elif arm == "X":
-        _set(cfg, "simulation.exit_before_entry", [True], keys)
+        _set(cfg, EXITS_FIRST, [True])
     elif arm in ("N", "NX"):
         _next_open(strategy, spec)
         if arm == "NX":
-            _set(cfg, "simulation.exit_before_entry", [True], keys)
+            _set(cfg, EXITS_FIRST, [True])
     elif arm in ("A", "A60"):
         if _carries_window(strategy):
-            _window(cfg, static["prefetch_days"], keys)
+            _window(cfg, static["prefetch_days"])
         if strategy in FY:
             spec.lag = LAG[arm]
         if strategy in NEXT_OPEN:
             _next_open(strategy, spec)
-        _set(cfg, "simulation.exit_before_entry", [True], keys)
+        _set(cfg, EXITS_FIRST, [True])
     elif arm == "PL7":
-        _set(cfg, "static.start_epoch", static["start_epoch"] + 7 * DAY, keys)
-        _set(cfg, "static.prefetch_days", static["prefetch_days"] + 7, keys)
+        _set(cfg, "static.start_epoch", static["start_epoch"] + 7 * DAY)
+        _set(cfg, "static.prefetch_days", static["prefetch_days"] + 7)
     elif arm == "PLM":
-        _set(cfg, "static.start_margin", int(static["start_margin"] * 1.01), keys)
+        _set(cfg, "static.start_margin", int(static["start_margin"] * 1.01))
     elif arm == "R":
-        _set(cfg, "static.data_provider", "nse_charting_repaired", keys)
+        _set(cfg, "static.data_provider", "nse_charting_repaired")
     return spec
 
 

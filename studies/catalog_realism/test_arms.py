@@ -26,10 +26,11 @@ def test_g1a_is_the_baseline_config_run_plain(strategy):
     assert spec.cfg == load_base(strategy) and spec.plain
 
 
-def test_window_arms_cover_every_strategy_that_fetches_before_2011():
-    assert set(arms.applicable("W")) == set(ALL) - {"low_pe"}
+@pytest.mark.parametrize("arm", ["W", "P"])
+def test_window_arms_cover_every_strategy_that_fetches_before_2011(arm):
+    assert set(arms.applicable(arm)) == set(ALL) - {"low_pe"}
     with pytest.raises(arms.NotApplicable):
-        arms.build("low_pe", "W")
+        arms.build("low_pe", arm)
 
 
 @pytest.mark.parametrize("strategy", sorted(set(ALL) - {"low_pe"}))
@@ -128,7 +129,25 @@ def test_every_arm_changes_only_the_keys_its_spec_names(strategy, arm):
     if strategy not in arms.applicable(arm):
         return
     spec = arms.build(strategy, arm)
-    assert arms.changed_keys(load_base(strategy), spec.cfg) == spec.expected_keys
+    assert arms.changed_keys(load_base(strategy), spec.cfg) == arms.expected_keys(strategy, arm)
+
+
+@pytest.mark.parametrize("strategy,arm,keys", [
+    ("eod_breakout", "W", {"static.start_epoch"}),
+    ("low_pe", "NX", {"simulation.exit_before_entry"}),
+    ("momentum_cascade", "NX", {"simulation.exit_before_entry", "exit.exit_fill"}),
+    ("factor_composite", "A", {"static.start_epoch", "simulation.exit_before_entry"}),
+    ("low_pe", "A60", {"simulation.exit_before_entry"}),
+    ("trending_value", "L120", set()),
+])
+def test_expected_keys_are_written_out_not_recorded_by_build(strategy, arm, keys):
+    assert arms.expected_keys(strategy, arm) == keys
+
+
+def test_a_key_written_to_the_wrong_section_fails_the_check():
+    cfg = arms.build("low_pe", "NX").cfg
+    cfg["exit"]["exit_before_entry"] = cfg["simulation"].pop("exit_before_entry")
+    assert arms.changed_keys(load_base("low_pe"), cfg) != arms.expected_keys("low_pe", "NX")
 
 
 def test_build_never_mutates_the_loaded_default():

@@ -53,6 +53,7 @@ ROWS = {
     "A": ("all (lag 120)", ARM, True),
     "A60": ("all (lag 60)", ARM, True),
     "R": ("repaired provider", ARM, True),
+    "R-slice": ("R from W's start", "W", True),
     "S-before": ("engine without slippage in trades", None, False),
     "S-after": ("engine with slippage in trades", "S-before", False),
 }
@@ -204,9 +205,10 @@ def _rows_and_checks(strategy, arm_runs, slip_ref):
                        "orders_vs": {k: v for k, v in (m.get("orders_vs") or {}).items() if k != "examples"} or None,
                        "order_counts": m.get("order_counts"), "keys_ok": m.get("keys_ok"),
                        "lag_in_effect": m.get("lag_in_effect"), "generator_module": m.get("generator_module")}
-    w, b = arm_runs.get("W"), arm_runs.get("B")
-    if b and b["result"] and w:
-        rows["B-slice"] = baseline_slice(b["result"], w["meta"]["window"]["start_epoch"])
+    w = arm_runs.get("W")
+    for arm in ("B", "R"):  # each from W's start: B for the window's noise, R for whether repairs agree with W
+        if w and arm in arm_runs and arm_runs[arm]["result"]:
+            rows[f"{arm}-slice"] = baseline_slice(arm_runs[arm]["result"], w["meta"]["window"]["start_epoch"])
     for label, name in (("S-before", "before"), ("S-after", "after")):
         path = os.path.join(slip_ref, strategy, f"{name}.json") if slip_ref else None
         if path and os.path.exists(path):

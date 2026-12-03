@@ -12,7 +12,7 @@
 - **Configs.** Each default is what the platform's form sends (`scripts/benchmark/configs/`).
 - **Data.** `nse_charting`, NSE, end 2026-03-19, read once on 2026-12-03 into a snapshot that every arm replays.
 - **Environment.** Python 3.13.12, polars 1.37.1, pandas 3.1.2, numpy 2.5.5, pyarrow 26.0.1.
-- **Runs.** 89, one per arm and strategy. Full tables with each run's checks are in [TABLES.md](TABLES.md); arm definitions are in `arms.py`.
+- **Runs.** 88, one per arm and strategy, plus one read of the split calendar. Full tables with each run's checks are in [TABLES.md](TABLES.md); arm definitions are in `arms.py`.
 
 **Checks that held on every run:**
 - Each baseline equals an earlier run of the same engine and defaults inside the platform's backtest image, trade for trade.
@@ -22,7 +22,7 @@
 - No run filled a same-day order or force-closed a position at the end.
 
 ## How to read a delta: the noise floor
-These are ranked 15-slot portfolios, and small perturbations reroute trades. Two placebos with no realism content set the floor: the start moved 7 days, and the start margin raised 1%. So does a third pair: the 2011-window run against the baseline sliced from the same start date. That pair has the same data and dates, and differs only in whether the portfolio starts empty.
+These are ranked 15-slot portfolios, and small perturbations reroute trades. Two placebos with no realism content set the floor: the start moved 7 days, and the start margin raised 1%. So does a third pair: the 2011-window run against the baseline sliced from the same start date. That pair covers the same dates. It differs in the starting portfolio, empty or carried in, and in where the fetch starts, which the raw-era warm-up arm shows changes nothing for five of the six.
 
 A delta here is *material* when it is at least 0.5 pp of CAGR (2 pp of max drawdown, 0.1 of Sharpe or Calmar, 5% of trades) and also above that floor.
 
@@ -52,15 +52,15 @@ quality_dip_tiered and trending_value move 2 to 3 pp of CAGR when the start move
 
 **Split-era prices.**
 - **What the repaired provider changes.** `nse_charting_repaired` at the baseline's own dates moves eod_breakout by -4.20 pp (max DD -28.2% to -35.0%) and eod_technical by +1.24 pp. The other five stay inside their floors.
-- **It fixes more than the 2003-2010 era.** It also repairs the raw splits after 2011, double-adjusted splits, stray second series and recycled tickers. Against the 2011-window run over the same years, it still moves eod_breakout -3.07 pp and eod_technical +1.50 pp. Starting in 2011 alone leaves those defects in.
+- **It fixes more than the 2003-2010 era.** It also repairs the raw splits after 2011, double-adjusted splits, stray second series and recycled tickers. Sliced from the 2011 window's start, against that run (the R-slice rows), it still moves eod_breakout -3.07 pp and eod_technical +1.50 pp, and the other four's return and risk stay inside their floors. Starting in 2011 alone leaves those defects in.
 - **Few trades touch a raw split.** 0 to 6 of each baseline's trades span a raw split event, or exit on its jump bar. So the effect works through signals, ranking and breadth across the universe, not through a few bad trades.
-- **The raw-era warm-up arm can't test this.** It runs the 2011 window's dates on a fetch reaching back into the raw era. It equals the 2011 window by construction, because every look-back at that start already falls after 2011.
+- **The raw-era warm-up arm can't test this.** It runs the 2011 window's dates on a fetch reaching back into the raw era. Every look-back at that start already falls after 2011, so it equals the 2011 window for five strategies; factor_composite's differs by 0.34 pp.
 - **The 2011 window itself costs years.** The starts move to 2012-05 (eod_*), 2012-08 (momentum_cascade), 2012-12 (factor_composite), 2013-03 (trending_value) and 2015-02 (quality_dip_tiered).
   - Trimming the prefetch to what the signals read (`arms.WARMUP`) gives back 2011-08 to 2013-02.
   - The window's numbers differ from the baseline's mostly through the years and the starting portfolio.
 
 **Fundamentals lag.**
-- **45 to 60 days changes nothing.** 0 of factor_composite's 40,926 FY rows change which rebalance first uses them; 39,586 end on 31 March, so day 45 (15 May) and day 60 (30 May) both fall before the 1 June rebalance. low_pe and trending_value rebalance quarterly, and select the same orders as well.
+- **45 to 60 days changes nothing.** The lag-60 runs select the same orders as the baseline in all three (TABLES.md). A one-off count on the cached fundamentals shows why: 0 of factor_composite's 40,926 FY rows change which rebalance first uses them; 39,586 end on 31 March, so day 45 (15 May) and day 60 (30 May) both fall before the 1 June rebalance. low_pe and trending_value rebalance quarterly, and select the same orders as well.
 - **60 to 120 days moves the quarterly strategies.** March results then first count in October, not July. trending_value loses 3.80 pp, replicated at -3.55 pp on the 2011 window. low_pe gains 0.49 and 0.53 pp.
 - **120 to 180 days** is identical for the quarterly calendars and moves factor_composite +0.18 pp.
 
@@ -70,7 +70,7 @@ quality_dip_tiered and trending_value move 2 to 3 pp of CAGR when the start move
   - A close exit happens after that day's open entries, so exits first is not tradeable there. TABLES.md marks those rows.
   - The tradeable pairs are exits first for eod_breakout and eod_technical, whose stops already fill at the next open, and next-open fills with exits first for the other five.
 - **Five of seven move inside their floors.** eod_technical's two measurements disagree (+0.36, +2.82).
-- **eod_breakout loses 7.26 pp, and 4.89 pp on the 2011 window.**
+- **eod_breakout loses 7.26 pp, and 4.89 pp on the 2011 window.** These counts come from a one-off comparison of the two runs' trade lists:
   - Exits first refills a slot on the day it frees (1,252 entries on exit days against 525).
   - The extra trades average +1.06%, against +3.23% for the trades they displace.
   - The gap is mostly 2021 (78 pp of that year's return) and 2020 (20 pp).

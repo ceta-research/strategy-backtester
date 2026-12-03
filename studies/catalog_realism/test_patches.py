@@ -16,7 +16,7 @@ D = synth.day
 # Planted drops. Quarterly rebalances fall on days 365, 456, 547 and 639; monthly ones on the 1st.
 CRASHES = {
     ("S0", 400): 0.85,  # low_pe: a 10% stop mid-quarter
-    ("S1", 456): 0.85,  # low_pe: a stop on the cohort's own exit day (1 Apr)
+    ("S1", 456): 0.75,  # low_pe: a stop on the cohort's own exit day (1 Apr), deep enough to pass the 10% stop
     ("S2", 410): 0.6,   # factor_composite: a 30% stop mid-month
     ("S3", 486): 0.6,   # factor_composite: a stop on the cohort's exit day (1 May)
     ("S4", 500): 0.7,   # trending_value: a 20% trailing stop mid-quarter
@@ -100,6 +100,8 @@ def test_low_pe_stop_mid_quarter_fills_next_open_and_exit_day_stop_keeps_close(d
     after = orders("low_pe", cfg, data, tmp_path / "b", patched=True)
     assert exit_of(before, "S0", D(365), D(456)) == (D(400), close_on(data, "S0", 400))
     assert exit_of(after, "S0", D(365), D(456)) == (D(401), open_on(data, "S0", 401))
+    s1 = before.filter((pl.col("instrument") == "NSE:S1") & pl.col("entry_epoch").is_between(D(366), D(455)))
+    assert close_on(data, "S1", 456) <= s1["entry_price"][0] * 0.9  # the stop fires on the exit day itself
     assert exit_of(before, "S1", D(365), D(456)) == exit_of(after, "S1", D(365), D(456)) == (
         D(456), close_on(data, "S1", 456))
 
