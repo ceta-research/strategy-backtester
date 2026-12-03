@@ -221,8 +221,8 @@ class Run:
 
 
 def outputs(result):
-    """A result dict with what this module's change adds taken out, the provenance block and each row's
-    param_values, so a run compares with another, or with a result written before them, on what it computed."""
+    """A result dict without its provenance block and its rows' param_values: what the run computed, to
+    compare one run with another, or with a result that has neither key."""
     out = {k: v for k, v in result.items() if k != "provenance"}
     for key in ("all_configs", "detailed"):
         if key in result:
