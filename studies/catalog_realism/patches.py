@@ -1,13 +1,13 @@
 """Study-time variants of the engine, applied in this process only. No engine file changes.
 
 next_open(strategy): low_pe, factor_composite and trending_value fill a stop that triggers on a close at
-that same close, and quality_dip_tiered's exit walk gets no opens. The patch edits a few lines of the
-module's source, which must each occur once and only once, execs it into a new module object, and lets
-that module register its generator under the strategy's name until the context ends. A stop then fills
-at the next bar's open, unless that bar is missing or the trigger day is already the order's planned
-exit day (low_pe and factor_composite's next rebalance, trending_value's rebalance day), whose close was
-the exit either way. quality_dip_tiered takes the engine's own next-open path, which moves its max-hold
-exits too, as momentum_cascade's exit_fill does.
+that same close, and quality_dip_tiered's and enhanced_breakout's exit walks get no opens. The patch edits a
+few lines of the module's source, which must each occur once and only once, execs it into a new module
+object, and lets that module register its generator under the strategy's name until the context ends. A
+stop then fills at the next bar's open, unless that bar is missing or the trigger day is already the
+order's planned exit day (low_pe and factor_composite's next rebalance, trending_value's rebalance day),
+whose close was the exit either way. quality_dip_tiered and enhanced_breakout take the engine's own
+next-open path, which moves their max-hold exits too, as momentum_cascade's exit_fill does.
 
 lag(days): sets FILING_LAG_DAYS in the three fundamentals modules (each reads its own binding when it
 screens) and in the module of every registered generator that holds one, a patched copy included.
@@ -39,6 +39,14 @@ def _fill(indent, target, epochs, opens, keep_day=None, trigger="epochs[j]"):
 
 _I32, _I36 = " " * 32, " " * 36
 _REBALANCE_STOP = _fill(_I32, "actual_exit_epoch, actual_exit_price", "epochs", 'daily["opens"]', "exit_date")
+_EXIT_BARS_OPENS = ("exit_bars_opens", '"closes": g["close"].to_list(),\n',
+                    '"closes": g["close"].to_list(),\n                    "opens": g["open"].to_list(),\n')
+
+
+def _walk_with_opens(recovery):
+    flag = f"require_peak_recovery={recovery},"
+    return "walk_with_opens", flag, f'{flag} opens=ed["opens"],'
+
 
 SNIPPETS = {
     "low_pe": [("stop", f"{_I32}actual_exit_epoch = epochs[j]\n{_I32}actual_exit_price = c\n{_I32}break\n",
@@ -53,11 +61,8 @@ SNIPPETS = {
         ("final_walk_stop", f"{_I32}exit_ep = ep\n{_I32}exit_px = c\n{_I32}break\n",
          _fill(_I32, "exit_ep, exit_px", 'daily["epochs"]', 'daily["opens"]', trigger="ep") + f"{_I32}break\n"),
     ],
-    "quality_dip_tiered": [
-        ("exit_bars_opens", '"closes": g["close"].to_list(),\n',
-         '"closes": g["close"].to_list(),\n                    "opens": g["open"].to_list(),\n'),
-        ("walk_with_opens", "require_peak_recovery=True,", 'require_peak_recovery=True, opens=ed["opens"],'),
-    ],
+    "quality_dip_tiered": [_EXIT_BARS_OPENS, _walk_with_opens(True)],
+    "enhanced_breakout": [_EXIT_BARS_OPENS, _walk_with_opens(False)],
 }
 
 

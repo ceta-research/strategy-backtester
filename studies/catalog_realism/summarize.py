@@ -3,7 +3,7 @@
 
 Usage: summarize.py RUNS_DIR --cache DIR --md OUT.md --json OUT.json [--slippage-ref DIR] [--engine-ref SHA]
 
-RUNS_DIR holds one folder per run (meta.json, result.json). For each strategy: one row per arm with the
+RUNS_DIR holds one folder per run (meta.json, result.json). For each case: one row per arm with the
 card metrics, the delta against the arm's comparator and whether it is material (it must clear both the
 threshold and the noise floor), the baseline sliced from the 2011-window start, the gates, the order
 comparisons, the slippage identity, and the trades that span a split nse_charting_day still prints raw.
@@ -39,6 +39,7 @@ ARM = object()  # a row compared by its own arm's comparator (arms.comparator)
 ROWS = {
     "B": ("form default", None, False),
     "B-slice": ("B from W's start", None, False),
+    "END": ("B to the catalog end date", ARM, False),
     "PL7": ("placebo: start +7 days", ARM, True),
     "PLM": ("placebo: margin +1%", ARM, True),
     "W": ("fetch from 2011, form prefetch", "B-slice", False),
@@ -54,6 +55,7 @@ ROWS = {
     "A60": ("all (lag 60)", ARM, True),
     "R": ("repaired provider", ARM, True),
     "R-slice": ("R from W's start", "W", True),
+    "RX": ("repaired + tradeable exits", ARM, True),
     "S-before": ("engine without slippage in trades", None, False),
     "S-after": ("engine with slippage in trades", "S-before", False),
 }
@@ -203,6 +205,7 @@ def _rows_and_checks(strategy, arm_runs, slip_ref):
             rows[arm] = metrics(run["result"])
         checks[arm] = {"identity": slippage_identity(run["result"]), "gate": m.get("gate"),
                        "orders_vs": {k: v for k, v in (m.get("orders_vs") or {}).items() if k != "examples"} or None,
+                       "orders_vs_ref": m.get("orders_vs_ref"),
                        "order_counts": m.get("order_counts"), "keys_ok": m.get("keys_ok"),
                        "lag_in_effect": m.get("lag_in_effect"), "generator_module": m.get("generator_module")}
     w = arm_runs.get("W")
@@ -225,6 +228,8 @@ def _table(strategy, rows, floor):
         base = rows.get(comp) if comp else None
         if arm == "X" and strategy in arms.NEXT_OPEN:  # its exits fill at a close; exits first spends that at the open
             what, judged = what + " (not tradeable: close exits fund open entries)", False
+        if arm == "W" and arms.w_prefetch(strategy) != arms.base(strategy)["static"]["prefetch_days"]:
+            what = f"fetch from 2011, prefetch {arms.w_prefetch(strategy):,} days (its warm-up)"
         delta = {k: (rows[arm][k] - base[k]) if base and rows[arm].get(k) is not None and base.get(k) is not None
                  else None for k in METRICS}
         table.append({"arm": arm, "what": what, "vs": comp, **rows[arm], "delta": delta,
@@ -233,7 +238,7 @@ def _table(strategy, rows, floor):
 
 
 def _moved_splits(strategy, arm_runs, checks, runs_dir):
-    exit_cfg = arms.load_base(strategy)["exit"]
+    exit_cfg = arms.base(strategy)["exit"]
     if "max_hold_days" not in exit_cfg or "B" not in arm_runs:
         return
     path = lambda arm: os.path.join(runs_dir, arm_runs[arm]["dir"], "orders.parquet")
@@ -299,6 +304,12 @@ def _checks(s):
         if g:
             out.append(f"{label}: trades {'equal' if g['trades_equal'] else 'DIFFER'}, equity "
                        f"{'equal' if g['equity_equal'] else 'DIFFERS'}, {len(g['summary_diff'])} summary fields differ")
+    b = c.get("B") or {}
+    if b.get("orders_vs"):
+        vs, ref = b["orders_vs"], b["orders_vs_ref"]
+        out.append(f"B orders against {ref}: {vs['identical']} identical, exits {vs['earlier']} earlier, {vs['later']} "
+                   f"later, {vs['ties']} the same day at another price, {vs['only_base']} only in {ref}, "
+                   f"{vs['only_new']} only in B")
     for arm in ("N", "NX", "L60", "L120", "L180"):
         vs = (c.get(arm) or {}).get("orders_vs")
         if vs:
@@ -337,9 +348,11 @@ def markdown(summaries, engine_note):
     lines = []
     for s in summaries:
         lines += [f"### {s['strategy']}", ""]
-        bw = s["window"].get("B", {})
-        lines.append(f"{engine_note}, provider {bw.get('data_provider')}, NSE, every symbol the default's scanner passes. "
-                     f"B: {_window(bw)}." + (f" W: {_window(s['window']['W'])}." if "W" in s["window"] else ""))
+        bw, champion = s["window"].get("B", {}), arms.CHAMPIONS.get(s["strategy"])
+        lines.append(f"{engine_note}, provider {bw.get('data_provider')}, NSE, every symbol the "
+                     f"{'config' if champion else 'default'}'s scanner passes. "
+                     + (f"Config {champion}. " if champion else "")
+                     + f"B: {_window(bw)}." + (f" W: {_window(s['window']['W'])}." if "W" in s["window"] else ""))
         lines += ["", "| Arm | What | vs | CAGR | Max DD | Sharpe | Calmar | Trades | Win rate | PF | Costs (Rs) | ΔCAGR pp | ΔMax DD pp | ΔSharpe | ΔCalmar | ΔTrades | Material |",
                   "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
         for r in s["table"]:
@@ -377,7 +390,7 @@ def main(argv=None):
     runs = load_runs(a.runs_dir)
     splits = cache.read_frame(a.cache, fetch_splits.splits_key())
     summaries = [strategy_summary(s, runs[s], a.cache, splits, a.slippage_ref, a.runs_dir)
-                 for s in arms.STRATEGIES if s in runs]
+                 for s in arms.CASES if s in runs]
     with open(a.json, "w") as f:
         json.dump(summaries, f, indent=1, default=str)
     with open(a.md, "w") as f:

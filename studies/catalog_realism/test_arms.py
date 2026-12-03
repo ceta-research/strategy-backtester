@@ -1,10 +1,16 @@
-"""Arm specs: each arm changes only the keys it names, with int epochs, for the strategies it covers."""
+"""Arm specs: each arm changes only the keys it names, with int epochs, for the cases it covers."""
+import os
+
 import pytest
 
 import arms
-from scripts.benchmark.cases import load_base
+from engine import config_loader
+from scripts.benchmark.cases import load_base as form_default
 
-ALL = arms.STRATEGIES
+ALL = arms.CASES
+load_base = arms.base
+SEVEN = ["eod_breakout", "eod_technical", "factor_composite", "low_pe", "momentum_cascade", "quality_dip_tiered",
+         "trending_value"]
 Y2011 = 1293840000  # pinned here on its own, not read from arms
 DAY = arms.DAY
 
@@ -33,12 +39,20 @@ def test_window_arms_cover_every_strategy_that_fetches_before_2011(arm):
         arms.build("low_pe", arm)
 
 
-@pytest.mark.parametrize("strategy", sorted(set(ALL) - {"low_pe"}))
+@pytest.mark.parametrize("strategy", sorted(set(ALL) - {"low_pe", "enhanced_breakout"}))
 def test_w_fetches_from_2011_with_the_form_prefetch(strategy):
     base, w = load_base(strategy), arms.build(strategy, "W").cfg
     assert fetch_start(w) == Y2011
     assert w["static"]["prefetch_days"] == base["static"]["prefetch_days"]
     assert isinstance(w["static"]["start_epoch"], int)
+
+
+def test_w_extends_the_prefetch_where_the_form_prefetch_is_shorter_than_the_warm_up():
+    w = arms.build("enhanced_breakout", "W").cfg["static"]
+    assert (arms.fetch_start(w), w["prefetch_days"], w["end_epoch"]) == (Y2011, 1143, 1735689600)
+    assert w["start_epoch"] == 1392595200  # 2014-02-17
+    assert arms.changed_keys(load_base("enhanced_breakout"), arms.build("enhanced_breakout", "W").cfg) == {
+        "static.start_epoch", "static.prefetch_days"}
 
 
 @pytest.mark.parametrize("strategy", sorted(set(ALL) - {"low_pe"}))
@@ -66,6 +80,11 @@ def test_wmin_skips_strategies_whose_warm_up_needs_the_full_prefetch():
                                            "quality_dip_tiered", "trending_value"}
 
 
+def test_enhanced_breakouts_warm_up_is_longer_than_its_form_prefetch():
+    assert arms.WARMUP["enhanced_breakout"] == (756, 0)
+    assert arms.wmin_prefetch("enhanced_breakout") == 1143 > load_base("enhanced_breakout")["static"]["prefetch_days"]
+
+
 def test_lag_arms_cover_the_three_fy_strategies_only():
     for arm, lag in (("L60", 60), ("L120", 120), ("L180", 180)):
         assert set(arms.applicable(arm)) == {"low_pe", "trending_value", "factor_composite"}
@@ -80,13 +99,13 @@ def test_x_turns_on_exits_first_only(strategy):
     assert arms.changed_keys(load_base(strategy), spec.cfg) == {"simulation.exit_before_entry"}
 
 
-def test_n_uses_momentum_cascades_own_key_and_patches_four_others():
+def test_n_uses_momentum_cascades_own_key_and_patches_five_others():
     mc = arms.build("momentum_cascade", "N")
     assert mc.cfg["exit"]["exit_fill"] == ["next_open"] and not mc.next_open_patch
-    for s in ("low_pe", "factor_composite", "trending_value", "quality_dip_tiered"):
+    for s in ("low_pe", "factor_composite", "trending_value", "quality_dip_tiered", "enhanced_breakout"):
         spec = arms.build(s, "N")
         assert spec.next_open_patch and spec.cfg == load_base(s)
-    for s in ("eod_breakout", "eod_technical"):
+    for s in ("eod_breakout", "eod_technical", "eod_technical_atsl"):
         with pytest.raises(arms.NotApplicable):
             arms.build(s, "N")
 
@@ -103,6 +122,12 @@ def test_all_together_composes_per_strategy():
     assert mc.cfg["exit"]["exit_fill"] == ["next_open"] and mc.lag is None
     assert arms.build("trending_value", "A60").lag == 60
     assert set(arms.applicable("A60")) == {"low_pe", "trending_value", "factor_composite"}
+    en = arms.build("enhanced_breakout", "A")
+    assert en.lag is None and en.next_open_patch and en.cfg["simulation"]["exit_before_entry"] == [True]
+    assert en.cfg["static"] == arms.build("enhanced_breakout", "W").cfg["static"]
+    ea = arms.build("eod_technical_atsl", "A")
+    assert ea.lag is None and not ea.next_open_patch and fetch_start(ea.cfg) == Y2011
+    assert ea.cfg["simulation"]["exit_before_entry"] == [True]
 
 
 def test_comparators():
@@ -110,6 +135,8 @@ def test_comparators():
     assert arms.comparator("low_pe", "A") == "B"
     assert arms.comparator("low_pe", "A60") == "B"
     assert arms.comparator("eod_breakout", "NX") == "B"
+    assert arms.comparator("enhanced_breakout", "A") == arms.comparator("eod_technical_atsl", "A") == "W"
+    assert arms.comparator("enhanced_breakout", "RX") == "R"
 
 
 @pytest.mark.parametrize("strategy", ALL)
@@ -134,6 +161,10 @@ def test_every_arm_changes_only_its_expected_keys(strategy, arm):
 
 @pytest.mark.parametrize("strategy,arm,keys", [
     ("eod_breakout", "W", {"static.start_epoch"}),
+    ("enhanced_breakout", "A", {"static.start_epoch", "static.prefetch_days", "simulation.exit_before_entry"}),
+    ("enhanced_breakout", "RX", {"static.data_provider", "simulation.exit_before_entry"}),
+    ("momentum_cascade", "RX", {"static.data_provider", "simulation.exit_before_entry", "exit.exit_fill"}),
+    ("enhanced_breakout", "END", {"static.end_epoch"}),
     ("low_pe", "NX", {"simulation.exit_before_entry"}),
     ("momentum_cascade", "NX", {"simulation.exit_before_entry", "exit.exit_fill"}),
     ("factor_composite", "A", {"static.start_epoch", "simulation.exit_before_entry"}),
@@ -158,3 +189,63 @@ def test_build_never_mutates_the_loaded_default():
 
 def test_repaired_arm_switches_the_provider():
     assert arms.build("low_pe", "R").cfg["static"]["data_provider"] == "nse_charting_repaired"
+
+
+# --- cases -----------------------------------------------------------------------------------------
+
+def test_cases_are_the_seven_defaults_then_the_two_champions():
+    assert arms.CASES == SEVEN + ["enhanced_breakout", "eod_technical_atsl"]
+    assert all(arms.base(c) == form_default(c) for c in SEVEN)
+
+
+@pytest.mark.parametrize("case", sorted(arms.CHAMPIONS))
+def test_a_champion_loads_its_yaml_from_strategies(case):
+    path = os.path.join(arms.ROOT, arms.CHAMPIONS[case])
+    assert path.startswith(os.path.join(arms.ROOT, "strategies") + os.sep)
+    assert arms.base(case) == config_loader.read_config(path)
+
+
+def test_strategy_types():
+    assert {c: arms.strategy_type(c) for c in arms.CHAMPIONS} == {"enhanced_breakout": "enhanced_breakout",
+                                                                  "eod_technical_atsl": "eod_technical"}
+    assert all(arms.strategy_type(c) == c for c in SEVEN)
+
+
+def test_the_adaptive_champion_is_the_catalog_default_plus_the_adaptive_stop():
+    def flat(cfg):
+        built = config_loader.build_config(cfg)
+        return {(s, k): v for s, sec in built.items() if isinstance(sec, dict) for k, v in sec.items()}
+    a, b = flat(arms.base("eod_technical_atsl")), flat(arms.base("eod_technical"))
+    assert {k for k in set(a) | set(b) if a.get(k) != b.get(k)} == {
+        ("exit_config_input", "tsl_tighten_after_pct"), ("exit_config_input", "tsl_tight_pct")}
+    assert (a[("exit_config_input", "tsl_tighten_after_pct")], a[("exit_config_input", "tsl_tight_pct")]) == ([30], [3])
+
+
+def test_the_champions_skip_the_lag_arms():
+    for arm in ("L60", "L120", "L180", "A60"):
+        assert not set(arms.applicable(arm)) & set(arms.CHAMPIONS)
+
+
+# --- RX and END ------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("case", ALL)
+def test_rx_is_the_repaired_provider_with_the_tradeable_exit_order(case):
+    spec, r = arms.build(case, "RX"), arms.build(case, "R")
+    assert spec.cfg["static"]["data_provider"] == "nse_charting_repaired"
+    assert spec.cfg["simulation"]["exit_before_entry"] == [True]
+    assert spec.next_open_patch == (case in arms.PATCHED_NEXT_OPEN) and spec.lag is None
+    assert spec.cfg["static"] == r.cfg["static"]
+
+
+def test_rx_keeps_the_eod_strategies_own_next_open_fills():
+    for case in ("eod_breakout", "eod_technical", "eod_technical_atsl"):
+        assert not arms.build(case, "RX").next_open_patch
+    assert arms.build("momentum_cascade", "RX").cfg["exit"]["exit_fill"] == ["next_open"]
+
+
+def test_end_moves_only_enhanced_breakouts_end_to_the_catalog_end_date():
+    assert arms.applicable("END") == ["enhanced_breakout"]
+    assert all(arms.base(c)["static"]["end_epoch"] == arms.CATALOG_END for c in SEVEN)
+    end = arms.build("enhanced_breakout", "END").cfg
+    assert end["static"]["end_epoch"] == arms.CATALOG_END == 1773878400
+    assert fetch_start(end) == fetch_start(load_base("enhanced_breakout"))

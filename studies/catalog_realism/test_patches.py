@@ -4,20 +4,20 @@ import contextlib
 import polars as pl
 import pytest
 
+import arms
 import harness
 import oracle
 import patches
 import synth
 from engine.signals import base
 from engine.signals import factor_composite, low_pe, trending_value
-from scripts.benchmark.cases import load_base
 
 D = synth.day
 # Planted drops. Quarterly rebalances fall on days 365, 456, 547 and 639; monthly ones on the 1st.
 CRASHES = {
     ("S0", 400): 0.85,  # low_pe: a 10% stop mid-quarter
     ("S1", 456): 0.75,  # low_pe: a stop on the cohort's own exit day (1 Apr), deep enough to pass the 10% stop
-    ("S2", 410): 0.6,   # factor_composite: a 30% stop mid-month
+    ("S2", 410): 0.6,   # factor_composite: a 30% stop mid-month; enhanced_breakout: an 18% trailing stop
     ("S3", 486): 0.6,   # factor_composite: a stop on the cohort's exit day (1 May)
     ("S4", 500): 0.7,   # trending_value: a 20% trailing stop mid-quarter
     ("S5", 547): 0.7,   # trending_value: a trailing stop on a rebalance day (1 Jul)
@@ -29,7 +29,7 @@ CRASHES = {
 
 def cfg_for(strategy):
     start = 520 if strategy == "quality_dip_tiered" else 365  # it needs two years of bars before its first entry
-    return synth.tune(load_base(strategy), strategy, start, 729, start)
+    return synth.tune(arms.base(strategy), strategy, start, 729, start)
 
 
 @pytest.fixture
@@ -126,13 +126,25 @@ def test_trending_value_rebalance_day_stop_stays_and_final_walk_stop_moves(data,
     assert (D(701), open_on(data, "S6", 701)) in list(zip(s6["exit_epoch"], s6["exit_price"]))
 
 
-def test_quality_dip_tiered_moves_max_hold_exits_too(data, tmp_path):
-    cfg = cfg_for("quality_dip_tiered")
-    before = orders("quality_dip_tiered", cfg, data, tmp_path / "a", patched=False)
-    after = orders("quality_dip_tiered", cfg, data, tmp_path / "b", patched=True)
+@pytest.mark.parametrize("strategy,max_hold", [("quality_dip_tiered", 40), ("enhanced_breakout", 60)])
+def test_the_engines_own_next_open_path_moves_max_hold_exits_too(strategy, max_hold, data, tmp_path):
+    cfg = cfg_for(strategy)
+    before = orders(strategy, cfg, data, tmp_path / "a", patched=False)
+    after = orders(strategy, cfg, data, tmp_path / "b", patched=True)
     diff = oracle.compare(before, after, data)
-    held = before.filter(pl.col("exit_epoch") - pl.col("entry_epoch") >= 40 * synth.DAY)
+    held = before.filter(pl.col("exit_epoch") - pl.col("entry_epoch") >= max_hold * synth.DAY)
     assert held.height > 0 and diff["moved"] >= held.height and diff["other"] == 0
+
+
+def test_enhanced_breakout_trailing_stop_fills_at_the_close_then_at_the_next_open(data, tmp_path):
+    cfg = cfg_for("enhanced_breakout")
+    before = orders("enhanced_breakout", cfg, data, tmp_path / "a", patched=False)
+    after = orders("enhanced_breakout", cfg, data, tmp_path / "b", patched=True)
+    stopped = before.filter((pl.col("instrument") == "NSE:S2") & (pl.col("exit_epoch") == D(410)))
+    assert stopped.height > 0 and set(stopped["exit_price"]) == {close_on(data, "S2", 410)}
+    moved = after.join(stopped.select(["entry_epoch"]), on="entry_epoch").filter(pl.col("instrument") == "NSE:S2")
+    assert moved.height == stopped.height
+    assert set(zip(moved["exit_epoch"], moved["exit_price"])) == {(D(411), open_on(data, "S2", 411))}
 
 
 # --- lag -----------------------------------------------------------------------------------------

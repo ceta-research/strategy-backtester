@@ -1,4 +1,6 @@
 """The summary: metrics, the baseline slice, the placebo floor, the slippage identity, raw-split crossings."""
+import json
+
 import polars as pl
 import pytest
 
@@ -93,3 +95,42 @@ def test_moved_split_tells_max_hold_exits_from_stops():
     new = base.with_columns(pl.when(pl.col("instrument") != "c").then(pl.col("exit_epoch") + 86400)
                             .otherwise(pl.col("exit_epoch")).alias("exit_epoch"))
     assert summarize.moved_split(base, new, 30) == {"moved_max_hold": 1, "moved_other": 1}
+
+
+# --- the champions' rows ---------------------------------------------------------------------------
+
+ROW = {"cagr": 0.15, "max_drawdown": -0.25, "sharpe_ratio": 0.8, "calmar_ratio": 0.6, "total_trades": 400,
+       "win_rate": 0.5, "profit_factor": 1.5, "total_cost": 1000.0}
+FLOOR = {"cagr": 0.0, "max_drawdown": 0.0, "sharpe_ratio": 0.0, "calmar_ratio": 0.0, "total_trades": 0}
+
+
+def table(case, arms_moved):
+    rows = {"B": ROW, **{arm: {**ROW, "cagr": ROW["cagr"] + d} for arm, d in arms_moved.items()}}
+    return {r["arm"]: r for r in summarize._table(case, rows, FLOOR)}
+
+
+def test_rx_is_judged_against_r_and_end_is_shown_against_b():
+    t = table("enhanced_breakout", {"R": 0.02, "RX": -0.03, "END": 0.01})
+    assert (t["RX"]["vs"], t["RX"]["material"], round(t["RX"]["delta"]["cagr"], 4)) == ("R", ["cagr"], -0.05)
+    assert (t["END"]["vs"], t["END"]["material"]) == ("B", None)
+    assert list(t) == ["B", "END", "R", "RX"]
+
+
+def test_exits_first_alone_is_tradeable_only_where_stops_already_fill_at_the_next_open():
+    en, ea = table("enhanced_breakout", {"X": -0.01}), table("eod_technical_atsl", {"X": -0.01})
+    assert "not tradeable" in en["X"]["what"] and en["X"]["material"] is None
+    assert "not tradeable" not in ea["X"]["what"] and ea["X"]["material"] == ["cagr"]
+
+
+def test_ws_caption_names_an_extended_prefetch():
+    assert table("enhanced_breakout", {"W": 0.0})["W"]["what"] == "fetch from 2011, prefetch 1,143 days (its warm-up)"
+    assert table("eod_breakout", {"W": 0.0})["W"]["what"] == "fetch from 2011, form prefetch"
+
+
+def test_runs_written_before_strategy_type_was_recorded_still_load(tmp_path):
+    for name, meta in (("et_B", {"strategy": "eod_technical", "arm": "B"}),
+                       ("ea_B", {"strategy": "eod_technical_atsl", "arm": "B", "strategy_type": "eod_technical"})):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "meta.json").write_text(json.dumps(meta))
+    assert {s: list(a) for s, a in summarize.load_runs(str(tmp_path)).items()} == {
+        "eod_technical": ["B"], "eod_technical_atsl": ["B"]}

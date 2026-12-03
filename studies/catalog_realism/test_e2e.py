@@ -10,15 +10,17 @@ import run_arm
 import summarize
 import synth
 from lib.cr_client import CetaResearch
-from scripts.benchmark.cases import load_base as real_load_base
+
+real_base = arms.base
 
 D = synth.day
 CRASHES = {("S0", 600): 0.8, ("S3", 640): 0.8, ("S5", 660): 0.8, ("S1", 500): 0.85, ("S2", 470): 0.6}
 
 
-def synthetic_base(strategy):
+def synthetic_base(case):
     # As in the real defaults, low_pe's fetch starts after the clean-data date.
-    return synth.tune(real_load_base(strategy), strategy, 400, 729, 100 if strategy == "low_pe" else 400)
+    cfg = real_base(case)
+    return synth.tune(cfg, cfg["static"]["strategy_type"], 400, 729, 100 if case == "low_pe" else 400)
 
 
 @pytest.fixture
@@ -37,8 +39,11 @@ def offline(monkeypatch, tmp_path):
 
     monkeypatch.setenv("CR_API_KEY", "offline")
     monkeypatch.setattr(CetaResearch, "query", query)
-    monkeypatch.setattr(arms, "load_base", synthetic_base)
+    monkeypatch.setattr(arms, "base", synthetic_base)
     monkeypatch.setattr(arms, "Y2011", D(250))
+    # Look-backs on the synthetic scale: the tuned enhanced_breakout screens one year, which the 400-day prefetch
+    # just misses, so its W extends the prefetch as the real one does.
+    monkeypatch.setattr(arms, "WARMUP", {"enhanced_breakout": (252, 0)})
     runs, cache_dir = tmp_path / "runs", tmp_path / "cache"
     return {"runs": runs, "cache": str(cache_dir), "sent": sent}
 
@@ -102,3 +107,50 @@ def test_a_replay_that_misses_fails_before_any_fetch(offline):
         run(env, "mc_X", "momentum_cascade", "X")
     m = meta(env, "mc_X")
     assert m["error"].startswith("CacheMiss") and len(m["cache"]["keys"]) == 1 and env["sent"] == []
+
+
+def test_champions_beside_the_catalog_default_they_share_a_type_with(offline, tmp_path):
+    env = offline
+    assert run(env, "en_B", "enhanced_breakout", "B", cold=True) == 0
+    assert run(env, "en_W", "enhanced_breakout", "W", cold=True) == 0
+    assert run(env, "et_B", "eod_technical", "B", cold=True) == 0
+    fetched = len(env["sent"])
+    assert run(env, "en_G1A", "enhanced_breakout", "G1A", expect="en_B/result.json") == 0
+    for arm in ("X", "P"):
+        assert run(env, f"en_{arm}", "enhanced_breakout", arm) == 0
+    for arm in ("N", "NX"):
+        assert run(env, f"en_{arm}", "enhanced_breakout", arm, compare_orders="en_B/orders.parquet") == 0
+    assert run(env, "en_A", "enhanced_breakout", "A") == 0
+    # eod_technical's windowed arms stay out: on W's 79 synthetic days every order exits at the end of the data, and
+    # order_generator then builds a frame without exit_volume.
+    assert run(env, "ea_B", "eod_technical_atsl", "B", compare_orders="et_B/orders.parquet") == 0
+    assert run(env, "ea_X", "eod_technical_atsl", "X") == 0
+    assert run(env, "et_X", "eod_technical", "X") == 0
+    assert len(env["sent"]) == fetched  # the adaptive config sends eod_technical's queries; P and A replay en's
+
+    assert meta(env, "en_W")["window"]["prefetch_days"] == 401 and meta(env, "en_W")["keys_ok"]
+    assert meta(env, "en_A")["cache"]["keys"][0] == meta(env, "en_W")["cache"]["keys"][0]
+    assert meta(env, "en_P")["cache"]["keys"][0] == meta(env, "en_B")["cache"]["keys"][0]
+    assert meta(env, "ea_B")["cache"]["keys"][0] == meta(env, "et_B")["cache"]["keys"][0]
+    assert meta(env, "ea_B")["strategy_type"] == "eod_technical"
+    assert meta(env, "en_N")["generator_module"].endswith("_next_open")
+    n = meta(env, "en_N")["orders_vs"]
+    assert n["moved"] > 0 and n["other"] == n["only_base"] == n["only_new"] == 0
+    vs = meta(env, "ea_B")["orders_vs"]
+    assert vs["only_base"] == vs["only_new"] == vs["later"] == 0
+    assert meta(env, "ea_B")["orders_vs_ref"] == "eod_technical's B"
+
+    md, js = tmp_path / "R.md", tmp_path / "R.json"
+    assert summarize.main([str(env["runs"]), "--cache", env["cache"], "--md", str(md), "--json", str(js)]) == 0
+    out = {s["strategy"]: s for s in json.loads(js.read_text())}
+    assert list(out) == ["eod_technical", "enhanced_breakout", "eod_technical_atsl"]
+    assert [r["arm"] for r in out["eod_technical"]["table"]] == ["B", "X"]
+    assert [r["arm"] for r in out["eod_technical_atsl"]["table"]] == ["B", "X"]
+    en = {r["arm"]: r for r in out["enhanced_breakout"]["table"]}
+    assert "not tradeable" in en["X"]["what"] and en["X"]["material"] is None
+    assert en["W"]["what"].startswith("fetch from 2011, prefetch 401 days")
+    assert {r["arm"]: r["material"] is not None for r in out["eod_technical_atsl"]["table"]}["X"]
+    text = md.read_text()
+    assert "Config strategies/eod_technical/config_adaptive_tsl_30_3.yaml." in text
+    assert "B orders against eod_technical's B: " in text
+    assert text.count("every symbol the default's scanner passes") == 1
