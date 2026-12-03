@@ -219,19 +219,30 @@ def _rows_and_checks(strategy, arm_runs, slip_ref):
     return rows, checks
 
 
-def _table(strategy, rows, floor):
+def _caption(strategy, arm, what, judged, windows):
+    """A row's caption and whether it is judged, where the case changes them. W reads the prefetch its run used."""
+    champion = strategy in arms.CHAMPIONS
+    if arm == "X" and strategy in arms.NEXT_OPEN:  # its exits fill at a close; exits first spends that at the open
+        return what + " (not tradeable: close exits fund open entries)", False
+    if arm == "B" and champion:
+        return "the champion config", judged
+    if arm == "W":
+        w, b = (windows.get(a, {}).get("prefetch_days") for a in ("W", "B"))
+        if w and b and w != b:
+            return f"fetch from 2011, prefetch {w:,} days (its warm-up)", judged
+        if champion:
+            return "fetch from 2011, config prefetch", judged
+    return what, judged
+
+
+def _table(strategy, rows, floor, windows):
     table = []
     for arm, (what, vs, judged) in ROWS.items():
         if arm not in rows:
             continue
         comp = arms.comparator(strategy, arm) if vs is ARM else vs
         base = rows.get(comp) if comp else None
-        if arm == "X" and strategy in arms.NEXT_OPEN:  # its exits fill at a close; exits first spends that at the open
-            what, judged = what + " (not tradeable: close exits fund open entries)", False
-        if arm == "B" and strategy in arms.CHAMPIONS:
-            what = "the champion config"
-        if arm == "W" and arms.w_prefetch(strategy) != arms.base(strategy)["static"]["prefetch_days"]:
-            what = f"fetch from 2011, prefetch {arms.w_prefetch(strategy):,} days (its warm-up)"
+        what, judged = _caption(strategy, arm, what, judged, windows)
         delta = {k: (rows[arm][k] - base[k]) if base and rows[arm].get(k) is not None and base.get(k) is not None
                  else None for k in METRICS}
         table.append({"arm": arm, "what": what, "vs": comp, **rows[arm], "delta": delta,
@@ -276,9 +287,9 @@ def strategy_summary(strategy, arm_runs, cache_dir, splits, slip_ref, runs_dir="
     floor = noise_floor(rows) if "B" in rows else {}
     _moved_splits(strategy, arm_runs, checks, runs_dir)
     b = arm_runs.get("B") or {}
-    return {"strategy": strategy, "table": _table(strategy, rows, floor), "floor": floor, "checks": checks,
-            "crossings": _crossings(arm_runs, cache_dir, splits),
-            "window": {arm: run["meta"]["window"] for arm, run in arm_runs.items()},
+    windows = {arm: run["meta"]["window"] for arm, run in arm_runs.items()}
+    return {"strategy": strategy, "table": _table(strategy, rows, floor, windows), "floor": floor, "checks": checks,
+            "crossings": _crossings(arm_runs, cache_dir, splits), "window": windows,
             "engine_head": b.get("meta", {}).get("engine_head"),
             "engine_trees": [run["meta"]["engine_trees"] for run in arm_runs.values() if run["meta"].get("engine_trees")]}
 

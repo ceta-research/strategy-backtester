@@ -104,9 +104,10 @@ ROW = {"cagr": 0.15, "max_drawdown": -0.25, "sharpe_ratio": 0.8, "calmar_ratio":
 FLOOR = {"cagr": 0.0, "max_drawdown": 0.0, "sharpe_ratio": 0.0, "calmar_ratio": 0.0, "total_trades": 0}
 
 
-def table(case, arms_moved):
+def table(case, arms_moved, prefetch=(500, 500)):
     rows = {"B": ROW, **{arm: {**ROW, "cagr": ROW["cagr"] + d} for arm, d in arms_moved.items()}}
-    return {r["arm"]: r for r in summarize._table(case, rows, FLOOR)}
+    windows = {"B": {"prefetch_days": prefetch[0]}, "W": {"prefetch_days": prefetch[1]}}
+    return {r["arm"]: r for r in summarize._table(case, rows, FLOOR, windows)}
 
 
 def test_rx_is_judged_against_r_and_end_is_shown_against_b():
@@ -127,8 +128,10 @@ def test_a_champions_baseline_is_its_config_not_a_form_default():
     assert table("eod_technical", {})["B"]["what"] == "form default"
 
 
-def test_ws_caption_names_an_extended_prefetch():
-    assert table("enhanced_breakout", {"W": 0.0})["W"]["what"] == "fetch from 2011, prefetch 1,143 days (its warm-up)"
+def test_ws_caption_names_the_prefetch_its_run_used():
+    assert (table("enhanced_breakout", {"W": 0.0}, prefetch=(800, 1143))["W"]["what"]
+            == "fetch from 2011, prefetch 1,143 days (its warm-up)")
+    assert table("eod_technical_atsl", {"W": 0.0})["W"]["what"] == "fetch from 2011, config prefetch"
     assert table("eod_breakout", {"W": 0.0})["W"]["what"] == "fetch from 2011, form prefetch"
 
 

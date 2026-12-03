@@ -4,7 +4,7 @@ import polars as pl
 import harness
 import oracle
 import synth
-from arms import base as load_base
+from scripts.benchmark.cases import load_base
 
 D = synth.day
 BARS = synth.bars()

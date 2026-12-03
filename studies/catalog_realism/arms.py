@@ -7,6 +7,7 @@ of the case's), the fundamentals lag to set and whether the next-open fill patch
 Epochs and prefetch stay ints, so an arm meant to replay a snapshot sends the same SQL as the run that fetched it.
 """
 import copy
+import functools
 import math
 import os
 from dataclasses import dataclass
@@ -21,16 +22,21 @@ TRADING_TO_CALENDAR = 365 / 248  # NSE trades about 248 days a year
 WARMUP_MARGIN_DAYS = 30
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-CATALOG_END = 1773878400  # 2026-03-19: the end date the form sends for every catalog default
 CHAMPIONS = {"enhanced_breakout": "strategies/enhanced_breakout/config_champion.yaml",
              "eod_technical_atsl": "strategies/eod_technical/config_adaptive_tsl_30_3.yaml"}
 CASES = ["eod_breakout", "eod_technical", "factor_composite", "low_pe", "momentum_cascade",
          "quality_dip_tiered", "trending_value", *CHAMPIONS]
+CATALOG_END = load_base(CASES[0])["static"]["end_epoch"]  # the end date the form sends for every catalog default
+
+
+@functools.cache
+def _champion(case):
+    return read_config(os.path.join(ROOT, CHAMPIONS[case]))
 
 
 def base(case):
     """The case's config as its file holds it: a champion's YAML, else the catalog form default."""
-    return read_config(os.path.join(ROOT, CHAMPIONS[case])) if case in CHAMPIONS else load_base(case)
+    return copy.deepcopy(_champion(case)) if case in CHAMPIONS else load_base(case)
 
 
 def strategy_type(case):
@@ -39,7 +45,8 @@ def strategy_type(case):
 
 FY = {c for c in CASES if strategy_type(c) in patches.LAG_READERS}
 PATCHED_NEXT_OPEN = {c for c in CASES if strategy_type(c) in patches.SNIPPETS}
-NEXT_OPEN = PATCHED_NEXT_OPEN | {"momentum_cascade"}  # eod_breakout and eod_technical already fill at the next open
+EXIT_FILL = {c for c in CASES if strategy_type(c) == "momentum_cascade"}  # the engine's own exit.exit_fill key
+NEXT_OPEN = PATCHED_NEXT_OPEN | EXIT_FILL  # eod_breakout and eod_technical already fill at the next open
 LAG = {"L60": 60, "L120": 120, "L180": 180, "A": 120, "A60": 60}
 
 # The longest look-back each case's signals, scanner and ranking read, as (trading rows, calendar days).
@@ -99,9 +106,14 @@ def wmin_prefetch(case):
     return max(math.ceil(rows * TRADING_TO_CALENDAR), days) + WARMUP_MARGIN_DAYS
 
 
+def w_extends_prefetch(case):
+    """True where the case's signals need more warm-up than its config prefetches."""
+    return case in WARMUP and wmin_prefetch(case) > _prefetch(case)
+
+
 def w_prefetch(case):
-    """W's prefetch: the form's, or the warm-up the case's signals need where that is longer."""
-    return max(_prefetch(case), wmin_prefetch(case)) if case in WARMUP else _prefetch(case)
+    """W's prefetch: the config's, or the warm-up the case's signals need where that is longer."""
+    return wmin_prefetch(case) if w_extends_prefetch(case) else _prefetch(case)
 
 
 def applicable(arm):
@@ -117,7 +129,7 @@ def applicable(arm):
 
 def _carries_window(case):
     """A and A60 take the 2011 window wherever W applies."""
-    return case in applicable("W")
+    return _fetches_before_2011(case)
 
 
 def comparator(case, arm):
@@ -130,12 +142,12 @@ def comparator(case, arm):
 
 def expected_keys(case, arm):
     keys = set(KEYS[arm])
-    if case == "momentum_cascade" and arm in ("N", "NX", "A", "A60", "RX"):
+    if case in EXIT_FILL and arm in ("N", "NX", "A", "A60", "RX"):
         keys.add("exit.exit_fill")
-    if arm in ("A", "A60") and _carries_window(case):
+    if arm in ("W", "A", "A60") and _carries_window(case):
         keys.add("static.start_epoch")
-    if arm in ("W", "A", "A60") and _carries_window(case) and w_prefetch(case) != _prefetch(case):
-        keys.add("static.prefetch_days")
+        if w_extends_prefetch(case):
+            keys.add("static.prefetch_days")
     return keys
 
 
@@ -153,7 +165,7 @@ def _window(cfg, prefetch):
 def _next_open(case, spec):
     if case in PATCHED_NEXT_OPEN:
         spec.next_open_patch = True
-    else:  # momentum_cascade has the engine's own key
+    else:  # EXIT_FILL: the engine's own key
         _set(spec.cfg, "exit.exit_fill", ["next_open"])
 
 
@@ -186,10 +198,10 @@ def build(case, arm):
         spec.lag = LAG[arm]
     elif arm == "X":
         _set(cfg, EXITS_FIRST, [True])
-    elif arm in ("N", "NX"):
+    elif arm == "N":
         _next_open(case, spec)
-        if arm == "NX":
-            _set(cfg, EXITS_FIRST, [True])
+    elif arm == "NX":
+        _tradeable_exits(case, spec)
     elif arm in ("A", "A60"):
         if _carries_window(case):
             _window(cfg, w_prefetch(case))
