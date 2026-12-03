@@ -122,7 +122,10 @@ quality_dip_tiered and trending_value move 2 to 3 pp of CAGR when the start move
 - **enhanced_breakout: no single figure.** RX is 15.65% for 2010-01-01 to 2025-01-01, idle until 2011-01-19. But a start one week later moves it 2.4 pp and a fresh start 5 pp, so quote a range, about 13% to 18% across the start and end dates tried here, or nothing.
 
 ## Rerun
-- **Commands** are in [CLAUDE.md](CLAUDE.md). Run the baseline and the 2011 window cold, and replay the rest with `--replay-only`.
+- **Commands** are in [CLAUDE.md](CLAUDE.md). Run the baselines, the 2011 windows and one R cold, and replay the rest with `--replay-only`. Every R and RX run replays that R's full-table read and its split calendar.
 - **Order.** Each next-open and lag run compares its orders with the baseline's (`--compare-orders`), so the baseline runs first.
-- **The champions alone.** Two of their runs lean on the seven's runs. enhanced_breakout's END sends trending_value's baseline query, so run that cold first, or END cold. eod_technical_atsl's baseline compares its orders with eod_technical's baseline run, whose folder must hold its `orders.parquet` and `meta.json`.
+- **The champions alone.** Some of their runs lean on the seven's:
+  - R and RX replay one R's cold reads (above), so run one of the champions' R runs cold first.
+  - enhanced_breakout's END sends trending_value's baseline query, so run that cold first, or END cold.
+  - eod_technical_atsl's baseline compares its orders with eod_technical's baseline run, whose folder must hold its `orders.parquet` and `meta.json`.
 - **Expected outcome.** A rerun on the same engine and a later data vintage repeats the method, not necessarily these digits.

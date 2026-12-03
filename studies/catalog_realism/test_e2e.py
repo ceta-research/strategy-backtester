@@ -109,6 +109,10 @@ def test_an_orders_reference_missing_its_meta_or_its_orders_fails_before_any_fet
     (env["runs"] / "failed_B" / "meta.json").write_text(json.dumps({"strategy": "momentum_cascade", "arm": "B"}))
     with pytest.raises(FileNotFoundError):
         run(env, "mc_N2", "momentum_cascade", "N", cold=True, compare_orders="failed_B/orders.parquet")
+    (env["runs"] / "copied_B").mkdir()
+    (env["runs"] / "copied_B" / "orders.parquet").write_bytes(b"")
+    with pytest.raises(FileNotFoundError):
+        run(env, "mc_N3", "momentum_cascade", "N", cold=True, compare_orders="copied_B/orders.parquet")
     assert env["sent"] == []
 
 
