@@ -86,6 +86,7 @@ def main(argv=None, provider=None):
         "lag": spec.lag, "next_open_patch": spec.next_open_patch, "plain": spec.plain,
         "window": {k: spec.cfg["static"][k] for k in ("start_epoch", "end_epoch", "prefetch_days", "data_provider")},
         "engine_head": _git("rev-parse", "HEAD"), "engine_dirty": _git("status", "--porcelain", "engine", "lib", "run.py"),
+        "engine_trees": {d: _git("rev-parse", f"HEAD:{d}") for d in ("engine", "lib", "run.py")},
         "python": platform.python_version(), "polars": pl.__version__,
         "pythonhashseed": os.environ.get("PYTHONHASHSEED"),
         "api_host": urllib.parse.urlsplit(os.environ.get("CR_BASE_URL", "")).hostname,
