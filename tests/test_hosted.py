@@ -32,6 +32,17 @@ from tests.test_pipeline import MINIMAL_CONFIG, make_deterministic_data  # noqa:
 DELETE = object()
 
 
+def older_form_default(strategy):
+    """The same submit in the platform's older catalog, which stored runs still resend: data_granularity,
+    n_day_gain_threshold on every strategy, and a 1,000,000 start margin (momentum_cascade 10,000,000)."""
+    cfg = form_default(strategy)
+    cfg["static"]["data_granularity"] = "day"
+    cfg["scanner"].setdefault("n_day_gain_threshold", [{"n": 360, "threshold": -999}])
+    if strategy != "momentum_cascade":
+        cfg["static"]["start_margin"] = 1000000
+    return cfg
+
+
 def with_value(cfg, dotted, value):
     """A copy of cfg with section.key (or a top-level key) set to value; DELETE removes it."""
     out = copy.deepcopy(cfg)
@@ -83,8 +94,9 @@ CATALOG = ["eod_breakout", "eod_technical", "factor_composite", "low_pe", "momen
 
 
 @pytest.mark.parametrize("strategy", CATALOG)
-def test_form_defaults_pass(strategy):
-    hosted.check(as_wrapper_writes(form_default(strategy)))
+@pytest.mark.parametrize("shape", [form_default, older_form_default])
+def test_form_defaults_pass(strategy, shape):
+    hosted.check(as_wrapper_writes(shape(strategy)))
 
 
 def test_data_granularity_is_accepted():
