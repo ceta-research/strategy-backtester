@@ -23,6 +23,8 @@ TUNING = {
     "low_pe": {"entry": {"min_stocks": [1], "max_stocks": [7]}},
     "quality_dip_tiered": {"entry": {"regime_sma_period": [0]}, "exit": {"max_hold_days": [40]}},
     "trending_value": {"exit": {"min_hold_days": [30]}},
+    "enhanced_breakout": {"entry": {"consecutive_positive_years": [1], "momentum_percentile": [1.0]},
+                          "exit": {"max_hold_days": [60]}},
 }
 
 

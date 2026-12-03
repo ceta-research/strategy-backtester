@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Run one arm of the catalog_realism study for one catalog default.
+"""Run one arm of the catalog_realism study for one case (arms.CASES).
 
-Usage: run_arm.py STRATEGY ARM --out DIR --cache DIR [--replay-only] [--expect RESULT_JSON]
+Usage: run_arm.py CASE ARM --out DIR --cache DIR [--replay-only] [--expect RESULT_JSON]
                   [--compare-orders ORDERS_PARQUET]
 
 Writes into --out: meta.json (before the fetch, then again at the end), result.json, orders.parquet.
 Every query goes through the snapshot cache in --cache; --replay-only makes a miss an error.
 --expect compares this run's result.json with another (the trades, the equity curve and every summary
-field). --compare-orders compares this run's orders with another run's (see oracle.py).
+field). --compare-orders compares this run's orders with another run's (see oracle.py), named in meta.json by
+the strategy and arm of the meta.json beside them.
 Exits 0 with a result, 1 without one.
 """
 import argparse
@@ -56,14 +57,24 @@ def compare_results(path_a, path_b):
             "costs": [da.get("costs"), db.get("costs")] if da.get("costs") != db.get("costs") else None}
 
 
+def _orders_ref(orders_path):
+    """"<case>'s <arm>" for the run that wrote orders_path, from the meta.json beside it. Called before the run,
+    so a reference missing either file fails before any fetch."""
+    if not os.path.exists(orders_path):
+        raise FileNotFoundError(f"no orders to compare with: {orders_path}")
+    with open(os.path.join(os.path.dirname(orders_path), "meta.json")) as f:
+        m = json.load(f)
+    return f"{m['strategy']}'s {m['arm']}"
+
+
 def order_counts(df):
     return {"orders": df.height, "same_day_orders": df.filter(pl.col("entry_epoch") == pl.col("exit_epoch")).height}
 
 
-def _initial_meta(a, spec):
-    base_cfg = arms.load_base(a.strategy)
+def _initial_meta(a, spec, typ):
+    base_cfg = arms.base(a.strategy)
     meta = {
-        "strategy": a.strategy, "arm": a.arm, "replay_only": a.replay_only,
+        "strategy": a.strategy, "strategy_type": typ, "arm": a.arm, "replay_only": a.replay_only,
         "config_sha256": hashlib.sha256(json.dumps(spec.cfg, sort_keys=True).encode()).hexdigest(),
         "changed_keys": sorted(arms.changed_keys(base_cfg, spec.cfg)), "expected_keys": sorted(arms.expected_keys(a.strategy, a.arm)),
         "lag": spec.lag, "next_open_patch": spec.next_open_patch, "plain": spec.plain,
@@ -73,6 +84,7 @@ def _initial_meta(a, spec):
         "engine_trees": harness.engine_trees(),
         "python": platform.python_version(), "polars": pl.__version__,
         "pythonhashseed": os.environ.get("PYTHONHASHSEED"),
+        "orders_vs_ref": _orders_ref(a.compare_orders) if a.compare_orders else None,
         "api_host": urllib.parse.urlsplit(os.environ.get("CR_BASE_URL", "")).hostname,
         "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
@@ -99,7 +111,7 @@ def _finish(a, meta, sweep, box):
 
 def main(argv=None, provider=None):
     p = argparse.ArgumentParser()
-    p.add_argument("strategy")
+    p.add_argument("strategy", metavar="case")
     p.add_argument("arm")
     p.add_argument("--out", required=True)
     p.add_argument("--cache", required=True)
@@ -108,22 +120,22 @@ def main(argv=None, provider=None):
     p.add_argument("--compare-orders")
     a = p.parse_args(argv)
     os.makedirs(a.out, exist_ok=True)
-    spec = arms.build(a.strategy, a.arm)
+    spec, typ = arms.build(a.strategy, a.arm), arms.strategy_type(a.strategy)
     meta_path = os.path.join(a.out, "meta.json")
-    meta = _initial_meta(a, spec)
+    meta = _initial_meta(a, spec, typ)
     t0 = time.time()
     with ExitStack() as stack:
         stats = stack.enter_context(cache.installed(a.cache, replay_only=a.replay_only))
         if spec.next_open_patch:
-            stack.enter_context(patches.next_open(a.strategy))
+            stack.enter_context(patches.next_open(typ))
         if spec.lag is not None:  # after the patch, so the lag reaches the patched copy too
             stack.enter_context(patches.lag(spec.lag))
-        meta["generator_module"] = base._STRATEGY_REGISTRY[a.strategy].__module__
-        if a.strategy in patches.LAG_READERS:
-            meta["lag_in_effect"] = patches.lag_in_effect(a.strategy)
+        meta["generator_module"] = base._STRATEGY_REGISTRY[typ].__module__
+        if typ in patches.LAG_READERS:
+            meta["lag_in_effect"] = patches.lag_in_effect(typ)
         if spec.next_open_patch:
-            meta["patches"] = [name for name, _, _ in patches.SNIPPETS[a.strategy]]
-            meta["patched_source_sha256"] = patches.source_hashes()[a.strategy]
+            meta["patches"] = [name for name, _, _ in patches.SNIPPETS[typ]]
+            meta["patched_source_sha256"] = patches.source_hashes()[typ]
         meta["cache"] = stats
         _dump(meta_path, meta)
         try:

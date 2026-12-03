@@ -24,7 +24,18 @@ def test_identical_and_moved_rows_are_counted():
     base = orders([("S0", 10, 20, bar("S0", 20, "close")), ("S1", 10, 30, bar("S1", 30, "close"))])
     new = orders([("S0", 10, 21, bar("S0", 21, "open")), ("S1", 10, 30, bar("S1", 30, "close"))])
     assert oracle.compare(base, new, BARS) | {"examples": []} == {
-        "identical": 1, "moved": 1, "other": 0, "only_base": 0, "only_new": 0, "examples": []}
+        "identical": 1, "moved": 1, "other": 0, "only_base": 0, "only_new": 0, "earlier": 0, "later": 1, "ties": 0,
+        "examples": []}
+
+
+def test_earlier_later_and_ties_count_every_matched_order_moved_ones_included():
+    base = orders([("S0", 10, 20, bar("S0", 20, "close")), ("S1", 10, 30, 5.0), ("S2", 10, 25, 5.0),
+                   ("S3", 10, 15, 5.0)])
+    new = orders([("S0", 10, 21, bar("S0", 21, "open")), ("S1", 10, 28, 5.0), ("S2", 10, 25, 6.0),
+                   ("S3", 10, 15, 5.0)])
+    out = oracle.compare(base, new, BARS)
+    assert {k: out[k] for k in ("identical", "moved", "other", "earlier", "later", "ties")} == {
+        "identical": 1, "moved": 1, "other": 2, "earlier": 1, "later": 1, "ties": 1}
 
 
 def test_a_move_by_two_bars_or_to_a_close_is_other():

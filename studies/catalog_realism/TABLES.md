@@ -243,3 +243,63 @@ Engine 2abbc12 (every run's engine/, lib/ and run.py trees match it), provider n
 - Across B's whole fetch window: 256 raw split events; 2 B trades span one, 0 exit on the jump bar itself, and 0 enter within 10 days after one
 - Noise floor (largest move either placebo makes against B, or W against B-slice): CAGR +3.55 pp, max DD +3.50 pp, Sharpe +0.20, Calmar +0.05, trades +3
 
+### enhanced_breakout
+
+Engine 2abbc12 (every run's engine/, lib/ and run.py trees match it), provider nse_charting, NSE, every symbol the config's scanner passes. Config strategies/enhanced_breakout/config_champion.yaml. B: 2010-01-01 to 2025-01-01, fetch from 2007-10-24. W: 2014-02-17 to 2025-01-01, fetch from 2011-01-01.
+
+| Arm | What | vs | CAGR | Max DD | Sharpe | Calmar | Trades | Win rate | PF | Costs (Rs) | ΔCAGR pp | ΔMax DD pp | ΔSharpe | ΔCalmar | ΔTrades | Material |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| B | the champion config |  | 15.44% | -24.92% | 0.79 | 0.62 | 439 | 51.25% | 2.10 | 404,811 |  |  |  |  |  |  |
+| B-slice | B from W's start |  | 19.08% | -24.92% | 0.89 | 0.77 | 372 | 52.42% | 2.13 | 378,992 |  |  |  |  |  |  |
+| END | B to the catalog end date | B | 13.21% | -24.92% | 0.65 | 0.53 | 490 | 50.20% | 1.62 | 544,240 | -2.23 | +0.00 | -0.14 | -0.09 | +51 |  |
+| PL7 | placebo: start +7 days | B | 17.85% | -26.62% | 0.92 | 0.67 | 425 | 54.12% | 2.44 | 480,948 | +2.40 | -1.70 | +0.14 | +0.05 | -14 | no |
+| PLM | placebo: margin +1% | B | 16.74% | -25.57% | 0.86 | 0.65 | 437 | 52.86% | 2.17 | 467,042 | +1.29 | -0.65 | +0.07 | +0.03 | -2 | no |
+| W | fetch from 2011, prefetch 1,143 days (its warm-up) | B-slice | 14.04% | -38.62% | 0.60 | 0.36 | 382 | 49.21% | 1.64 | 246,752 | -5.04 | -13.71 | -0.29 | -0.40 | +10 |  |
+| P | W's start, raw-era warm-up | B-slice | 14.04% | -38.62% | 0.60 | 0.36 | 382 | 49.21% | 1.64 | 246,752 | -5.04 | -13.71 | -0.29 | -0.40 | +10 |  |
+| X | exits first (not tradeable: close exits fund open entries) | B | 17.34% | -26.90% | 0.85 | 0.64 | 461 | 51.41% | 2.14 | 512,372 | +1.90 | -1.98 | +0.06 | +0.02 | +22 |  |
+| N | next-open fills | B | 14.28% | -31.01% | 0.70 | 0.46 | 441 | 50.34% | 1.92 | 375,861 | -1.16 | -6.09 | -0.09 | -0.16 | +2 | no |
+| NX | next-open + exits first | B | 16.21% | -24.64% | 0.83 | 0.66 | 446 | 51.35% | 2.21 | 442,985 | +0.77 | +0.28 | +0.04 | +0.04 | +7 | no |
+| A | all (lag 120) | W | 15.10% | -39.68% | 0.66 | 0.38 | 387 | 49.87% | 1.79 | 255,785 | +1.05 | -1.06 | +0.06 | +0.02 | +5 | no |
+| R | repaired provider | B | 17.26% | -25.76% | 0.89 | 0.67 | 439 | 53.99% | 2.43 | 468,723 | +1.82 | -0.85 | +0.10 | +0.05 | +0 | no |
+| R-slice | R from W's start | W | 20.66% | -25.76% | 0.98 | 0.80 | 368 | 54.35% | 2.44 | 440,856 | +6.62 | +12.86 | +0.37 | +0.44 | -14 | cagr, sharpe_ratio, calmar_ratio |
+| RX | repaired + tradeable exits | R | 15.65% | -29.18% | 0.78 | 0.54 | 452 | 53.32% | 2.03 | 459,425 | -1.61 | -3.41 | -0.11 | -0.13 | +13 | no |
+
+- G1a, plain engine replay of B: trades equal, equity equal, 0 summary fields differ
+- N orders against B: 798 identical, 13317 exits moved one bar to the next open (7327 max-hold exits, 5990 stop exits), 0 other, 0 only in B, 0 only in N
+- NX orders against B: 798 identical, 13317 exits moved one bar to the next open (7327 max-hold exits, 5990 stop exits), 0 other, 0 only in B, 0 only in NX
+- Slippage identity: holds in 13 of 13 runs
+- End-of-run force-closed trades: {'A': 9, 'NX': 8, 'RX': 8, 'X': 8}. Same-day orders: {'A': 9, 'B': 11, 'END': 12, 'N': 8, 'NX': 8, 'P': 13, 'PL7': 13, 'PLM': 11, 'R': 11, 'RX': 8, 'W': 13, 'X': 11}.
+- B trades spanning a raw split event on or after 2011-01-01: 1 (NSE:COSMOFIRST)
+- A trades spanning a raw split event on or after 2011-01-01: 4 (NSE:ASTRAL, NSE:BALKRISIND, NSE:GOLDIAM, NSE:WELSPUNLIV)
+- R trades spanning a raw split event on or after 2011-01-01: 2 (NSE:COSMOFIRST, NSE:KARURVYSYA)
+- Across B's whole fetch window: 253 raw split events; 1 B trades span one, 1 exit on the jump bar itself, and 0 enter within 10 days after one
+- Noise floor (largest move either placebo makes against B, or W against B-slice): CAGR +5.04 pp, max DD +13.71 pp, Sharpe +0.29, Calmar +0.40, trades +14
+
+### eod_technical_atsl
+
+Engine 2abbc12 (every run's engine/, lib/ and run.py trees match it), provider nse_charting, NSE, every symbol the config's scanner passes. Config strategies/eod_technical/config_adaptive_tsl_30_3.yaml. B: 2010-01-01 to 2026-03-19, fetch from 2008-08-19. W: 2012-05-15 to 2026-03-19, fetch from 2011-01-01.
+
+| Arm | What | vs | CAGR | Max DD | Sharpe | Calmar | Trades | Win rate | PF | Costs (Rs) | ΔCAGR pp | ΔMax DD pp | ΔSharpe | ΔCalmar | ΔTrades | Material |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| B | the champion config |  | 18.03% | -27.83% | 0.79 | 0.65 | 1638 | 40.90% | 1.36 | 22,507,989 |  |  |  |  |  |  |
+| B-slice | B from W's start |  | 21.77% | -27.83% | 0.95 | 0.78 | 1426 | 41.23% | 1.37 | 22,061,484 |  |  |  |  |  |  |
+| PL7 | placebo: start +7 days | B | 18.14% | -27.83% | 0.80 | 0.65 | 1637 | 40.75% | 1.36 | 22,767,017 | +0.11 | -0.00 | +0.01 | +0.00 | -1 | no |
+| PLM | placebo: margin +1% | B | 18.13% | -27.83% | 0.80 | 0.65 | 1637 | 40.93% | 1.36 | 23,021,843 | +0.10 | -0.00 | +0.01 | +0.00 | -1 | no |
+| W | fetch from 2011, config prefetch | B-slice | 22.31% | -28.22% | 0.96 | 0.79 | 1468 | 41.55% | 1.37 | 24,809,674 | +0.54 | -0.39 | +0.01 | +0.01 | +42 |  |
+| P | W's start, raw-era warm-up | B-slice | 22.31% | -28.22% | 0.96 | 0.79 | 1468 | 41.55% | 1.37 | 24,809,674 | +0.54 | -0.39 | +0.01 | +0.01 | +42 |  |
+| X | exits first | B | 20.32% | -27.36% | 0.90 | 0.74 | 1647 | 41.65% | 1.42 | 27,199,529 | +2.30 | +0.47 | +0.10 | +0.10 | +9 | cagr, sharpe_ratio |
+| A | all (lag 120) | W | 23.37% | -27.51% | 1.01 | 0.85 | 1472 | 41.98% | 1.41 | 25,338,926 | +1.06 | +0.71 | +0.05 | +0.06 | +4 | cagr |
+| R | repaired provider | B | 16.05% | -28.22% | 0.79 | 0.57 | 1673 | 41.06% | 1.34 | 18,039,054 | -1.98 | -0.39 | -0.00 | -0.08 | +35 | cagr |
+| R-slice | R from W's start | W | 18.94% | -28.22% | 0.94 | 0.67 | 1452 | 41.32% | 1.35 | 17,562,312 | -3.38 | -0.00 | -0.02 | -0.12 | -16 | cagr, calmar_ratio |
+| RX | repaired + tradeable exits | R | 17.55% | -27.52% | 0.87 | 0.64 | 1690 | 41.83% | 1.39 | 19,900,594 | +1.50 | +0.71 | +0.08 | +0.07 | +17 | cagr |
+
+- G1a, plain engine replay of B: trades equal, equity equal, 0 summary fields differ
+- B orders against eod_technical's B: 165613 identical, exits 30200 earlier, 0 later, 3 the same day at another price, 0 only in eod_technical's B, 0 only in B
+- Slippage identity: holds in 10 of 10 runs
+- End-of-run force-closed trades: none. Same-day orders: {'R': 1, 'RX': 1}.
+- B trades spanning a raw split event on or after 2011-01-01: 2 (NSE:BALKRISIND, NSE:DWARKESH)
+- A trades spanning a raw split event on or after 2011-01-01: 2 (NSE:BALKRISIND, NSE:DWARKESH)
+- R trades spanning a raw split event on or after 2011-01-01: 2 (NSE:BALKRISIND, NSE:DWARKESH)
+- Across B's whole fetch window: 224 raw split events; 3 B trades span one, 2 exit on the jump bar itself, and 0 enter within 10 days after one
+- Noise floor (largest move either placebo makes against B, or W against B-slice): CAGR +0.54 pp, max DD +0.39 pp, Sharpe +0.01, Calmar +0.01, trades +42
+

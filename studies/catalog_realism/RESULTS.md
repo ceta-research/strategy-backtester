@@ -1,6 +1,7 @@
 # Catalog defaults under realism variants (2026-12-03)
 
 **Question:** four engine behaviours make the seven catalog defaults look better than a trader could get. By how much?
+Two engine champions outside the catalog have their own section: [Two engine champions](#two-engine-champions).
 
 1. The fetch reaches into 2003-2010, when `nse_charting_day` mostly prints splits raw.
 2. FY fundamentals are used 45 days after period end.
@@ -12,9 +13,9 @@
 - **Configs.** Each default is what the platform's form sends (`scripts/benchmark/configs/`).
 - **Data.** `nse_charting`, NSE, end 2026-03-19, read once on 2026-12-03 into a snapshot that every arm replays.
 - **Environment.** Python 3.13.12, polars 1.37.1, pandas 3.1.2, numpy 2.5.5, pyarrow 26.0.1.
-- **Runs.** 88, one per arm and strategy, plus one read of the split calendar. Full tables with each run's checks are in [TABLES.md](TABLES.md); arm definitions are in `arms.py`.
+- **Runs.** 88 for the seven defaults, one per arm and strategy, plus one read of the split calendar. Full tables with each run's checks are in [TABLES.md](TABLES.md); arm definitions are in `arms.py`.
 
-**Checks that held on every run:**
+**Checks that held on every run of the seven defaults:**
 - Each baseline equals an earlier run of the same engine and defaults inside the platform's backtest image, trade for trade.
 - Replaying each baseline through the plain engine, with no study code but the cache, gives the same `result.json`.
 - Each next-open run's orders equal the baseline's except close-triggered exits, each moved one bar to the next open.
@@ -79,7 +80,52 @@ quality_dip_tiered and trending_value move 2 to 3 pp of CAGR when the start move
 
 **Slippage in trades.** The engine's slippage in trades (since `81d568c`) leaves CAGR, drawdown, Sharpe and the curve unchanged. Win rate falls by up to 0.4 pp, profit factor by 0.01 to 0.03, and reported costs rise 43% to 45%.
 
+## Two engine champions
+**Question:** the same, for two configs under `strategies/` that the catalog doesn't send: `enhanced_breakout/config_champion.yaml` and `eod_technical/config_adaptive_tsl_30_3.yaml`, eod_technical with an adaptive trailing stop (once a position is up 30%, the stop tightens from 10% to 3%). TABLES.md has them as `enhanced_breakout` and `eod_technical_atsl`.
+
+**Setup.**
+- **Engine and data** as above: 2abbc12's trees, the same environment and the same snapshot. The adaptive config sends eod_technical's queries. enhanced_breakout ends 2025-01-01, so its two windows were cut from the snapshot's full-table read; each cut equals the API's stored answer for the same dates, row for row.
+- **The adaptive config is eod_technical's default plus the stop.** After the config loader they differ in those two keys only. Its baseline's orders have eod_technical's baseline's entries; 30,200 of 195,816 exits come earlier and none later.
+- **Runs.** 23. Neither config reads fundamentals, so no lag arms. The adaptive config's stops already fill at the next open, so it has no next-open arms. Two arms are new:
+  - **RX**, repaired prices with the tradeable exit order (the repaired provider, exits first, and next-open fills for enhanced_breakout), against R;
+  - **END**, enhanced_breakout's baseline run to 2026-03-19, the seven's end date.
+- **enhanced_breakout starts idle.** Its quality screen needs three positive years, 756 trading rows, and its config prefetches 800 calendar days. Its baseline makes no trade until 2011-05-30, 17 months into the window (2011-01-19 on repaired prices), and its 2010-2025 CAGR counts that stretch. Its W fetches from 2011 with 1,143 days, enough for the screen, and starts 2014-02-17. P, which reads the older history, equals W, so W is warm at its start.
+
+**What each behaviour costs (ΔCAGR in pp; * = material)**
+
+| Config | Baseline CAGR / max DD | Floor, CAGR pp | Repaired splits, same dates | Exits: the tradeable fill and order (same window / 2011 window) | Repaired + tradeable exits |
+|---|---|---|---|---|---|
+| enhanced_breakout | 15.44% / -24.92% | 5.04 | +1.82 | next open + exits first: +0.77 / +1.05 | 15.65% / -29.18% (-1.61 against R) |
+| eod_technical_atsl | 18.03% / -27.83% | 0.54 | -1.98* | exits first: +2.30* / +1.06* | 17.55% / -27.52% (+1.50* against R) |
+
+- **enhanced_breakout moves more on noise than on any behaviour.**
+  - A start one week later adds 2.40 pp, and a 1% larger margin 1.29 pp.
+  - Starting empty at W's start instead of carrying the baseline's book moves it 5.04 pp of CAGR and 13.7 pp of max drawdown.
+  - No arm clears that floor. It holds ten positions on Rs 10 lakh, where its liquidity cap barely binds.
+  - Run to 2026-03-19 (END) it is 13.21%: the first quarter of 2026 loses 15.3%.
+- **eod_technical_atsl has a small floor** (placebos 0.11 pp, fresh start 0.54 pp).
+  - **Repaired prices cost 1.98 pp, mostly one trade.** In April 2019 the baseline buys TATASTEEL on the stray Rs 7 series and sells on the real Rs 47 one, for Rs 80 lakh. The repaired provider drops it, and 2019 falls from +42.8% to +4.8%. A 2011 start keeps it: R against W from W's start is -3.38 pp.
+  - **Exits first adds return here:** 2.30 pp on raw prices, 1.50 on repaired ones and 1.06 on the 2011 window, all material. The tightened stop frees slots often, and exits first refills them at the same open.
+- **Same-day orders.** enhanced_breakout makes 8 to 13 per run: a stop on the entry bar, or an entry on an instrument's last bar. Under exits first the simulator never exits a same-day order, so 8 or 9 trades per exits-first run end as end-of-run closes. All of them entered on 2024-12-31, the window's last bar, so none held a slot. The adaptive config has one same-day order, in R and RX, and no end-of-run trade.
+- **Fills that stay at a close.** After the next-open patch, enhanced_breakout still exits at the close on an instrument's last bar in the frame. The oracle counts those as identical. The adaptive config's anomalous-drop exits fill on the trigger bar at 80% of the prior close, as eod_technical's do above.
+- **No slippage rows.** The slippage-in-trades change leaves returns unchanged on the seven, and the engine here already has it.
+
+**Against the October figures.** On 9 Oct 2026 data these configs ran at 15.87% (enhanced_breakout) and 18.47% (adaptive) on raw prices, and 16.84% and 16.26% on a repaired snapshot. That repaired run used the long-window study's own snapshot provider (`studies/long_window/providers.py`), not `nse_charting_repaired`.
+- **Raw prices.**
+  - enhanced_breakout's 15.44% has the October run's trades, one for one, until 2017-08-22, and 430 of its 439 entries. Most of the -0.43 pp is one 2021 trade the October run took and this one didn't: its slot went to another name.
+  - The adaptive 18.03% matches until 2017-10-29 and shares 1,623 of 1,638 entries. Its -0.44 pp is the drift eod_technical's default shows between the two vintages (14.77% to 14.33%).
+- **No engine change since then touches these runs.** The charting provider, both generators, ranking, the scanner and the order generator are unchanged, and the simulator's change only alters sizing under exits first. So the raw gaps are data revisions.
+- **Repaired prices:** 17.26% against 16.84%, and 16.05% against 16.26%, with 382 of 439 and 1,657 of 1,673 entries in common. Both the data vintage and the repair path differ.
+
+**What can be quoted.** The figure to quote is RX: repaired prices, the tradeable exit order and the config's own dates.
+- **eod_technical_atsl: 17.55% CAGR, -27.52% max drawdown,** 2010-01-01 to 2026-03-19, within 0.54 pp. The October 16.26% is 1.3 pp under it, because it fills entries before exits.
+- **enhanced_breakout: no single figure.** RX is 15.65% for 2010-01-01 to 2025-01-01, idle until 2011-01-19. But a start one week later moves it 2.4 pp and a fresh start 5 pp, so quote a range, about 13% to 18% across the start and end dates tried here, or nothing.
+
 ## Rerun
-- **Commands** are in [CLAUDE.md](CLAUDE.md). Run the baseline and the 2011 window cold, and replay the rest with `--replay-only`.
+- **Commands** are in [CLAUDE.md](CLAUDE.md). Run the baselines, the 2011 windows and one R cold, and replay the rest with `--replay-only`. Every R and RX run replays that R's full-table read and its split calendar.
 - **Order.** Each next-open and lag run compares its orders with the baseline's (`--compare-orders`), so the baseline runs first.
+- **The champions alone.** Some of their runs lean on the seven's:
+  - R and RX replay one R's cold reads (above), so run one of the champions' R runs cold first.
+  - enhanced_breakout's END sends trending_value's baseline query, so run that cold first, or END cold.
+  - eod_technical_atsl's baseline compares its orders with eod_technical's baseline run, whose folder must hold its `orders.parquet` and `meta.json`.
 - **Expected outcome.** A rerun on the same engine and a later data vintage repeats the method, not necessarily these digits.
