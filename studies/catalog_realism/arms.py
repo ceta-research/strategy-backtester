@@ -1,9 +1,10 @@
 """The study's arms: what each one changes in a catalog default, and for which strategies.
 
 `build(strategy, arm)` returns the arm's config (a copy of the form default from
-scripts/benchmark/cases.load_base), the fundamentals lag to set, whether the next-open fill patch
-applies, and the dotted config keys it is allowed to change. Epochs and prefetch stay ints, so an
-arm meant to replay a snapshot sends the same SQL as the run that fetched it.
+scripts/benchmark/cases.load_base), the fundamentals lag to set and whether the next-open fill patch
+applies. `expected_keys(strategy, arm)` names the dotted config keys the arm may change, written out
+apart from build(). Epochs and prefetch stay ints, so an arm meant to replay a snapshot sends the same
+SQL as the run that fetched it.
 """
 import copy
 import math

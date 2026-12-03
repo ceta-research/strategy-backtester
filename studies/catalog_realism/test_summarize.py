@@ -75,6 +75,13 @@ def test_trades_spanning_a_raw_split_are_listed():
     assert summarize.jump_exits([trade(D(0), D(2), 10, 100.0, 50.5)] + trades, events)[0]["exit_epoch"] == D(2)
 
 
+def test_b_and_r_are_both_sliced_from_ws_start():
+    curve = [(D(i), 1_000_000 * (1 + 0.001 * i)) for i in range(400)]
+    run = lambda start: {"meta": {"window": {"start_epoch": start}}, "result": result([], curve)}
+    rows, _ = summarize._rows_and_checks("eod_breakout", {"B": run(D(0)), "R": run(D(0)), "W": run(D(200))}, None)
+    assert rows["R-slice"] == rows["B-slice"] == summarize.baseline_slice(result([], curve), D(200))
+
+
 def test_noise_floor_counts_a_fresh_start_against_the_carried_portfolio():
     rows = {"B": {"cagr": 0.10}, "PL7": {"cagr": 0.101}, "W": {"cagr": 0.15}, "B-slice": {"cagr": 0.18}}
     assert summarize.noise_floor(rows)["cagr"] == pytest.approx(0.03)

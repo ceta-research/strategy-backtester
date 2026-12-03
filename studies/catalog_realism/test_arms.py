@@ -125,7 +125,7 @@ def test_placebos_share_bs_fetch_and_move_one_thing(strategy):
 
 @pytest.mark.parametrize("strategy", ALL)
 @pytest.mark.parametrize("arm", arms.ARMS)
-def test_every_arm_changes_only_the_keys_its_spec_names(strategy, arm):
+def test_every_arm_changes_only_its_expected_keys(strategy, arm):
     if strategy not in arms.applicable(arm):
         return
     spec = arms.build(strategy, arm)
