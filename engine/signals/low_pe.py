@@ -33,7 +33,7 @@ from engine.config_loader import (
     get_entry_config_iterator,
     get_exit_config_iterator,
 )
-from engine.signals.base import register_strategy, run_scanner
+from engine.signals.base import fundamentals_lag, register_strategy, run_scanner
 from engine.signals.factor_composite import (
     _fmp_symbol_to_instrument,
     _epoch_to_ym,
@@ -43,7 +43,6 @@ from engine.signals.factor_composite import (
     EXCHANGE_SUFFIX,
     US_EXCHANGES,
     SECONDS_PER_DAY,
-    FILING_LAG_DAYS,
 )
 
 
@@ -118,6 +117,8 @@ def screen_at_date(
     de_max: float,
     mktcap_min: float,
     max_stocks: int,
+    *,
+    lag_days: int,
 ) -> list[str]:
     """Screen stocks at a point-in-time rebalance date.
 
@@ -126,7 +127,7 @@ def screen_at_date(
     if df_fund.is_empty():
         return []
 
-    cutoff = rebalance_epoch - FILING_LAG_DAYS * SECONDS_PER_DAY
+    cutoff = rebalance_epoch - lag_days * SECONDS_PER_DAY
     df = df_fund.filter(
         (pl.col("instrument").is_in(list(eligible_instruments)))
         & (pl.col("period_epoch") <= cutoff)
@@ -256,6 +257,7 @@ class LowPeSignalGenerator:
                     selected = screen_at_date(
                         df_fund, reb_epoch, eligible,
                         pe_min, pe_max, roe_min, de_max, mktcap_min, max_stocks,
+                        lag_days=fundamentals_lag(context),
                     )
 
                     if len(selected) < min_stocks:

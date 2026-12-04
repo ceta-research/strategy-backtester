@@ -516,7 +516,9 @@ def build_regime_filter(df_tick_data, regime_instrument, regime_sma_period):
 # Fundamental data utilities (shared by dip-buy / breakout strategies)
 # ---------------------------------------------------------------------------
 
-FILING_LAG_DAYS = 45
+def fundamentals_lag(context):
+    """Days after a fiscal period's end before a screen may use its figures (config_loader sets and checks it)."""
+    return context["static_config"]["fundamentals_lag_days"]
 
 
 def fetch_fundamentals(exchanges):
@@ -610,7 +612,7 @@ def fetch_fundamentals(exchanges):
     return fundamentals
 
 
-def get_fundamental_at(fundamentals, symbol, epoch, lag_days=FILING_LAG_DAYS):
+def get_fundamental_at(fundamentals, symbol, epoch, *, lag_days):
     """Get latest fundamental data available before lag-adjusted epoch."""
     records = fundamentals.get(symbol)
     if not records:
@@ -627,13 +629,13 @@ def get_fundamental_at(fundamentals, symbol, epoch, lag_days=FILING_LAG_DAYS):
 
 def passes_fundamental_filter(
     fundamentals, symbol, epoch, roe_threshold, pe_threshold, de_threshold,
-    missing_mode,
+    missing_mode, *, lag_days,
 ):
     """Check if a stock passes fundamental filters at a given epoch."""
     if roe_threshold <= 0 and pe_threshold <= 0 and de_threshold <= 0:
         return True
 
-    fund = get_fundamental_at(fundamentals, symbol, epoch)
+    fund = get_fundamental_at(fundamentals, symbol, epoch, lag_days=lag_days)
     if fund is None:
         return missing_mode != "skip"
 

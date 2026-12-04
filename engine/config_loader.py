@@ -19,6 +19,11 @@ SWEEP_SECTIONS = ("scanner", "entry", "exit", "simulation")
 # them drop on load as the loader drops any static key it doesn't build.
 UNREAD_STATIC = {"data_granularity": "day"}
 
+# Days after a fiscal period ends before its figures count. NSE rows carry no usable filing date, and SEBI's
+# LODR Reg 33 allows 60 days for audited annual results, so no config may count them sooner.
+FUNDAMENTALS_LAG_DAYS = 120
+MIN_FUNDAMENTALS_LAG_DAYS = 60
+
 
 class ConfigError(ValueError):
     """A config value the engine refuses: the field's path ("" for the whole config) and what it
@@ -232,6 +237,7 @@ def _build_static_config(static: dict) -> dict:
         # Order generator
         "multiprocessing_workers": static.get("multiprocessing_workers", 4),
         "anomalous_drop_threshold_pct": static.get("anomalous_drop_threshold_pct", 20),
+        "fundamentals_lag_days": static.get("fundamentals_lag_days", FUNDAMENTALS_LAG_DAYS),
         # CR API resources (for CRDataProvider)
         "cr_api_timeout": static.get("cr_api_timeout", 600),
         "cr_api_memory_mb": static.get("cr_api_memory_mb", 16384),
@@ -257,6 +263,9 @@ def validate_config(config: dict) -> None:
     static = config["static_config"]
     if static["start_epoch"] >= static["end_epoch"]:
         raise ConfigError("static.start_epoch", "an epoch before static.end_epoch")
+    lag = static.get("fundamentals_lag_days", FUNDAMENTALS_LAG_DAYS)
+    if isinstance(lag, bool) or not isinstance(lag, (int, float)) or not lag >= MIN_FUNDAMENTALS_LAG_DAYS:
+        raise ConfigError("static.fundamentals_lag_days", f"a number of days, at least {MIN_FUNDAMENTALS_LAG_DAYS}")
 
     sim = config["simulation_config_input"]
     for i, mp in enumerate(sim["max_positions"]):

@@ -28,11 +28,10 @@ from engine.config_loader import (
     get_entry_config_iterator,
     get_exit_config_iterator,
 )
-from engine.signals.base import DataFetchError, register_strategy, run_scanner
+from engine.signals.base import DataFetchError, fundamentals_lag, register_strategy, run_scanner
 from lib.cr_client import CetaResearch
 
 SECONDS_PER_DAY = 86400
-FILING_LAG_DAYS = 45
 
 # FMP symbol suffix per exchange (mirrors CRDataProvider)
 EXCHANGE_SUFFIX = {
@@ -241,6 +240,8 @@ def compute_fundamental_scores(
     df_fund: pl.DataFrame,
     rebalance_epoch: int,
     eligible_instruments: set,
+    *,
+    lag_days: int,
 ) -> dict[str, dict]:
     """Get GP/TA and EBITDA/EV for each instrument at point-in-time.
 
@@ -249,8 +250,8 @@ def compute_fundamental_scores(
     if df_fund.is_empty():
         return {}
 
-    # Point-in-time: only use filings where period_epoch + filing_lag <= rebalance
-    cutoff = rebalance_epoch - FILING_LAG_DAYS * SECONDS_PER_DAY
+    # Point-in-time: only use filings where period_epoch + lag_days <= rebalance
+    cutoff = rebalance_epoch - lag_days * SECONDS_PER_DAY
     df = df_fund.filter(
         (pl.col("instrument").is_in(list(eligible_instruments)))
         & (pl.col("period_epoch") <= cutoff)
@@ -501,7 +502,8 @@ class FactorCompositeSignalGenerator:
                         continue
 
                     # Compute fundamental scores
-                    fund = compute_fundamental_scores(df_fund, reb_epoch, eligible)
+                    fund = compute_fundamental_scores(df_fund, reb_epoch, eligible,
+                                                      lag_days=fundamentals_lag(context))
 
                     # Combine into composite
                     composite = compute_composite_scores(mom, fund, weights)

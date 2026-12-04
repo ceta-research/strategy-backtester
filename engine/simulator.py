@@ -408,6 +408,10 @@ def process(context, df_orders, epoch_wise_instrument_stats, current_snapshot, s
                     config_order_ids, date_orders, slippage_rate=slippage_rate,
                     missing_avg_txn_policy=missing_avg_txn_policy,
                     missing_avg_txn_log=missing_avg_txn_log)
+                # An order that entered today and exits today joined the exit list after it was settled.
+                current_positions_count, margin_available = _process_exits(
+                    orders, current_positions, current_positions_count, margin_available, trade_log,
+                    slippage_rate=slippage_rate)
             else:
                 # Default: entries first, then exits (matches ATO_Simulator).
                 # See the module-level comment at the top of _process_entries

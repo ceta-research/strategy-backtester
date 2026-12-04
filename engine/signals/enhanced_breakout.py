@@ -37,6 +37,7 @@ from engine.signals.base import (
     walk_forward_exit,
     finalize_orders,
     fetch_fundamentals,
+    fundamentals_lag,
     passes_fundamental_filter,
     build_regime_filter,
     compute_direction_score,
@@ -428,6 +429,7 @@ class EnhancedBreakoutSignalGenerator:
                             pe_threshold,
                             de_threshold,
                             fundamental_missing,
+                            lag_days=fundamentals_lag(context),
                         ):
                             continue
 

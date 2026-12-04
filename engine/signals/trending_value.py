@@ -21,7 +21,7 @@ from engine.config_loader import (
     get_entry_config_iterator,
     get_exit_config_iterator,
 )
-from engine.signals.base import register_strategy, run_scanner
+from engine.signals.base import fundamentals_lag, register_strategy, run_scanner
 from engine.signals.factor_composite import (
     fetch_fundamentals,
     _fmp_symbol_to_instrument,
@@ -29,7 +29,6 @@ from engine.signals.factor_composite import (
     EXCHANGE_SUFFIX,
     US_EXCHANGES,
     SECONDS_PER_DAY,
-    FILING_LAG_DAYS,
     _empty_orders,
     _build_exchange_filter,
     query_fundamentals,
@@ -108,12 +107,14 @@ def quality_screen(
     eligible_instruments: set,
     max_debt_to_assets: float,
     min_roe: float,
+    *,
+    lag_days: int,
 ) -> set[str]:
     """Filter for strong fundamentals. Returns set of passing instruments."""
     if df_fund.is_empty():
         return set()
 
-    cutoff = rebalance_epoch - FILING_LAG_DAYS * SECONDS_PER_DAY
+    cutoff = rebalance_epoch - lag_days * SECONDS_PER_DAY
     df = df_fund.filter(
         (pl.col("instrument").is_in(list(eligible_instruments)))
         & (pl.col("period_epoch") <= cutoff)
@@ -146,12 +147,14 @@ def growth_rank(
     qualified_instruments: set,
     lookback_years: int,
     growth_weights: dict,
+    *,
+    lag_days: int,
 ) -> list[str]:
     """Rank instruments by trailing revenue + earnings CAGR. Returns sorted list."""
     if df_fund.is_empty() or not qualified_instruments:
         return []
 
-    cutoff = rebalance_epoch - FILING_LAG_DAYS * SECONDS_PER_DAY
+    cutoff = rebalance_epoch - lag_days * SECONDS_PER_DAY
     df = df_fund.filter(
         (pl.col("instrument").is_in(list(qualified_instruments)))
         & (pl.col("period_epoch") <= cutoff)
@@ -267,6 +270,7 @@ class TrendingValueSignalGenerator:
 
         start_epoch = context.get("start_epoch", context["static_config"]["start_epoch"])
         end_epoch = context.get("end_epoch", context["static_config"]["end_epoch"])
+        lag_days = fundamentals_lag(context)
 
         # Phase 1: Scanner (liquidity filter)
         _, df_trimmed = run_scanner(context, df_tick_data)
@@ -344,12 +348,12 @@ class TrendingValueSignalGenerator:
 
                     # --- Quality screen ---
                     qualified = quality_screen(
-                        df_fund, reb_epoch, eligible, max_dta, min_roe
+                        df_fund, reb_epoch, eligible, max_dta, min_roe, lag_days=lag_days
                     )
 
                     # --- Growth ranking ---
                     ranked = growth_rank(
-                        df_fund, reb_epoch, qualified, lookback_yrs, g_weights
+                        df_fund, reb_epoch, qualified, lookback_yrs, g_weights, lag_days=lag_days
                     )
                     top_n_set = set(ranked[:top_n])
 

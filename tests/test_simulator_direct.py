@@ -217,6 +217,28 @@ class TestExitBeforeEntryFlag(unittest.TestCase):
         self.assertTrue(3990 <= qty[True] <= 4000, qty)
         self.assertTrue(2390 <= qty[False] <= 2400, qty)
 
+    def test_a_same_day_order_closes_that_day_in_either_order(self):
+        """A enters and exits on day 2 at 90; B enters on day 3 into the one slot. Exits first used
+        to settle day 2's exits before A's entry added its own, so A held the slot to the end."""
+        start = 1577836800
+        end = start + 9 * SECONDS_IN_ONE_DAY
+        day = lambda d: start + d * SECONDS_IN_ONE_DAY
+        df_orders = pl.DataFrame([
+            {"instrument": "NSE:A", "entry_epoch": day(2), "exit_epoch": day(2),
+             "entry_price": 100.0, "exit_price": 90.0},
+            {"instrument": "NSE:B", "entry_epoch": day(3), "exit_epoch": day(6),
+             "entry_price": 50.0, "exit_price": 55.0},
+        ])
+        stats = _stats([day(d) for d in range(10)], {"NSE:A": 109, "NSE:B": 52})
+        for exits_first in (True, False):
+            *_, snapshot, _, trade_log = process(_context(start, end), df_orders, stats, {},
+                                                 _sim_config(max_positions=1, exit_before_entry=exits_first), "same_day")
+            trades = {t["instrument"]: t for t in trade_log}
+            self.assertEqual((trades["NSE:A"]["exit_epoch"], trades["NSE:A"]["exit_price"]), (day(2), 90.0), exits_first)
+            self.assertNotEqual(trades["NSE:A"]["exit_reason"], "end_of_sim", exits_first)
+            self.assertEqual(trades["NSE:B"]["exit_epoch"], day(6), exits_first)
+            self.assertEqual(snapshot["current_positions_count"], 0)
+
 
 class TestSnapshotResume(unittest.TestCase):
     """A simulation split into two calls must carry state across the
