@@ -96,7 +96,7 @@ def _is_lag_call(node):
 def test_every_generator_passes_the_configs_lag():
     """Source check, for the generators the test above can't run on synthetic bars (earnings_dip,
     forced_selling_dip, momentum_dip_quality): every lag_days= argument a generator passes is
-    fundamentals_lag(...) or a name only ever assigned from it."""
+    fundamentals_lag(...) or a name assigned in that file, only from it."""
     signals = os.path.join(ROOT, "engine", "signals")
     passed, bad = set(), []
     for name in sorted(os.listdir(signals)):
@@ -108,8 +108,8 @@ def test_every_generator_passes_the_configs_lag():
         for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call)):
             for kw in (k for k in call.keywords if k.arg == "lag_days"):
                 v = kw.value
-                ok = _is_lag_call(v) or isinstance(v, ast.Name) and all(
-                    _is_lag_call(value) for target, value in assigned if target == v.id)
+                values = [value for target, value in assigned if isinstance(v, ast.Name) and target == v.id]
+                ok = _is_lag_call(v) or bool(values) and all(map(_is_lag_call, values))
                 (passed.add(name) if ok else bad.append(f"{name}:{kw.value.lineno}"))
     assert not bad
     assert {"earnings_dip.py", "forced_selling_dip.py", "momentum_dip_quality.py", "enhanced_breakout.py",
