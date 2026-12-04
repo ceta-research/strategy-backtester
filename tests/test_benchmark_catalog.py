@@ -44,6 +44,20 @@ def client(tier="big"):
 
 # --- suite -----------------------------------------------------------------
 
+Y2011 = 1293840000  # nse_charting_day prints most splits raw before 2011
+WINDOW = ("start_epoch", "end_epoch", "prefetch_days", "data_provider")
+
+
+@pytest.mark.parametrize("name", sorted(cases.load_suite()))
+def test_the_form_default_reads_nothing_before_2011_and_is_its_champions_window(name):
+    """The platform's form takes each strategy's window from its champion YAML; the copy here must match."""
+    form = cases.load_base(name)["static"]
+    champion = cases.load_champion(name)["static"]
+    assert {k: form[k] for k in WINDOW} == {k: champion[k] for k in WINDOW}
+    assert form["data_provider"] == "nse_charting"
+    assert form["start_epoch"] - form["prefetch_days"] * 86400 >= Y2011
+
+
 @pytest.mark.parametrize("name", sorted(cases.load_suite()))
 def test_suite_case_loads_and_counts(name):
     case = cases.load_suite()[name]

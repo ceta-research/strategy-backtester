@@ -28,11 +28,12 @@ from engine.config_loader import (
     get_entry_config_iterator,
     get_exit_config_iterator,
 )
-from engine.signals.base import DataFetchError, register_strategy, run_scanner
+from engine.signals.base import (
+    DataFetchError, exit_fill_param, fill_opens, fundamentals_lag, hold_to_rebalance, register_strategy, run_scanner,
+)
 from lib.cr_client import CetaResearch
 
 SECONDS_PER_DAY = 86400
-FILING_LAG_DAYS = 45
 
 # FMP symbol suffix per exchange (mirrors CRDataProvider)
 EXCHANGE_SUFFIX = {
@@ -94,6 +95,12 @@ def _build_exchange_filter(exchanges: list[str]) -> tuple[str, bool]:
             clauses.append(f"({' OR '.join(suffix_clauses)})")
 
     return " AND ".join(clauses) if clauses else "1=1", needs_profile
+
+
+def published_by(df_fund: pl.DataFrame, instruments, rebalance_epoch: int, lag_days) -> pl.DataFrame:
+    """The instruments' rows whose fiscal period ended at least lag_days before rebalance_epoch."""
+    cutoff = rebalance_epoch - lag_days * SECONDS_PER_DAY
+    return df_fund.filter(pl.col("instrument").is_in(list(instruments)) & (pl.col("period_epoch") <= cutoff))
 
 
 def query_fundamentals(sql: str) -> pl.DataFrame:
@@ -241,6 +248,8 @@ def compute_fundamental_scores(
     df_fund: pl.DataFrame,
     rebalance_epoch: int,
     eligible_instruments: set,
+    *,
+    lag_days: int,
 ) -> dict[str, dict]:
     """Get GP/TA and EBITDA/EV for each instrument at point-in-time.
 
@@ -249,12 +258,7 @@ def compute_fundamental_scores(
     if df_fund.is_empty():
         return {}
 
-    # Point-in-time: only use filings where period_epoch + filing_lag <= rebalance
-    cutoff = rebalance_epoch - FILING_LAG_DAYS * SECONDS_PER_DAY
-    df = df_fund.filter(
-        (pl.col("instrument").is_in(list(eligible_instruments)))
-        & (pl.col("period_epoch") <= cutoff)
-    )
+    df = published_by(df_fund, eligible_instruments, rebalance_epoch, lag_days)
 
     if df.is_empty():
         return {}
@@ -501,7 +505,8 @@ class FactorCompositeSignalGenerator:
                         continue
 
                     # Compute fundamental scores
-                    fund = compute_fundamental_scores(df_fund, reb_epoch, eligible)
+                    fund = compute_fundamental_scores(df_fund, reb_epoch, eligible,
+                                                      lag_days=fundamentals_lag(context))
 
                     # Combine into composite
                     composite = compute_composite_scores(mom, fund, weights)
@@ -556,34 +561,10 @@ class FactorCompositeSignalGenerator:
                         if entry_price is None or entry_price <= 0:
                             continue
 
-                        # Walk forward: check for stop-loss hit during holding period
-                        stop_price = entry_price * (1 - stop_loss_pct)
-                        actual_exit_epoch = exit_date
-                        actual_exit_price = None
-
-                        for j in range(entry_idx, len(epochs)):
-                            if epochs[j] > exit_date:
-                                break
-                            c = closes[j]
-                            if c is None:
-                                continue
-                            if c <= stop_price:
-                                # Stop loss hit
-                                actual_exit_epoch = epochs[j]
-                                actual_exit_price = c
-                                break
-                            if epochs[j] == exit_date:
-                                actual_exit_price = c
-                                break
-
-                        if actual_exit_price is None:
-                            # Find closest date to exit_date
-                            for j in range(len(epochs) - 1, -1, -1):
-                                if epochs[j] <= exit_date and closes[j] is not None:
-                                    actual_exit_epoch = epochs[j]
-                                    actual_exit_price = closes[j]
-                                    break
-
+                        # The stop is checked from the entry bar's close on.
+                        actual_exit_epoch, actual_exit_price = hold_to_rebalance(
+                            epochs, closes, fill_opens(exit_config, daily["opens"]), entry_idx, exit_date,
+                            entry_price, stop_loss_pct)
                         if actual_exit_price is None:
                             continue
 
@@ -638,6 +619,7 @@ class FactorCompositeSignalGenerator:
             "vol_target_annual": exit_cfg.get("vol_target_annual", [0.15]),
             "vol_lookback_days": exit_cfg.get("vol_lookback_days", [126]),
             "stop_loss_pct": exit_cfg.get("stop_loss_pct", [0.15]),
+            **exit_fill_param(exit_cfg),
         }
 
 

@@ -1,11 +1,12 @@
 """Tests for engine/config_loader.py."""
 
+import glob
 import sys
 import os
 import tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from engine.config_loader import UNREAD_STATIC, load_config, validate_config
+from engine.config_loader import UNREAD_STATIC, load_config, read_config, validate_config
 
 
 SAMPLE_YAML = """
@@ -118,6 +119,23 @@ def test_defaults():
     assert config["static_config"]["start_margin"] == 100000
     assert config["static_config"]["prefetch_days"] == 400
     assert len(config["scanner_config_input"]["price_threshold"]) == 1
+
+
+def _stored_eod_configs():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for path in sorted(glob.glob(os.path.join(root, "strategies", "**", "*.yaml"), recursive=True)):
+        raw = read_config(path)
+        if isinstance(raw, dict) and isinstance(raw.get("static"), dict) \
+                and raw["static"].get("strategy_type") not in ("intraday", "intraday_breakout"):
+            yield path
+
+
+def test_every_stored_eod_config_loads():
+    """A stored config carries none of the keys added later; it loads with their defaults."""
+    paths = list(_stored_eod_configs())
+    assert len(paths) > 400
+    for path in paths:
+        load_config(path)
 
 
 if __name__ == "__main__":

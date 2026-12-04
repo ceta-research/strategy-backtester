@@ -39,7 +39,9 @@ def test_each_registered_strategy_exports_what_its_minimal_config_loads(exported
 def test_spot_defaults(exported):
     assert exported["shared"]["static"]["start_margin"] == 1000000
     assert exported["shared"]["scanner"]["n_day_gain_threshold"] == [{"n": 360, "threshold": 0}]
-    assert exported["strategies"]["quality_dip_tiered"]["exit"] == {"trailing_stop_pct": [10], "max_hold_days": [504]}
+    assert exported["strategies"]["quality_dip_tiered"]["exit"] == {"trailing_stop_pct": [10], "max_hold_days": [504],
+                                                                   "exit_fill": ["next_open"]}
+    assert exported["shared"]["static"]["fundamentals_lag_days"] == 120
     # eod_technical has no exit builder of its own: the default one applies.
     assert exported["strategies"]["eod_technical"]["exit"]["trailing_stop_pct"] == [15]
 

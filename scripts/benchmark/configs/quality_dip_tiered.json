@@ -1,9 +1,9 @@
 {
  "static": {
   "start_margin": 10000000,
-  "start_epoch": 1262304000,
+  "start_epoch": 1362096000,
   "end_epoch": 1773878400,
-  "prefetch_days": 1500,
+  "prefetch_days": 790,
   "data_provider": "nse_charting",
   "strategy_type": "quality_dip_tiered"
  },

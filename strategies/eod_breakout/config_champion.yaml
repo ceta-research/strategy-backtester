@@ -1,4 +1,5 @@
 # eod_breakout champion (2026-04-30, IR hysteresis promoted).
+# Figures below predate the 2026-12 engine defaults and the 2011 window.
 #
 # Internal regime SMA50, enter bull at score > 0.4, exit bull at score < 0.35.
 # Hysteresis eliminates whipsaw in ambiguous regime years.
@@ -13,9 +14,9 @@
 static:
   strategy_type: eod_breakout
   start_margin: 10000000
-  start_epoch: 1262304000     # 2010-01-01
+  start_epoch: 1320105600     # 2011-11-01
   end_epoch: 1773878400       # 2026-03-19
-  prefetch_days: 500
+  prefetch_days: 304          # fetches from 2011-01-01: nse_charting prints most splits raw before 2011
   data_granularity: day
   data_provider: nse_charting
 

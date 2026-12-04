@@ -1,4 +1,5 @@
 # quality_dip_tiered champion (2026-04-28 pt2, post-audit engine fbcd36a+).
+# Figures below predate the 2026-12 engine defaults and the 2011 window.
 #
 # Full-period (2010-2026): CAGR=17.73%, MDD=-39.30%, Calmar=0.451, Sharpe=0.759
 # R5 champion. Pareto-promoted from R3's tsl=8/ppi=3 (18.39%/-47.37%/0.388/0.761):
@@ -14,9 +15,9 @@
 static:
   strategy_type: quality_dip_tiered
   start_margin: 10000000
-  start_epoch: 1262304000      # 2010-01-01
-  end_epoch: 1773878400        # 2026-03-30
-  prefetch_days: 1500
+  start_epoch: 1362096000      # 2013-03-01
+  end_epoch: 1773878400        # 2026-03-19
+  prefetch_days: 790           # fetches from 2011-01-01: nse_charting prints most splits raw before 2011
   data_granularity: day
   data_provider: nse_charting
 

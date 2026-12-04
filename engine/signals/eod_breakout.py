@@ -43,6 +43,11 @@ PRICE_DROP_THRESHOLD = 20.0  # % — forced exit on gap
 class EodBreakoutSignalGenerator:
     """N-day high breakout with market breadth filter and TSL exit."""
 
+    @staticmethod
+    def exit_rows_at_open(exit_config):
+        """Its trailing-stop and regime exits fill at the next open, so exits settle first."""
+        return {True}
+
     def generate_orders(self, context, df_tick_data):
         print("\n--- EOD Breakout Signal Generation ---")
         t0 = time.time()

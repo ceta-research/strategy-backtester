@@ -40,6 +40,22 @@ import engine.signals  # noqa: F401 — registers all signal generators
 from engine.signals.base import DataFetchError, get_signal_generator, sanitize_orders, validate_orders
 
 
+def build_context(config):
+    """What a generator and the simulator get: the loaded config plus ATO_Simulator's context keys."""
+    static = config["static_config"]
+    return {
+        **config,
+        "start_margin": static["start_margin"],
+        "start_epoch": static["start_epoch"],
+        "end_epoch": static["end_epoch"],
+        "prefetch_days": static["prefetch_days"],
+        "total_exit_configs": sweep_sizes(config)["exit"],
+        "slippage_rate": static.get("slippage_rate", 0.0005),
+        "multiprocessing_workers": static.get("multiprocessing_workers", 4),
+        "anomalous_drop_threshold_pct": static.get("anomalous_drop_threshold_pct", 20),
+    }
+
+
 def _no_result(sweep, reason):
     """Return the sweep with no configs, saying why."""
     print(f"No result: {reason}. Aborting.")
@@ -89,18 +105,7 @@ def run_pipeline(config_path, data_provider=None):
     sweep = SweepResult(strategy_type, "PORTFOLIO", exchange, start_margin,
                         description=f"EOD {strategy_type} sweep")
 
-    # Build context (matches ATO_Simulator's context dict structure)
-    context = {
-        **config,
-        "start_margin": start_margin,
-        "start_epoch": static["start_epoch"],
-        "end_epoch": static["end_epoch"],
-        "prefetch_days": static["prefetch_days"],
-        "total_exit_configs": sizes["exit"],
-        "slippage_rate": static.get("slippage_rate", 0.0005),
-        "multiprocessing_workers": static.get("multiprocessing_workers", 4),
-        "anomalous_drop_threshold_pct": static.get("anomalous_drop_threshold_pct", 20),
-    }
+    context = build_context(config)
 
     # Fetch data
     print("\n--- Fetching Data ---")

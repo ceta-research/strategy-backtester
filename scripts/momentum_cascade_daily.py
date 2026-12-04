@@ -33,7 +33,7 @@ sys.path.insert(0, REPO)
 from engine.config_loader import load_config, get_entry_config_iterator, get_exit_config_iterator  # noqa: E402
 from engine.pipeline import run_pipeline  # noqa: E402
 from engine.signals.base import run_scanner, build_regime_filter  # noqa: E402
-from engine.signals.momentum_cascade import build_inst_data, entry_signal, walk_exit  # noqa: E402
+from engine.signals.momentum_cascade import build_inst_data, entry_signal, exit_knobs, walk_exit  # noqa: E402
 from engine import charting_repairs as R  # noqa: E402
 
 DEFAULT_CFG = "strategies/momentum_cascade/config_live.yaml"
@@ -146,9 +146,7 @@ def main():
     bull = build_regime_filter(df, entry_cfg.get("regime_instrument", ""), entry_cfg.get("regime_sma_period", 0))
     regime_on = (not entry_cfg.get("regime_instrument")) or (last_epoch in bull)
     tsl = exit_cfg["trailing_stop_pct"] / 100.0
-    knobs = dict(exit_fill=exit_cfg.get("exit_fill", "close"), stop_mode=exit_cfg.get("stop_mode", "close"),
-                 trail_from_entry=bool(exit_cfg.get("trail_from_entry", False)),
-                 initial_stop_pct=float(exit_cfg.get("initial_stop_pct", 0) or 0) / 100.0)
+    knobs = exit_knobs(exit_cfg)
 
     book_rows, pending_exits = [], []
     for t in book:

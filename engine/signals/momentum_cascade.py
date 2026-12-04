@@ -15,9 +15,9 @@ functions so the live runner (scripts/momentum_cascade_daily.py) evaluates the L
 with the same code the backtest uses; the generator itself never sees that bar because
 add_next_day_values drops it.
 
-Exit knobs (2026-10-11, all default-off, byte-identical at defaults; see
-studies/momentum_cascade_audit/PREREG.md):
-  exit_fill         close | next_open   fill a close-triggered exit at the next bar's open
+Exit knobs (2026-10-11; see studies/momentum_cascade_audit/PREREG.md). All default off except exit_fill,
+which defaults to next_open since 2026-12 (with exits first, config_loader._exits_first):
+  exit_fill         next_open | close   fill a close-triggered exit at the next bar's open, or at that close
   stop_mode         close | gtt         gtt: level = high-water x (1-tsl) ratcheted after each
                                         close, fires if the next session's low <= level, fills
                                         at min(open, level)
@@ -30,10 +30,13 @@ import time
 import polars as pl
 
 from engine.config_loader import (
+    NEXT_OPEN,
     get_entry_config_iterator,
     get_exit_config_iterator,
 )
-from engine.signals.base import register_strategy, run_scanner, add_next_day_values, build_regime_filter
+from engine.signals.base import (
+    register_strategy, run_scanner, add_next_day_values, build_regime_filter, exit_fill_param,
+)
 
 
 def build_inst_data(df_ind: pl.DataFrame) -> dict:
@@ -83,8 +86,15 @@ def entry_signal(closes, i, slow_lb, fast_lb, accel_thresh, min_mom, breakout_wi
     return acceleration
 
 
-def walk_exit(d, start_idx, entry_price, peak_price, trailing_stop_pct, max_hold_days,
-              exit_fill="close", stop_mode="close", trail_from_entry=False, initial_stop_pct=0.0):
+def exit_knobs(exit_config):
+    """walk_exit's knobs from one exit config row as config_loader builds it."""
+    return dict(exit_fill=exit_config["exit_fill"], stop_mode=exit_config["stop_mode"],
+                trail_from_entry=bool(exit_config["trail_from_entry"]),
+                initial_stop_pct=float(exit_config["initial_stop_pct"] or 0) / 100.0)
+
+
+def walk_exit(d, start_idx, entry_price, peak_price, trailing_stop_pct, max_hold_days, *,
+              exit_fill, stop_mode, trail_from_entry, initial_stop_pct):
     """Walk bars from start_idx (the entry bar) and find the exit.
 
     Returns {"exit_epoch", "exit_price", "reason", "trail_high", "armed", "level"}.
@@ -252,12 +262,7 @@ class MomentumCascadeSignalGenerator:
             for exit_config in get_exit_config_iterator(context):
                 trailing_stop_pct = exit_config["trailing_stop_pct"] / 100.0
                 max_hold_days = exit_config["max_hold_days"]
-                knobs = dict(
-                    exit_fill=exit_config.get("exit_fill", "close"),
-                    stop_mode=exit_config.get("stop_mode", "close"),
-                    trail_from_entry=bool(exit_config.get("trail_from_entry", False)),
-                    initial_stop_pct=float(exit_config.get("initial_stop_pct", 0) or 0) / 100.0,
-                )
+                knobs = exit_knobs(exit_config)
 
                 for entry in entry_signals:
                     inst = entry["instrument"]
@@ -340,11 +345,16 @@ class MomentumCascadeSignalGenerator:
         }
 
     @staticmethod
+    def exit_rows_at_open(exit_config):
+        """A row fills at the next open with exit_fill next_open and a close stop; a gtt stop sells mid-session."""
+        return {f == NEXT_OPEN and s == "close" for f in exit_config["exit_fill"] for s in exit_config["stop_mode"]}
+
+    @staticmethod
     def build_exit_config(exit_cfg: dict) -> dict:
         return {
             "trailing_stop_pct": exit_cfg.get("trailing_stop_pct", [12]),
             "max_hold_days": exit_cfg.get("max_hold_days", [504]),
-            "exit_fill": exit_cfg.get("exit_fill", ["close"]),
+            **exit_fill_param(exit_cfg),
             "stop_mode": exit_cfg.get("stop_mode", ["close"]),
             "trail_from_entry": exit_cfg.get("trail_from_entry", [False]),
             "initial_stop_pct": exit_cfg.get("initial_stop_pct", [0]),

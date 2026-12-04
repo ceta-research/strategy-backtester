@@ -19,6 +19,16 @@ SWEEP_SECTIONS = ("scanner", "entry", "exit", "simulation")
 # them drop on load as the loader drops any static key it doesn't build.
 UNREAD_STATIC = {"data_granularity": "day"}
 
+# Days after a fiscal period ends before its figures count. NSE rows carry no usable filing date, and SEBI's
+# LODR Reg 33 allows 60 days for audited annual results, so no config may count them sooner.
+FUNDAMENTALS_LAG_DAYS = 120
+MIN_FUNDAMENTALS_LAG_DAYS = 60
+
+# exit.exit_fill: where an exit decided at a close fills. A generator offers the key when it can fill at the
+# next open (signals/base.exit_fill_param).
+NEXT_OPEN = "next_open"
+EXIT_FILLS = (NEXT_OPEN, "close")
+
 
 class ConfigError(ValueError):
     """A config value the engine refuses: the field's path ("" for the whole config) and what it
@@ -27,6 +37,11 @@ class ConfigError(ValueError):
     def __init__(self, field, want):
         super().__init__(f"{field}: {want}" if field else want)
         self.field, self.want = field, want
+
+
+def is_number(value):
+    """A finite int or float, not a bool."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def read_config(path: str):
@@ -104,16 +119,34 @@ def build_config(raw: dict) -> dict:
     else:
         exit_config = _build_exit_config_default(exit_cfg)
 
+    sim = raw.get("simulation", {})
+    exits_first = "exit_before_entry" not in sim and _exits_first(cls, exit_config)  # a set order is kept
     config = {
         "scanner_config_input": _build_scanner_config(raw.get("scanner", {})),
         "entry_config_input": entry_config,
         "exit_config_input": exit_config,
-        "simulation_config_input": _build_simulation_config(raw.get("simulation", {})),
+        "simulation_config_input": _build_simulation_config(sim, exits_first),
         "static_config": static,
     }
 
     validate_config(config)
     return config
+
+
+def _exits_first(cls, exit_config):
+    """exit_before_entry's default: exits settle first when every exit row fills at the next open, where
+    the sale and the day's buys trade at the same open; entries first when exits fill at a close or during the
+    session. A generator with exit_rows_at_open answers for its rows; for any other, exit.exit_fill does."""
+    if any(f not in EXIT_FILLS for f in exit_config.get("exit_fill", [])):
+        return False  # validate_config refuses the value on its own field
+    if hasattr(cls, "exit_rows_at_open"):
+        at_open = cls.exit_rows_at_open(exit_config)
+    else:
+        at_open = {f == NEXT_OPEN for f in exit_config.get("exit_fill", ["close"])}
+    if len(at_open) > 1:
+        raise ConfigError("simulation.exit_before_entry", "true or false, set in the config when its exit rows "
+                                                          "fill at the open and at other times")
+    return at_open == {True}
 
 
 # ---------------------------------------------------------------------------
@@ -182,7 +215,7 @@ def _build_exit_config_default(exit_cfg: dict) -> dict:
 # Simulation config (shared across strategies)
 # ---------------------------------------------------------------------------
 
-def _build_simulation_config(sim: dict) -> dict:
+def _build_simulation_config(sim: dict, exits_first: bool = False) -> dict:
     return {
         "default_sorting_type": sim.get("default_sorting_type", ["top_gainer"]),
         "order_sorting_type": sim.get("order_sorting_type", ["top_gainer"]),
@@ -193,7 +226,9 @@ def _build_simulation_config(sim: dict) -> dict:
         "max_order_value": sim.get("max_order_value", [
             {"type": "percentage_of_instrument_avg_txn", "value": 4.5}
         ]),
-        "exit_before_entry": sim.get("exit_before_entry", [False]),
+        # 2026-12: the default follows the strategy's exit fill (build_config's _exits_first). Before, it was
+        # [False] for every strategy; set [false] explicitly to reproduce an older figure.
+        "exit_before_entry": sim.get("exit_before_entry", [exits_first]),
         # When True, orders whose ranking score is NULL (instrument has fewer
         # bars than the ranking window, e.g. young IPOs under top_gainer) sort
         # LAST for position slots instead of FIRST.
@@ -232,6 +267,7 @@ def _build_static_config(static: dict) -> dict:
         # Order generator
         "multiprocessing_workers": static.get("multiprocessing_workers", 4),
         "anomalous_drop_threshold_pct": static.get("anomalous_drop_threshold_pct", 20),
+        "fundamentals_lag_days": static.get("fundamentals_lag_days", FUNDAMENTALS_LAG_DAYS),
         # CR API resources (for CRDataProvider)
         "cr_api_timeout": static.get("cr_api_timeout", 600),
         "cr_api_memory_mb": static.get("cr_api_memory_mb", 16384),
@@ -257,11 +293,17 @@ def validate_config(config: dict) -> None:
     static = config["static_config"]
     if static["start_epoch"] >= static["end_epoch"]:
         raise ConfigError("static.start_epoch", "an epoch before static.end_epoch")
+    lag = static.get("fundamentals_lag_days", FUNDAMENTALS_LAG_DAYS)
+    if not is_number(lag) or lag < MIN_FUNDAMENTALS_LAG_DAYS:
+        raise ConfigError("static.fundamentals_lag_days", f"a number of days, at least {MIN_FUNDAMENTALS_LAG_DAYS}")
 
     sim = config["simulation_config_input"]
     for i, mp in enumerate(sim["max_positions"]):
         if mp <= 0:
             raise ConfigError(f"simulation.max_positions[{i}]", "a number above 0")
+    for i, fill in enumerate(config["exit_config_input"].get("exit_fill", [])):
+        if fill not in EXIT_FILLS:
+            raise ConfigError(f"exit.exit_fill[{i}]", " or ".join(EXIT_FILLS))
 
     # Strategy-specific validation
     strategy_type = static.get("strategy_type", "eod_technical")

@@ -138,6 +138,10 @@ def run(name):
     cfg["static"]["start_epoch"], cfg["static"]["end_epoch"] = spec["window"]
     if not spec["engine"]:
         cfg["static"]["strategy_type"] = "momentum_cascade_audit"
+    # The audit measured the engine before 2026-12: close fills and entries first unless a variant sets them,
+    # and the champion's prefetch of the time.
+    cfg["exit"]["exit_fill"], cfg["simulation"]["exit_before_entry"] = ["close"], [False]
+    cfg["static"]["prefetch_days"] = 600
     for sec, key in (("static", "static"), ("entry", "entry"), ("exit", "exit"), ("simulation", "sim")):
         cfg[sec].update(spec[key])
     os.makedirs(os.path.join(OUT, "configs"), exist_ok=True)

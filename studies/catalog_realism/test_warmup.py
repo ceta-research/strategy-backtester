@@ -3,7 +3,7 @@ import polars as pl
 
 import arms
 import harness
-import synth
+from tests import synth
 
 
 def test_first_entry_waits_for_the_quality_screens_756_rows(tmp_path):

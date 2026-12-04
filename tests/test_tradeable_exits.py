@@ -1,0 +1,257 @@
+"""Tradeable exits: a close-triggered exit fills at the next open, and exits settle before entries.
+
+exit.exit_fill (next_open, the default, or close) chooses the fill on the generators that used to fill at
+the trigger close. simulation.exit_before_entry, unless a config sets it, follows the fill: exits first when
+every exit row fills at the next open.
+"""
+import os
+import sys
+
+import polars as pl
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from engine.config_loader import ConfigError, build_config  # noqa: E402
+from engine.signals.base import fill_at, hold_to_rebalance  # noqa: E402
+from tests import synth  # noqa: E402
+
+CLOSE_FILL = ["low_pe", "trending_value", "factor_composite", "quality_dip_tiered", "enhanced_breakout",
+              "momentum_cascade"]
+NEXT_OPEN_ALREADY = ["eod_breakout", "eod_technical"]
+
+
+def loaded(strategy, **sections):
+    cfg = build_config({"static": {"strategy_type": strategy}, **sections})
+    return cfg["exit_config_input"], cfg["simulation_config_input"]
+
+
+# --- the switch ----------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("strategy", CLOSE_FILL)
+def test_close_fill_generators_default_to_next_open_and_exits_first(strategy):
+    exit_cfg, sim = loaded(strategy)
+    assert exit_cfg["exit_fill"] == ["next_open"]
+    assert sim["exit_before_entry"] == [True]
+
+
+@pytest.mark.parametrize("strategy", NEXT_OPEN_ALREADY)
+def test_next_open_generators_default_to_exits_first(strategy):
+    exit_cfg, sim = loaded(strategy)
+    assert "exit_fill" not in exit_cfg
+    assert sim["exit_before_entry"] == [True]
+
+
+@pytest.mark.parametrize("strategy", ["connors_rsi", "earnings_dip", "momentum_dip_quality"])
+def test_other_generators_keep_entries_first(strategy):
+    exit_cfg, sim = loaded(strategy)
+    assert "exit_fill" not in exit_cfg
+    assert sim["exit_before_entry"] == [False]
+
+
+@pytest.mark.parametrize("strategy", CLOSE_FILL)
+def test_a_close_fill_turns_entries_first_back_on(strategy):
+    assert loaded(strategy, exit={"exit_fill": ["close"]})[1]["exit_before_entry"] == [False]
+
+
+@pytest.mark.parametrize("strategy", ["low_pe", "eod_breakout", "connors_rsi"])
+@pytest.mark.parametrize("explicit", [[True], [False], [True, False]])
+def test_an_explicit_exit_order_is_kept(strategy, explicit):
+    assert loaded(strategy, simulation={"exit_before_entry": explicit})[1]["exit_before_entry"] == explicit
+
+
+def test_sweeping_both_fills_needs_an_explicit_exit_order():
+    with pytest.raises(ConfigError) as e:
+        loaded("momentum_cascade", exit={"exit_fill": ["close", "next_open"]})
+    assert e.value.field == "simulation.exit_before_entry"
+    _, sim = loaded("momentum_cascade", exit={"exit_fill": ["close", "next_open"]},
+                    simulation={"exit_before_entry": [False]})
+    assert sim["exit_before_entry"] == [False]
+
+
+def test_an_intraday_stop_sells_mid_session_so_entries_stay_first():
+    assert loaded("momentum_cascade", exit={"stop_mode": ["gtt"]})[1]["exit_before_entry"] == [False]
+    with pytest.raises(ConfigError) as e:
+        loaded("momentum_cascade", exit={"stop_mode": ["close", "gtt"]})
+    assert e.value.field == "simulation.exit_before_entry"
+
+
+@pytest.mark.parametrize("fill", ["market", "", "open"])
+def test_an_unknown_fill_is_refused(fill):
+    with pytest.raises(ConfigError) as e:
+        loaded("low_pe", exit={"exit_fill": ["next_open", fill]})
+    assert e.value.field == "exit.exit_fill[1]"
+
+
+# --- fill_at -------------------------------------------------------------------------------------
+
+EPOCHS, CLOSES, OPENS = [10, 20, 30], [100.0, 90.0, 95.0], [99.0, 91.0, 92.0]
+
+
+def test_fill_at_takes_the_next_bars_open():
+    assert fill_at(EPOCHS, CLOSES, OPENS, 1) == (30, 92.0)
+
+
+def test_fill_at_keeps_the_close_without_opens_or_a_next_bar():
+    assert fill_at(EPOCHS, CLOSES, None, 1) == (20, 90.0)
+    assert fill_at(EPOCHS, CLOSES, OPENS, 2) == (30, 95.0)
+
+
+@pytest.mark.parametrize("next_open", [None, 0.0, -1.0])
+def test_fill_at_keeps_the_close_when_the_next_open_is_missing(next_open):
+    assert fill_at(EPOCHS, CLOSES, [99.0, 91.0, next_open], 1) == (20, 90.0)
+
+
+def test_fill_at_keeps_the_close_on_the_orders_planned_exit_day():
+    assert fill_at(EPOCHS, CLOSES, OPENS, 1, keep_close_on=20) == (20, 90.0)
+    assert fill_at(EPOCHS, CLOSES, OPENS, 1, keep_close_on=30) == (30, 92.0)
+
+
+# --- hold_to_rebalance (low_pe and factor_composite) ---------------------------------------------
+
+DAYS = [1, 2, 3, 4, 5, 6]
+PATH = [100.0, 95.0, 85.0, 88.0, 90.0, 91.0]  # a 10% stop fires at day 3's close
+OPEN_PATH = [100.0, 96.0, 94.0, 86.0, 89.0, 90.0]
+
+
+def test_a_stop_before_the_rebalance_fills_at_the_next_open():
+    assert hold_to_rebalance(DAYS, PATH, OPEN_PATH, 1, 5, 100.0, 0.1) == (4, 86.0)
+    assert hold_to_rebalance(DAYS, PATH, None, 1, 5, 100.0, 0.1) == (3, 85.0)
+
+
+def test_a_stop_on_the_rebalance_day_keeps_its_close():
+    assert hold_to_rebalance(DAYS, PATH, OPEN_PATH, 1, 3, 100.0, 0.1) == (3, 85.0)
+
+
+def test_without_a_stop_the_position_exits_at_the_rebalance_close():
+    assert hold_to_rebalance(DAYS, PATH, OPEN_PATH, 1, 5, 100.0, 0.3) == (5, 90.0)
+
+
+def test_a_zero_stop_never_fires():
+    assert hold_to_rebalance(DAYS, PATH, OPEN_PATH, 1, 5, 100.0, 0) == (5, 90.0)
+
+
+def test_a_rebalance_day_with_no_bar_exits_at_the_last_close_before_it():
+    assert hold_to_rebalance([1, 2, 3, 7], [100.0, 99.0, 98.0, 97.0], None, 1, 5, 100.0, 0.1) == (3, 98.0)
+
+
+def test_the_walk_starts_where_the_caller_says():
+    # factor_composite starts on the entry bar, low_pe on the bar after it
+    path = [85.0, 95.0, 96.0, 97.0]
+    assert hold_to_rebalance([1, 2, 3, 4], path, [100.0, 86.0, 95.0, 96.0], 0, 4, 100.0, 0.1) == (2, 86.0)
+    assert hold_to_rebalance([1, 2, 3, 4], path, [100.0, 86.0, 95.0, 96.0], 1, 4, 100.0, 0.1) == (4, 97.0)
+
+
+def test_a_stop_before_a_missing_rebalance_bar_fills_at_the_next_bar_past_it():
+    # The instrument has no bar on the rebalance day (5): a stop the day before still fills at its next open.
+    assert hold_to_rebalance([1, 2, 3, 6], [100.0, 95.0, 85.0, 88.0], [100.0, 96.0, 94.0, 86.0], 1, 5, 100.0, 0.1) \
+        == (6, 86.0)
+
+
+def test_no_close_by_the_rebalance_gives_none():
+    assert hold_to_rebalance([1, 2], [None, None], None, 0, 5, 100.0, 0.1) == (None, None)
+
+
+# --- each generator on synthetic bars ------------------------------------------------------------
+
+D = synth.day
+# Planted drops. Quarterly rebalances fall on days 365, 456, 547 and 639; monthly ones on the 1st.
+CRASHES = {
+    ("S0", 400): 0.85,  # low_pe: a 10% stop mid-quarter
+    ("S1", 456): 0.75,  # low_pe: a stop on the cohort's own exit day (1 Apr)
+    ("S2", 410): 0.6,   # factor_composite: a 30% stop mid-month; enhanced_breakout: a trailing stop
+    ("S3", 486): 0.6,   # factor_composite: a stop on the cohort's exit day (1 May)
+    ("S4", 500): 0.7,   # trending_value: a 20% trailing stop mid-quarter
+    ("S5", 547): 0.7,   # trending_value: a trailing stop on a rebalance day (1 Jul)
+    ("S6", 700): 0.7,   # trending_value: a trailing stop in the walk after the last rebalance
+    ("S0", 650): 0.85,  # quality_dip_tiered: drops after recoveries
+    ("S1", 620): 0.85,
+}
+@pytest.fixture
+def bars(monkeypatch):
+    synth.serve_fundamentals(monkeypatch)
+    return synth.bars(CRASHES)
+
+
+def orders(strategy, df, fill):
+    """The generator's orders on the synthetic bars, with exit_fill set to fill (None: the default)."""
+    cfg = synth.default_config(strategy)
+    if fill:
+        cfg["exit"]["exit_fill"] = [fill]
+    return synth.generate(cfg, df)
+
+
+def exit_of(df_orders, symbol, entry_after, entry_before):
+    rows = df_orders.filter((pl.col("instrument") == f"NSE:{symbol}") & (pl.col("entry_epoch") > entry_after)
+                            & (pl.col("entry_epoch") < entry_before))
+    assert rows.height == 1, rows
+    return rows["exit_epoch"][0], rows["exit_price"][0]
+
+
+bar = synth.at
+
+
+@pytest.mark.parametrize("strategy", CLOSE_FILL)
+def test_next_open_moves_each_close_triggered_exit_one_bar_and_nothing_else(strategy, bars):
+    key = ["instrument", "entry_epoch", "entry_price", "scanner_config_ids", "entry_config_ids", "exit_config_ids"]
+    close = orders(strategy, bars, "close").select(key + ["exit_epoch", "exit_price"])
+    nxt = orders(strategy, bars, None).select(key + ["exit_epoch", "exit_price"])
+    following = (bars.sort(["instrument", "date_epoch"])
+                 .with_columns(pl.col("date_epoch").shift(-1).over("instrument").alias("next_epoch"),
+                               pl.col("open").shift(-1).over("instrument").alias("next_open"))
+                 .select(["instrument", "date_epoch", "close", "next_epoch", "next_open"]))
+    both = (close.join(nxt, on=key, how="full", coalesce=True, suffix="_n")
+            .join(following, left_on=["instrument", "exit_epoch"], right_on=["instrument", "date_epoch"], how="left"))
+    assert both.filter(pl.col("exit_epoch").is_null() | pl.col("exit_epoch_n").is_null()).height == 0
+    same = (pl.col("exit_epoch") == pl.col("exit_epoch_n")) & (pl.col("exit_price") == pl.col("exit_price_n"))
+    moved = ((pl.col("exit_price") == pl.col("close")) & (pl.col("exit_epoch_n") == pl.col("next_epoch"))
+             & (pl.col("exit_price_n") == pl.col("next_open")))
+    assert both.filter(~same & ~moved.fill_null(False)).height == 0
+    assert both.filter(moved.fill_null(False) & ~same).height > 0
+
+
+def test_low_pe_mid_quarter_stop_moves_and_exit_day_stop_keeps_its_close(bars):
+    after = orders("low_pe", bars, None)
+    assert exit_of(orders("low_pe", bars, "close"), "S0", D(365), D(456)) == (D(400), bar(bars, "S0", 400, "close"))
+    assert exit_of(after, "S0", D(365), D(456)) == (D(401), bar(bars, "S0", 401, "open"))
+    assert exit_of(after, "S1", D(365), D(456)) == (D(456), bar(bars, "S1", 456, "close"))
+
+
+def test_factor_composite_mid_month_stop_moves_and_exit_day_stop_keeps_its_close(bars):
+    after = orders("factor_composite", bars, None)
+    assert exit_of(after, "S2", D(396), D(425)) == (D(411), bar(bars, "S2", 411, "open"))
+    assert exit_of(after, "S3", D(456), D(486)) == (D(486), bar(bars, "S3", 486, "close"))
+
+
+def test_factor_composite_stop_on_its_entry_bar_fills_the_next_morning(monkeypatch):
+    synth.serve_fundamentals(monkeypatch)
+    df = synth.bars({**CRASHES, ("S6", 426): 0.6})  # S6 enters at day 426's open, then closes 40% lower
+    assert exit_of(orders("factor_composite", df, None), "S6", D(425), D(427)) == (D(427), bar(df, "S6", 427, "open"))
+
+
+def test_trending_value_rebalance_day_stop_keeps_its_close_and_the_others_move(bars):
+    before, after = orders("trending_value", bars, "close"), orders("trending_value", bars, None)
+    exits = lambda df, s: set(zip(*df.filter(pl.col("instrument") == f"NSE:{s}").select(["exit_epoch", "exit_price"])))
+    assert (D(501), bar(bars, "S4", 501, "open")) in exits(after, "S4")
+    assert D(547) in {e for e, _ in exits(before, "S5")} and exits(before, "S5") == exits(after, "S5")
+    assert (D(701), bar(bars, "S6", 701, "open")) in exits(after, "S6")
+
+
+def test_enhanced_breakout_trailing_stop_moves_to_the_next_open(bars):
+    before, after = orders("enhanced_breakout", bars, "close"), orders("enhanced_breakout", bars, None)
+    stopped = before.filter((pl.col("instrument") == "NSE:S2") & (pl.col("exit_epoch") == D(410)))
+    assert stopped.height > 0 and set(stopped["exit_price"]) == {bar(bars, "S2", 410, "close")}
+    moved = after.join(stopped.select(["entry_epoch"]), on="entry_epoch").filter(pl.col("instrument") == "NSE:S2")
+    assert set(zip(moved["exit_epoch"], moved["exit_price"])) == {(D(411), bar(bars, "S2", 411, "open"))}
+
+
+@pytest.mark.parametrize("strategy,max_hold", [("quality_dip_tiered", 40), ("enhanced_breakout", 60)])
+def test_max_hold_exits_move_too(strategy, max_hold, bars):
+    before, after = orders(strategy, bars, "close"), orders(strategy, bars, None)
+    held = before.filter((pl.col("exit_epoch") - pl.col("entry_epoch") >= max_hold * synth.DAY)
+                         & (pl.col("exit_epoch") < D(729)))
+    assert held.height > 0
+    later = held.join(after, on=["instrument", "entry_epoch", "entry_config_ids"], suffix="_n")
+    assert later.height == held.height and (later["exit_epoch_n"] == later["exit_epoch"] + synth.DAY).all()
+    # The opens come from the generator's own bars, which end a bar before the data: no exit fills past them.
+    assert after["exit_epoch"].max() <= D(728)

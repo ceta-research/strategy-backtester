@@ -21,6 +21,12 @@ def load_base(name):
         return json.load(f)
 
 
+def load_champion(name):
+    """strategies/<name>/config_champion.yaml, which the platform's form takes its window from."""
+    root = os.path.dirname(os.path.dirname(HERE))
+    return config_loader.read_config(os.path.join(root, "strategies", name, "config_champion.yaml"))
+
+
 def build_config(name, case, size):
     """The base config with the size's sweep axes ("section.param": values) swapped in."""
     cfg = load_base(name)

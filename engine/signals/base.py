@@ -8,7 +8,7 @@ from typing import Protocol
 
 import polars as pl
 
-from engine.config_loader import get_scanner_config_iterator
+from engine.config_loader import NEXT_OPEN, get_scanner_config_iterator
 
 
 # ---------------------------------------------------------------------------
@@ -315,6 +315,50 @@ def run_scanner(context: dict, df_tick_data: pl.DataFrame) -> tuple[dict[str, se
     return shortlist_tracker, df_trimmed
 
 
+def exit_fill_param(exit_cfg: dict) -> dict:
+    """exit_fill for a generator whose close-triggered exits can fill at the next open; config_loader
+    derives exit_before_entry's default from it."""
+    return {"exit_fill": exit_cfg.get("exit_fill", [NEXT_OPEN])}
+
+
+def fill_opens(exit_config: dict, opens: list):
+    """The opens an exit walk fills at, or None to fill at the trigger close."""
+    return opens if exit_config["exit_fill"] == NEXT_OPEN else None
+
+
+def fill_at(epochs, closes, opens, j, keep_close_on=None):
+    """(epoch, price) of an exit decided at bar j's close.
+
+    The next bar's open when opens are given, that bar exists with an open above 0 and bar j isn't
+    keep_close_on (the order's planned exit day, whose close is its exit either way); else bar j's close.
+    """
+    if opens is not None and epochs[j] != keep_close_on and j + 1 < len(epochs) and (opens[j + 1] or 0) > 0:
+        return epochs[j + 1], opens[j + 1]
+    return epochs[j], closes[j]
+
+
+def hold_to_rebalance(epochs, closes, opens, first_idx, exit_date, entry_price, stop_loss_pct):
+    """(epoch, price) a position held from bar first_idx exits at: its stop, or the close of exit_date, the
+    next rebalance. A close at or below entry_price * (1 - stop_loss_pct) stops it when stop_loss_pct > 0,
+    filled through fill_at. A missing exit_date bar exits at the last close before it; (None, None) when
+    there is none."""
+    stop_price = entry_price * (1 - stop_loss_pct) if stop_loss_pct > 0 else 0
+    for j in range(first_idx, len(epochs)):
+        if epochs[j] > exit_date:
+            break
+        c = closes[j]
+        if c is None:
+            continue
+        if stop_price > 0 and c <= stop_price:
+            return fill_at(epochs, closes, opens, j, keep_close_on=exit_date)
+        if epochs[j] == exit_date:
+            return exit_date, c
+    for j in range(len(epochs) - 1, -1, -1):
+        if epochs[j] <= exit_date and closes[j] is not None:
+            return epochs[j], closes[j]
+    return None, None
+
+
 def walk_forward_exit(
     epochs: list, closes: list, start_idx: int,
     entry_epoch: int, entry_price: float, peak_price: float,
@@ -368,12 +412,7 @@ def walk_forward_exit(
         )
 
     def _exit_at(j):
-        """Return exit epoch/price: next-day open if available, else close[j]."""
-        if opens is not None and j + 1 < len(epochs):
-            next_open = opens[j + 1]
-            if next_open is not None and next_open > 0:
-                return epochs[j + 1], next_open
-        return epochs[j], closes[j]
+        return fill_at(epochs, closes, opens, j)
 
     trail_high = entry_price
 
@@ -516,7 +555,9 @@ def build_regime_filter(df_tick_data, regime_instrument, regime_sma_period):
 # Fundamental data utilities (shared by dip-buy / breakout strategies)
 # ---------------------------------------------------------------------------
 
-FILING_LAG_DAYS = 45
+def fundamentals_lag(context):
+    """Days after a fiscal period's end before a screen may use its figures (config_loader sets and checks it)."""
+    return context["static_config"]["fundamentals_lag_days"]
 
 
 def fetch_fundamentals(exchanges):
@@ -610,7 +651,7 @@ def fetch_fundamentals(exchanges):
     return fundamentals
 
 
-def get_fundamental_at(fundamentals, symbol, epoch, lag_days=FILING_LAG_DAYS):
+def get_fundamental_at(fundamentals, symbol, epoch, *, lag_days):
     """Get latest fundamental data available before lag-adjusted epoch."""
     records = fundamentals.get(symbol)
     if not records:
@@ -627,13 +668,13 @@ def get_fundamental_at(fundamentals, symbol, epoch, lag_days=FILING_LAG_DAYS):
 
 def passes_fundamental_filter(
     fundamentals, symbol, epoch, roe_threshold, pe_threshold, de_threshold,
-    missing_mode,
+    missing_mode, *, lag_days,
 ):
     """Check if a stock passes fundamental filters at a given epoch."""
     if roe_threshold <= 0 and pe_threshold <= 0 and de_threshold <= 0:
         return True
 
-    fund = get_fundamental_at(fundamentals, symbol, epoch)
+    fund = get_fundamental_at(fundamentals, symbol, epoch, lag_days=lag_days)
     if fund is None:
         return missing_mode != "skip"
 

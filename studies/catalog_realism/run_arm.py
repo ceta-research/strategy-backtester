@@ -19,7 +19,6 @@ import platform
 import sys
 import time
 import urllib.parse
-from contextlib import ExitStack
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -31,8 +30,7 @@ import arms  # noqa: E402
 import cache  # noqa: E402
 import harness  # noqa: E402
 import oracle  # noqa: E402
-import patches  # noqa: E402
-from engine.signals import base  # noqa: E402
+from engine.config_loader import build_config  # noqa: E402
 from lib import provenance  # noqa: E402
 
 
@@ -68,6 +66,14 @@ def _orders_ref(orders_path):
     return f"{m['strategy']}'s {m['arm']}"
 
 
+def engine_defaults(cfg):
+    """The lag, exit fills and exit order the engine runs cfg with, its own defaults filled in."""
+    loaded = build_config(cfg)
+    return {"fundamentals_lag_days": loaded["static_config"]["fundamentals_lag_days"],
+            "exit_fill": loaded["exit_config_input"].get("exit_fill"),
+            "exit_before_entry": loaded["simulation_config_input"]["exit_before_entry"]}
+
+
 def order_counts(df):
     return {"orders": df.height, "same_day_orders": df.filter(pl.col("entry_epoch") == pl.col("exit_epoch")).height}
 
@@ -78,7 +84,7 @@ def _initial_meta(a, spec, typ):
         "strategy": a.strategy, "strategy_type": typ, "arm": a.arm, "replay_only": a.replay_only,
         "config_sha256": hashlib.sha256(json.dumps(spec.cfg, sort_keys=True).encode()).hexdigest(),
         "changed_keys": sorted(arms.changed_keys(base_cfg, spec.cfg)), "expected_keys": sorted(arms.expected_keys(a.strategy, a.arm)),
-        "lag": spec.lag, "next_open_patch": spec.next_open_patch, "plain": spec.plain,
+        "plain": spec.plain,
         "window": {k: spec.cfg["static"][k] for k in ("start_epoch", "end_epoch", "prefetch_days", "data_provider")},
         "engine_head": harness.git("rev-parse", "HEAD"),
         "engine_dirty": harness.git("status", "--porcelain", *harness.ENGINE_PATHS),
@@ -120,23 +126,13 @@ def main(argv=None, provider=None):
     p.add_argument("--expect")
     p.add_argument("--compare-orders")
     a = p.parse_args(argv)
-    os.makedirs(a.out, exist_ok=True)
     spec, typ = arms.build(a.strategy, a.arm), arms.strategy_type(a.strategy)
+    os.makedirs(a.out, exist_ok=True)
     meta_path = os.path.join(a.out, "meta.json")
     meta = _initial_meta(a, spec, typ)
     t0 = time.time()
-    with ExitStack() as stack:
-        stats = stack.enter_context(cache.installed(a.cache, replay_only=a.replay_only))
-        if spec.next_open_patch:
-            stack.enter_context(patches.next_open(typ))
-        if spec.lag is not None:  # after the patch, so the lag reaches the patched copy too
-            stack.enter_context(patches.lag(spec.lag))
-        meta["generator_module"] = base._STRATEGY_REGISTRY[typ].__module__
-        if typ in patches.LAG_READERS:
-            meta["lag_in_effect"] = patches.lag_in_effect(typ)
-        if spec.next_open_patch:
-            meta["patches"] = [name for name, _, _ in patches.SNIPPETS[typ]]
-            meta["patched_source_sha256"] = patches.source_hashes()[typ]
+    with cache.installed(a.cache, replay_only=a.replay_only) as stats:
+        meta["engine_defaults"] = engine_defaults(spec.cfg)
         meta["cache"] = stats
         _dump(meta_path, meta)
         try:

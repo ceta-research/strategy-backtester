@@ -1,9 +1,9 @@
 {
  "static": {
   "start_margin": 10000000,
-  "start_epoch": 1262304000,
+  "start_epoch": 1343779200,
   "end_epoch": 1773878400,
-  "prefetch_days": 600,
+  "prefetch_days": 578,
   "data_provider": "nse_charting",
   "strategy_type": "momentum_cascade"
  },

@@ -1,4 +1,4 @@
-"""Synthetic bars and fundamentals for the study's tests: no API, no network.
+"""Synthetic bars and fundamentals for tests (the engine's and studies/catalog_realism's): no API, no network.
 
 Every calendar day is a trading day, so day i is EPOCH0 + i days. Each instrument drifts up with a
 slow wave, which gives dip-buy and momentum entries; `crashes` plants permanent drops on given days,
@@ -9,8 +9,12 @@ import math
 
 import polars as pl
 
+from engine.config_loader import build_config
 from engine.constants import SECONDS_IN_ONE_DAY as DAY
+from engine.pipeline import build_context
+from engine.signals.base import get_signal_generator
 from lib.cr_client import CetaResearch
+from scripts.benchmark.cases import load_base, load_champion
 
 EPOCH0 = 1546300800  # 2019-01-01
 N_DAYS = 730
@@ -110,3 +114,18 @@ def serve_fundamentals(monkeypatch, frame=None):
     data = parquet_bytes(fundamentals() if frame is None else frame)
     monkeypatch.setenv("CR_API_KEY", "test")
     monkeypatch.setattr(CetaResearch, "query", lambda self, sql, **kw: data)
+
+
+def default_config(strategy):
+    """The strategy's form default (enhanced_breakout, not in the catalog: its champion), tuned to these bars."""
+    raw = load_champion(strategy) if strategy == "enhanced_breakout" else load_base(strategy)
+    start = 520 if strategy == "quality_dip_tiered" else 365  # it needs two years of bars before its first entry
+    return tune(raw, strategy, start, N_DAYS - 1, start)
+
+
+def generate(cfg, df):
+    """The orders cfg's generator makes on df, given the bars and the context a pipeline run would give it."""
+    config = build_config(cfg)
+    s = config["static_config"]
+    window = Provider(df).fetch_ohlcv(["NSE"], None, s["start_epoch"], s["end_epoch"], s["prefetch_days"])
+    return get_signal_generator(s["strategy_type"]).generate_orders(build_context(config), window)

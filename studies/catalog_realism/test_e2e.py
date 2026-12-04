@@ -8,7 +8,7 @@ import pytest
 import arms
 import run_arm
 import summarize
-import synth
+from tests import synth
 from lib.cr_client import CetaResearch
 
 real_base = arms.base
@@ -21,6 +21,12 @@ def synthetic_base(case):
     # As in the real defaults, low_pe's fetch starts after the clean-data date.
     cfg = real_base(case)
     return synth.tune(cfg, cfg["static"]["strategy_type"], 400, 729, 100 if case == "low_pe" else 400)
+
+
+def synthetic_now(case):
+    # As the form's defaults now do, every fetch starts on the clean-data date (D(250) here).
+    cfg = synthetic_base(case)
+    return cfg if case == "low_pe" else synth.tune(cfg, cfg["static"]["strategy_type"], 450, 729, 200)
 
 
 @pytest.fixture
@@ -40,6 +46,7 @@ def offline(monkeypatch, tmp_path):
     monkeypatch.setenv("CR_API_KEY", "offline")
     monkeypatch.setattr(CetaResearch, "query", query)
     monkeypatch.setattr(arms, "base", synthetic_base)
+    monkeypatch.setattr(arms, "load_base", synthetic_now)
     monkeypatch.setattr(arms, "Y2011", D(250))
     # Look-backs on the synthetic scale: the tuned enhanced_breakout screens one year, which the 400-day prefetch
     # just misses, so its W extends the prefetch as the real one does.
@@ -60,67 +67,71 @@ def meta(env, name):
     return json.loads((env["runs"] / name / "meta.json").read_text())
 
 
+TRADEABLE = {"fundamentals_lag_days": 120, "exit_fill": ["next_open"], "exit_before_entry": [True]}
+
+
 def test_cold_then_replay_then_summary(offline, tmp_path):
     env = offline
     assert run(env, "mc_B", "momentum_cascade", "B", cold=True) == 0
     assert run(env, "mc_W", "momentum_cascade", "W", cold=True) == 0
+    assert run(env, "mc_NOW", "momentum_cascade", "NOW", cold=True) == 0
     fetched = len(env["sent"])
     assert run(env, "mc_G1A", "momentum_cascade", "G1A", expect="mc_B/result.json") == 0
-    for arm in ("P", "X", "PL7", "PLM"):
+    for arm in ("P", "PL7", "PLM", "AE"):
         assert run(env, f"mc_{arm}", "momentum_cascade", arm) == 0
-    for arm in ("N", "NX"):
-        assert run(env, f"mc_{arm}", "momentum_cascade", arm, compare_orders="mc_B/orders.parquet") == 0
-    assert run(env, "mc_A", "momentum_cascade", "A") == 0
     assert run(env, "lp_B", "low_pe", "B", cold=True) == 0
-    assert run(env, "lp_L60", "low_pe", "L60", compare_orders="lp_B/orders.parquet") == 0
-    assert run(env, "lp_N", "low_pe", "N", compare_orders="lp_B/orders.parquet") == 0
-    assert run(env, "lp_A", "low_pe", "A") == 0
+    for arm in ("AE", "NOW"):
+        assert run(env, f"lp_{arm}", "low_pe", arm, expect="lp_B/result.json") == 0
     assert len(env["sent"]) == fetched + 2  # low_pe's B fetched its bars and fundamentals; nothing else did
 
     g = meta(env, "mc_G1A")["gate"]
     assert g["equal_json"] and g["trades_equal"] and not g["summary_diff"]
     assert meta(env, "mc_P")["cache"]["keys"][0] == meta(env, "mc_B")["cache"]["keys"][0]
-    assert meta(env, "mc_A")["cache"]["keys"][0] == meta(env, "mc_W")["cache"]["keys"][0]
-    assert meta(env, "lp_A")["cache"]["keys"][0] == meta(env, "lp_B")["cache"]["keys"][0]
-    n = meta(env, "mc_N")["orders_vs"]
-    assert n["moved"] > 0 and n["other"] == n["only_base"] == n["only_new"] == 0
-    assert meta(env, "lp_N")["generator_module"].endswith("_next_open")
-    assert set(meta(env, "lp_A")["lag_in_effect"].values()) == {120}
-    assert set(meta(env, "lp_L60")["lag_in_effect"].values()) == {60}
-    assert all(meta(env, n)["keys_ok"] for n in ("mc_W", "mc_P", "mc_NX", "mc_A", "lp_A", "mc_PLM"))
+    assert meta(env, "mc_AE")["cache"]["keys"][0] == meta(env, "mc_W")["cache"]["keys"][0]
+    assert arms.fetch_start(meta(env, "mc_NOW")["window"]) == D(250)
+    for name in ("lp_AE", "lp_NOW"):  # low_pe's window doesn't move: both are its B
+        assert meta(env, name)["gate"]["trades_equal"] and meta(env, name)["keys_ok"]
+    assert meta(env, "mc_AE")["engine_defaults"] == meta(env, "mc_NOW")["engine_defaults"] == TRADEABLE
+    assert meta(env, "lp_B")["engine_defaults"] == TRADEABLE
+    assert all(meta(env, n)["keys_ok"] for n in ("mc_W", "mc_P", "mc_AE", "mc_NOW", "mc_PLM"))
 
     md, js = tmp_path / "R.md", tmp_path / "R.json"
     assert summarize.main([str(env["runs"]), "--cache", env["cache"], "--md", str(md), "--json", str(js)]) == 0
     out = {s["strategy"]: s for s in json.loads(js.read_text())}
     mc = out["momentum_cascade"]
-    assert [r["arm"] for r in mc["table"]] == ["B", "B-slice", "PL7", "PLM", "W", "P", "X", "N", "NX", "A"]
+    assert [r["arm"] for r in mc["table"]] == ["B", "B-slice", "PL7", "PLM", "W", "P", "AE", "NOW"]
     assert all(c["identity"]["ok"] for c in mc["checks"].values() if "identity" in c)
-    assert {r["arm"]: r["vs"] for r in mc["table"]}["A"] == "W"
-    assert {r["arm"]: r["vs"] for r in out["low_pe"]["table"]}["A"] == "B"
-    text = md.read_text()
-    assert "### momentum_cascade" in text and "| N | next-open fills | B |" in text
+    assert {r["arm"]: r["vs"] for r in mc["table"]}["AE"] is None  # its reference is the old engine's A
+    assert "### momentum_cascade" in md.read_text()
+
+
+@pytest.mark.parametrize("arm", sorted(arms.PRE_DEFAULTS))
+def test_an_arm_that_sets_what_the_engine_now_defaults_to_is_refused(offline, arm):
+    with pytest.raises(arms.NotApplicable, match="8338623"):
+        run(offline, f"lp_{arm}", "low_pe", arm, cold=True)
+    assert offline["sent"] == []
 
 
 def test_an_orders_reference_missing_its_meta_or_its_orders_fails_before_any_fetch(offline):
     env = offline
     with pytest.raises(FileNotFoundError):
-        run(env, "mc_N", "momentum_cascade", "N", cold=True, compare_orders="nowhere/orders.parquet")
+        run(env, "mc_AE", "momentum_cascade", "AE", cold=True, compare_orders="nowhere/orders.parquet")
     (env["runs"] / "failed_B").mkdir(parents=True)
     (env["runs"] / "failed_B" / "meta.json").write_text(json.dumps({"strategy": "momentum_cascade", "arm": "B"}))
     with pytest.raises(FileNotFoundError):
-        run(env, "mc_N2", "momentum_cascade", "N", cold=True, compare_orders="failed_B/orders.parquet")
+        run(env, "mc_AE2", "momentum_cascade", "AE", cold=True, compare_orders="failed_B/orders.parquet")
     (env["runs"] / "copied_B").mkdir()
     (env["runs"] / "copied_B" / "orders.parquet").write_bytes(b"")
     with pytest.raises(FileNotFoundError):
-        run(env, "mc_N3", "momentum_cascade", "N", cold=True, compare_orders="copied_B/orders.parquet")
+        run(env, "mc_AE3", "momentum_cascade", "AE", cold=True, compare_orders="copied_B/orders.parquet")
     assert env["sent"] == []
 
 
 def test_a_replay_that_misses_fails_before_any_fetch(offline):
     env = offline
     with pytest.raises(Exception, match="snapshot miss"):
-        run(env, "mc_X", "momentum_cascade", "X")
-    m = meta(env, "mc_X")
+        run(env, "mc_PL7", "momentum_cascade", "PL7")
+    m = meta(env, "mc_PL7")
     assert m["error"].startswith("CacheMiss") and len(m["cache"]["keys"]) == 1 and env["sent"] == []
 
 
@@ -131,28 +142,22 @@ def test_champions_beside_the_catalog_default_they_share_a_type_with(offline, tm
     assert run(env, "et_B", "eod_technical", "B", cold=True) == 0
     fetched = len(env["sent"])
     assert run(env, "en_G1A", "enhanced_breakout", "G1A", expect="en_B/result.json") == 0
-    for arm in ("X", "P"):
-        assert run(env, f"en_{arm}", "enhanced_breakout", arm) == 0
-    for arm in ("N", "NX"):
-        assert run(env, f"en_{arm}", "enhanced_breakout", arm, compare_orders="en_B/orders.parquet") == 0
-    assert run(env, "en_A", "enhanced_breakout", "A") == 0
-    # eod_technical's windowed arms stay out: on W's 79 synthetic days every order exits at the end of the data, and
-    # order_generator then builds a frame without exit_volume.
+    assert run(env, "en_P", "enhanced_breakout", "P") == 0
+    assert run(env, "en_AE", "enhanced_breakout", "AE") == 0
+    with pytest.raises(arms.NotApplicable):
+        run(env, "en_NOW", "enhanced_breakout", "NOW")  # a champion's figure is its B and its W
     assert run(env, "ea_B", "eod_technical_atsl", "B", compare_orders="et_B/orders.parquet") == 0
-    assert run(env, "ea_X", "eod_technical_atsl", "X") == 0
-    assert run(env, "et_X", "eod_technical", "X") == 0
-    assert len(env["sent"]) == fetched  # the adaptive config sends eod_technical's queries; P and A replay en's
+    assert len(env["sent"]) == fetched  # the adaptive config sends eod_technical's queries; P and AE replay en's
 
     g = meta(env, "en_G1A")["gate"]
     assert g["equal_json"] and g["trades_equal"] and not g["summary_diff"]
     assert meta(env, "en_W")["window"]["prefetch_days"] == 401 and meta(env, "en_W")["keys_ok"]
-    assert meta(env, "en_A")["cache"]["keys"][0] == meta(env, "en_W")["cache"]["keys"][0]
+    assert meta(env, "en_AE")["cache"]["keys"][0] == meta(env, "en_W")["cache"]["keys"][0]
+    assert meta(env, "en_AE")["keys_ok"] and meta(env, "en_AE")["engine_defaults"] == TRADEABLE
     assert meta(env, "en_P")["cache"]["keys"][0] == meta(env, "en_B")["cache"]["keys"][0]
     assert meta(env, "ea_B")["cache"]["keys"][0] == meta(env, "et_B")["cache"]["keys"][0]
     assert meta(env, "ea_B")["strategy_type"] == "eod_technical"
-    assert meta(env, "en_N")["generator_module"].endswith("_next_open")
-    n = meta(env, "en_N")["orders_vs"]
-    assert n["moved"] > 0 and n["other"] == n["only_base"] == n["only_new"] == 0
+    assert meta(env, "ea_B")["engine_defaults"]["exit_before_entry"] == [True]
     vs = meta(env, "ea_B")["orders_vs"]
     assert vs["only_base"] == vs["only_new"] == vs["later"] == 0
     assert meta(env, "ea_B")["orders_vs_ref"] == "eod_technical's B"
@@ -161,12 +166,10 @@ def test_champions_beside_the_catalog_default_they_share_a_type_with(offline, tm
     assert summarize.main([str(env["runs"]), "--cache", env["cache"], "--md", str(md), "--json", str(js)]) == 0
     out = {s["strategy"]: s for s in json.loads(js.read_text())}
     assert list(out) == ["eod_technical", "enhanced_breakout", "eod_technical_atsl"]
-    assert [r["arm"] for r in out["eod_technical"]["table"]] == ["B", "X"]
-    assert [r["arm"] for r in out["eod_technical_atsl"]["table"]] == ["B", "X"]
+    assert [r["arm"] for r in out["eod_technical"]["table"]] == ["B"]
+    assert [r["arm"] for r in out["eod_technical_atsl"]["table"]] == ["B"]
     en = {r["arm"]: r for r in out["enhanced_breakout"]["table"]}
-    assert "not tradeable" in en["X"]["what"] and en["X"]["material"] is None
-    assert en["W"]["what"].startswith("fetch from 2011, prefetch 401 days")
-    assert {r["arm"]: r["material"] is not None for r in out["eod_technical_atsl"]["table"]}["X"]
+    assert en["W"]["what"].startswith("fetch from 2011, prefetch 401 days") and en["AE"]["vs"] is None
     text = md.read_text()
     assert "Config strategies/eod_technical/config_adaptive_tsl_30_3.yaml." in text
     assert "B orders against eod_technical's B: " in text

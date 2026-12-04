@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import polars as pl
 
-from engine.order_generator import generate_exit_attributes_for_instrument
+from engine.order_generator import OrderGenerationUtil, generate_exit_attributes_for_instrument
 
 DAY = 86400
 
@@ -220,6 +220,24 @@ class TestMinHoldGate(unittest.TestCase):
         # TSL triggers on day 6 (close=72, drawdown from 100 peak = 28% > 15%)
         # Exit at day 6 close since it's the last bar (no next_open).
         self.assertEqual(exit_epoch, entry_epoch + 6 * DAY)
+
+
+class TestExitVolumeColumn(unittest.TestCase):
+    """An exit on the last bar has no next bar's volume. The order frame still carries exit_volume
+    (null there) when every row is such an exit, as in a short window where no stop fires."""
+
+    def test_end_of_data_exits_keep_the_column(self):
+        df = _build_tick_data(closes=[100, 101, 102])
+        util = OrderGenerationUtil(df)
+        _, out = generate_exit_attributes_for_instrument(
+            "NSE:A", {1577836800: {"entry_price": 100.0, "entry_volume": 5.0, "scanner_config_ids": "1",
+                                   "entry_config_ids": "1"}},
+            df, _build_context([{"id": "1", "min_hold_time_days": 0, "trailing_stop_pct": 15}]))
+        util.order_config_mapping = {"NSE:A": out}
+        orders = util.generate_order_df()
+        self.assertEqual(orders.height, 1)
+        self.assertEqual(orders["exit_volume"].dtype, pl.Float64)
+        self.assertIsNone(orders["exit_volume"][0])
 
 
 if __name__ == "__main__":

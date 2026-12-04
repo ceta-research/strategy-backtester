@@ -32,7 +32,7 @@ from engine.config_loader import (
 )
 from engine.signals.base import (
     register_strategy, add_next_day_values, run_scanner, walk_forward_exit, finalize_orders,
-    fetch_fundamentals, passes_fundamental_filter, build_regime_filter,
+    fetch_fundamentals, fundamentals_lag, passes_fundamental_filter, build_regime_filter,
 )
 
 TRADING_DAYS_PER_YEAR = 252
@@ -584,6 +584,7 @@ class EarningsDipSignalGenerator:
                             pe_threshold,
                             de_threshold,
                             fundamental_missing,
+                            lag_days=fundamentals_lag(context),
                         ):
                             continue
 

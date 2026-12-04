@@ -33,17 +33,18 @@ from engine.config_loader import (
     get_entry_config_iterator,
     get_exit_config_iterator,
 )
-from engine.signals.base import register_strategy, run_scanner
+from engine.signals.base import (
+    exit_fill_param, fill_opens, fundamentals_lag, hold_to_rebalance, register_strategy, run_scanner,
+)
 from engine.signals.factor_composite import (
     _fmp_symbol_to_instrument,
     _epoch_to_ym,
     _empty_orders,
     _build_exchange_filter,
+    published_by,
     query_fundamentals,
     EXCHANGE_SUFFIX,
     US_EXCHANGES,
-    SECONDS_PER_DAY,
-    FILING_LAG_DAYS,
 )
 
 
@@ -118,6 +119,8 @@ def screen_at_date(
     de_max: float,
     mktcap_min: float,
     max_stocks: int,
+    *,
+    lag_days: int,
 ) -> list[str]:
     """Screen stocks at a point-in-time rebalance date.
 
@@ -126,11 +129,7 @@ def screen_at_date(
     if df_fund.is_empty():
         return []
 
-    cutoff = rebalance_epoch - FILING_LAG_DAYS * SECONDS_PER_DAY
-    df = df_fund.filter(
-        (pl.col("instrument").is_in(list(eligible_instruments)))
-        & (pl.col("period_epoch") <= cutoff)
-    )
+    df = published_by(df_fund, eligible_instruments, rebalance_epoch, lag_days)
 
     if df.is_empty():
         return []
@@ -256,6 +255,7 @@ class LowPeSignalGenerator:
                     selected = screen_at_date(
                         df_fund, reb_epoch, eligible,
                         pe_min, pe_max, roe_min, de_max, mktcap_min, max_stocks,
+                        lag_days=fundamentals_lag(context),
                     )
 
                     if len(selected) < min_stocks:
@@ -289,37 +289,9 @@ class LowPeSignalGenerator:
                         if entry_price is None or entry_price <= 0:
                             continue
 
-                        # Walk forward: check stop-loss or hold until exit date
-                        actual_exit_epoch = exit_date
-                        actual_exit_price = None
-
-                        if stop_loss_pct > 0:
-                            stop_price = entry_price * (1 - stop_loss_pct)
-                        else:
-                            stop_price = 0
-
-                        for j in range(entry_idx + 1, len(epochs)):
-                            if epochs[j] > exit_date:
-                                break
-                            c = closes[j]
-                            if c is None:
-                                continue
-                            if stop_price > 0 and c <= stop_price:
-                                actual_exit_epoch = epochs[j]
-                                actual_exit_price = c
-                                break
-                            if epochs[j] == exit_date:
-                                actual_exit_price = c
-                                break
-
-                        if actual_exit_price is None:
-                            # Find closest date to exit_date
-                            for j in range(len(epochs) - 1, -1, -1):
-                                if epochs[j] <= exit_date and closes[j] is not None:
-                                    actual_exit_epoch = epochs[j]
-                                    actual_exit_price = closes[j]
-                                    break
-
+                        actual_exit_epoch, actual_exit_price = hold_to_rebalance(
+                            epochs, closes, fill_opens(exit_config, opens), entry_idx + 1, exit_date,
+                            entry_price, stop_loss_pct)
                         if actual_exit_price is None:
                             continue
 
@@ -372,6 +344,7 @@ class LowPeSignalGenerator:
     def build_exit_config(exit_cfg: dict) -> dict:
         return {
             "stop_loss_pct": exit_cfg.get("stop_loss_pct", [0]),
+            **exit_fill_param(exit_cfg),
         }
 
 
