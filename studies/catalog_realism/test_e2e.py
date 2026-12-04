@@ -88,8 +88,7 @@ def test_cold_then_replay_then_summary(offline, tmp_path):
     assert g["equal_json"] and g["trades_equal"] and not g["summary_diff"]
     assert meta(env, "mc_P")["cache"]["keys"][0] == meta(env, "mc_B")["cache"]["keys"][0]
     assert meta(env, "mc_AE")["cache"]["keys"][0] == meta(env, "mc_W")["cache"]["keys"][0]
-    assert meta(env, "mc_NOW")["window"]["start_epoch"] - meta(env, "mc_NOW")["window"]["prefetch_days"] * synth.DAY \
-        == D(250)
+    assert arms.fetch_start(meta(env, "mc_NOW")["window"]) == D(250)
     for name in ("lp_AE", "lp_NOW"):  # low_pe's window doesn't move: both are its B
         assert meta(env, name)["gate"]["trades_equal"] and meta(env, name)["keys_ok"]
     assert meta(env, "mc_AE")["engine_defaults"] == meta(env, "mc_NOW")["engine_defaults"] == TRADEABLE
@@ -102,7 +101,7 @@ def test_cold_then_replay_then_summary(offline, tmp_path):
     mc = out["momentum_cascade"]
     assert [r["arm"] for r in mc["table"]] == ["B", "B-slice", "PL7", "PLM", "W", "P", "AE", "NOW"]
     assert all(c["identity"]["ok"] for c in mc["checks"].values() if "identity" in c)
-    assert {r["arm"]: r["vs"] for r in mc["table"]}["AE"] == "A"
+    assert {r["arm"]: r["vs"] for r in mc["table"]}["AE"] is None  # its reference is the old engine's A
     assert "### momentum_cascade" in md.read_text()
 
 
@@ -154,8 +153,7 @@ def test_champions_beside_the_catalog_default_they_share_a_type_with(offline, tm
     assert g["equal_json"] and g["trades_equal"] and not g["summary_diff"]
     assert meta(env, "en_W")["window"]["prefetch_days"] == 401 and meta(env, "en_W")["keys_ok"]
     assert meta(env, "en_AE")["cache"]["keys"][0] == meta(env, "en_W")["cache"]["keys"][0]
-    assert meta(env, "en_AE")["keys_ok"] and meta(env, "en_AE")["engine_defaults"] == {
-        "fundamentals_lag_days": 120, "exit_fill": ["next_open"], "exit_before_entry": [True]}
+    assert meta(env, "en_AE")["keys_ok"] and meta(env, "en_AE")["engine_defaults"] == TRADEABLE
     assert meta(env, "en_P")["cache"]["keys"][0] == meta(env, "en_B")["cache"]["keys"][0]
     assert meta(env, "ea_B")["cache"]["keys"][0] == meta(env, "et_B")["cache"]["keys"][0]
     assert meta(env, "ea_B")["strategy_type"] == "eod_technical"
@@ -171,7 +169,7 @@ def test_champions_beside_the_catalog_default_they_share_a_type_with(offline, tm
     assert [r["arm"] for r in out["eod_technical"]["table"]] == ["B"]
     assert [r["arm"] for r in out["eod_technical_atsl"]["table"]] == ["B"]
     en = {r["arm"]: r for r in out["enhanced_breakout"]["table"]}
-    assert en["W"]["what"].startswith("fetch from 2011, prefetch 401 days") and en["AE"]["vs"] == "A"
+    assert en["W"]["what"].startswith("fetch from 2011, prefetch 401 days") and en["AE"]["vs"] is None
     text = md.read_text()
     assert "Config strategies/eod_technical/config_adaptive_tsl_30_3.yaml." in text
     assert "B orders against eod_technical's B: " in text

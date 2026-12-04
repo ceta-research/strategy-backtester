@@ -56,7 +56,7 @@ ROWS = {
     "R": ("repaired provider", ARM, True),
     "R-slice": ("R from W's start", "W", True),
     "RX": ("repaired + tradeable exits", ARM, True),
-    "AE": ("A's window on the engine with A's fills, order and lag as defaults", ARM, False),
+    "AE": ("A's window on the engine with A's fills, order and lag as defaults", None, False),
     "NOW": ("the form's default now", ARM, False),
     "BC": ("B with close fills and entries first set", ARM, False),
     "S-before": ("engine without slippage in trades", None, False),
@@ -207,7 +207,7 @@ def _rows_and_checks(strategy, arm_runs, slip_ref):
         if arm != "G1A":
             rows[arm] = metrics(run["result"])
         checks[arm] = {"identity": slippage_identity(run["result"]), "gate": m.get("gate"),
-                       "orders_vs": {k: v for k, v in (m.get("orders_vs") or {}).items() if k != "examples"} or None,
+                       "orders_vs": orders_vs(m.get("orders_vs")),
                        "orders_vs_ref": m.get("orders_vs_ref"),
                        "order_counts": m.get("order_counts"), "keys_ok": m.get("keys_ok"),
                        "lag_in_effect": m.get("lag_in_effect"), "engine_defaults": m.get("engine_defaults"),
@@ -314,13 +314,30 @@ def _window(w):
     return f"{_date(w['start_epoch'])} to {_date(w['end_epoch'])}, fetch from {_date(arms.fetch_start(w))}"
 
 
+def orders_vs(vs):
+    """An --compare-orders comparison without its examples, or None."""
+    return {k: v for k, v in (vs or {}).items() if k != "examples"} or None
+
+
+def gate_line(g):
+    """A result gate (--expect) in words."""
+    return (f"trades {'equal' if g['trades_equal'] else 'DIFFER'}, equity {'equal' if g['equity_equal'] else 'DIFFERS'}, "
+            f"{len(g['summary_diff'])} summary fields differ")
+
+
+def moved_line(vs, ref, arm, split=None):
+    """An --compare-orders comparison of exits that may move to the next open, in words."""
+    return (f"{vs['identical']} identical, {vs['moved']} exits moved one bar to the next open"
+            + (f" ({split['moved_max_hold']} max-hold exits, {split['moved_other']} stop exits)" if split else "")
+            + f", {vs['other']} other, {vs['only_base']} only in {ref}, {vs['only_new']} only in {arm}")
+
+
 def _checks(s):
     c, out = s["checks"], []
     for arm, label in (("B", "G1b, B against the earlier 2abbc12 run"), ("G1A", "G1a, plain engine replay of B")):
         g = (c.get(arm) or {}).get("gate")
         if g:
-            out.append(f"{label}: trades {'equal' if g['trades_equal'] else 'DIFFER'}, equity "
-                       f"{'equal' if g['equity_equal'] else 'DIFFERS'}, {len(g['summary_diff'])} summary fields differ")
+            out.append(f"{label}: {gate_line(g)}")
     b = c.get("B") or {}
     if b.get("orders_vs"):
         vs, ref = b["orders_vs"], b["orders_vs_ref"]
@@ -330,11 +347,7 @@ def _checks(s):
     for arm in ("N", "NX", "L60", "L120", "L180"):
         vs = (c.get(arm) or {}).get("orders_vs")
         if vs:
-            split = (c.get(arm) or {}).get("moved_split")
-            out.append(f"{arm} orders against B: {vs['identical']} identical, {vs['moved']} exits moved one bar to the "
-                       f"next open" + (f" ({split['moved_max_hold']} max-hold exits, {split['moved_other']} stop exits)"
-                                       if split else "")
-                       + f", {vs['other']} other, {vs['only_base']} only in B, {vs['only_new']} only in {arm}")
+            out.append(f"{arm} orders against B: {moved_line(vs, 'B', arm, (c.get(arm) or {}).get('moved_split'))}")
     gaps = {arm: v["identity"] for arm, v in c.items() if v.get("identity")}
     bad = {arm: i["gap"] for arm, i in gaps.items() if not i["ok"]}
     out.append(f"Slippage identity: holds in {len(gaps) - len(bad)} of {len(gaps)} runs"

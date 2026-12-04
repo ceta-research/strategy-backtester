@@ -188,13 +188,12 @@ def exit_of(df_orders, symbol, entry_after, entry_before):
     return rows["exit_epoch"][0], rows["exit_price"][0]
 
 
-def bar(df, symbol, i, column):
-    return synth.at(df, symbol, i, column)
+bar = synth.at
 
 
 @pytest.mark.parametrize("strategy", CLOSE_FILL)
 def test_next_open_moves_each_close_triggered_exit_one_bar_and_nothing_else(strategy, bars):
-    key = ["instrument", "entry_epoch", "entry_price", "entry_config_ids", "exit_config_ids"]
+    key = ["instrument", "entry_epoch", "entry_price", "scanner_config_ids", "entry_config_ids", "exit_config_ids"]
     close = orders(strategy, bars, "close").select(key + ["exit_epoch", "exit_price"])
     nxt = orders(strategy, bars, None).select(key + ["exit_epoch", "exit_price"])
     following = (bars.sort(["instrument", "date_epoch"])
@@ -212,9 +211,10 @@ def test_next_open_moves_each_close_triggered_exit_one_bar_and_nothing_else(stra
 
 
 def test_low_pe_mid_quarter_stop_moves_and_exit_day_stop_keeps_its_close(bars):
+    after = orders("low_pe", bars, None)
     assert exit_of(orders("low_pe", bars, "close"), "S0", D(365), D(456)) == (D(400), bar(bars, "S0", 400, "close"))
-    assert exit_of(orders("low_pe", bars, None), "S0", D(365), D(456)) == (D(401), bar(bars, "S0", 401, "open"))
-    assert exit_of(orders("low_pe", bars, None), "S1", D(365), D(456)) == (D(456), bar(bars, "S1", 456, "close"))
+    assert exit_of(after, "S0", D(365), D(456)) == (D(401), bar(bars, "S0", 401, "open"))
+    assert exit_of(after, "S1", D(365), D(456)) == (D(456), bar(bars, "S1", 456, "close"))
 
 
 def test_factor_composite_mid_month_stop_moves_and_exit_day_stop_keeps_its_close(bars):

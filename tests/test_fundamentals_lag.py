@@ -16,7 +16,7 @@ from engine.config_loader import ConfigError, build_config  # noqa: E402
 from engine.signals import base, factor_composite, low_pe, trending_value  # noqa: E402
 from tests import synth  # noqa: E402
 
-DAY = 86400
+DAY = synth.DAY
 REB = 1_600_000_000
 FY = pl.DataFrame({
     "instrument": ["NSE:A", "NSE:A"], "period_epoch": [float(REB - 465 * DAY), float(REB - 100 * DAY)],

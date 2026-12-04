@@ -13,7 +13,6 @@ import argparse
 import json
 import os
 import sys
-import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.dirname(os.path.dirname(HERE)), HERE]
@@ -36,7 +35,7 @@ def _ran(runs, arm):
 
 
 def case_rows(case, before, after):
-    old_2011 = next((r for r in (_ran(before, "WMIN"), _ran(before, "W")) if r), None)
+    old_2011 = _ran(before, "WMIN") or _ran(before, "W")
     picks = [("before: the default", _ran(before, "B")), ("before: fetch from 2011", old_2011)]
     if case in arms.CHAMPIONS:
         picks += [("after: its own dates", _ran(after, "B")), ("after: fetch from 2011", _ran(after, "W"))]
@@ -53,7 +52,7 @@ def oracle(run):
     m = (run or {}).get("meta") or {}
     gate, vs = m.get("gate"), m.get("orders_vs")
     return {"gate": gate and {k: gate[k] for k in ("trades_equal", "equity_equal", "summary_diff")},
-            "orders": vs and {k: v for k, v in vs.items() if k != "examples"}}
+            "orders": summarize.orders_vs(vs)}
 
 
 def table(before_dir, after_dir):
@@ -63,15 +62,12 @@ def table(before_dir, after_dir):
             for c in arms.CASES if c in before or c in after]
 
 
-def _date(epoch):
-    return time.strftime("%Y-%m-%d", time.gmtime(epoch))
-
-
 def markdown(cases):
+    date = summarize._date
     lines = ["| Case | Run | Start (fetch from) | CAGR | Max DD | Calmar | Trades |", "|---|---|---|---|---|---|---|"]
     for c in cases:
         for r in c["rows"]:
-            lines.append(f"| {c['case']} | {r['row']} ({r['arm']}) | {_date(r['start_epoch'])} ({_date(r['fetch_from'])}) "
+            lines.append(f"| {c['case']} | {r['row']} ({r['arm']}) | {date(r['start_epoch'])} ({date(r['fetch_from'])}) "
                          f"| {summarize._pct(r['cagr'])} | {summarize._pct(r['max_drawdown'])} "
                          f"| {summarize._num(r['calmar_ratio'])} | {r['total_trades']} |")
     lines.append("")
@@ -79,12 +75,10 @@ def markdown(cases):
         for arm, ref in ORACLES.items():
             g, o = c["oracles"][arm]["gate"], c["oracles"][arm]["orders"]
             if g or o:
-                lines.append(f"- {c['case']}, {arm} against {ref}: "
-                             + (f"trades {'equal' if g['trades_equal'] else 'DIFFER'}, equity "
-                                f"{'equal' if g['equity_equal'] else 'DIFFERS'}, {len(g['summary_diff'])} summary "
-                                f"fields differ" if g else "no result gate")
-                             + (f"; orders {o['identical']} identical, {o['moved']} moved, {o['other']} other, "
-                                f"{o['only_base']} only in the old run, {o['only_new']} only in {arm}" if o else ""))
+                parts = [summarize.gate_line(g) if g else "no result gate"]
+                if o:
+                    parts.append("orders " + summarize.moved_line(o, "the old run", arm))
+                lines.append(f"- {c['case']}, {arm} against {ref}: " + "; ".join(parts))
     return "\n".join(lines) + "\n"
 
 

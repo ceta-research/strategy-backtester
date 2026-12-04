@@ -19,7 +19,6 @@ import platform
 import sys
 import time
 import urllib.parse
-from contextlib import ExitStack
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -32,7 +31,6 @@ import cache  # noqa: E402
 import harness  # noqa: E402
 import oracle  # noqa: E402
 from engine.config_loader import build_config  # noqa: E402
-from engine.signals import base  # noqa: E402
 from lib import provenance  # noqa: E402
 
 
@@ -86,7 +84,7 @@ def _initial_meta(a, spec, typ):
         "strategy": a.strategy, "strategy_type": typ, "arm": a.arm, "replay_only": a.replay_only,
         "config_sha256": hashlib.sha256(json.dumps(spec.cfg, sort_keys=True).encode()).hexdigest(),
         "changed_keys": sorted(arms.changed_keys(base_cfg, spec.cfg)), "expected_keys": sorted(arms.expected_keys(a.strategy, a.arm)),
-        "lag": spec.lag, "next_open_patch": spec.next_open_patch, "plain": spec.plain,
+        "plain": spec.plain,
         "window": {k: spec.cfg["static"][k] for k in ("start_epoch", "end_epoch", "prefetch_days", "data_provider")},
         "engine_head": harness.git("rev-parse", "HEAD"),
         "engine_dirty": harness.git("status", "--porcelain", *harness.ENGINE_PATHS),
@@ -128,17 +126,12 @@ def main(argv=None, provider=None):
     p.add_argument("--expect")
     p.add_argument("--compare-orders")
     a = p.parse_args(argv)
-    if a.arm in arms.PRE_DEFAULTS:
-        raise arms.NotApplicable(f"{a.arm} measured the engine before its 2026-12 defaults (exit fill, exit order, "
-                                 f"lag); run it from 8338623")
-    os.makedirs(a.out, exist_ok=True)
     spec, typ = arms.build(a.strategy, a.arm), arms.strategy_type(a.strategy)
+    os.makedirs(a.out, exist_ok=True)
     meta_path = os.path.join(a.out, "meta.json")
     meta = _initial_meta(a, spec, typ)
     t0 = time.time()
-    with ExitStack() as stack:
-        stats = stack.enter_context(cache.installed(a.cache, replay_only=a.replay_only))
-        meta["generator_module"] = base._STRATEGY_REGISTRY[typ].__module__
+    with cache.installed(a.cache, replay_only=a.replay_only) as stats:
         meta["engine_defaults"] = engine_defaults(spec.cfg)
         meta["cache"] = stats
         _dump(meta_path, meta)

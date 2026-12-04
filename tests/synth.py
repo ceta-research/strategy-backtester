@@ -6,18 +6,16 @@ and the day after a crash opens 1% under the crash close so a next-open fill is 
 """
 import io
 import math
-import os
 
 import polars as pl
 
-from engine.config_loader import build_config, read_config
+from engine.config_loader import build_config
 from engine.constants import SECONDS_IN_ONE_DAY as DAY
 from engine.pipeline import build_context
 from engine.signals.base import get_signal_generator
 from lib.cr_client import CetaResearch
-from scripts.benchmark.cases import load_base
+from scripts.benchmark.cases import load_base, load_champion
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EPOCH0 = 1546300800  # 2019-01-01
 N_DAYS = 730
 SYMBOLS = [f"S{i}" for i in range(7)]
@@ -120,8 +118,7 @@ def serve_fundamentals(monkeypatch, frame=None):
 
 def default_config(strategy):
     """The strategy's form default (enhanced_breakout, not in the catalog: its champion), tuned to these bars."""
-    raw = (read_config(os.path.join(ROOT, "strategies", strategy, "config_champion.yaml"))
-           if strategy == "enhanced_breakout" else load_base(strategy))
+    raw = load_champion(strategy) if strategy == "enhanced_breakout" else load_base(strategy)
     start = 520 if strategy == "quality_dip_tiered" else 365  # it needs two years of bars before its first entry
     return tune(raw, strategy, start, N_DAYS - 1, start)
 
