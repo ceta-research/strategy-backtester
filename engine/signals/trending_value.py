@@ -21,7 +21,9 @@ from engine.config_loader import (
     get_entry_config_iterator,
     get_exit_config_iterator,
 )
-from engine.signals.base import fundamentals_lag, register_strategy, run_scanner
+from engine.signals.base import (
+    exit_fill_param, fill_at, fill_opens, fundamentals_lag, register_strategy, run_scanner,
+)
 from engine.signals.factor_composite import (
     fetch_fundamentals,
     _fmp_symbol_to_instrument,
@@ -382,7 +384,9 @@ class TrendingValueSignalGenerator:
                             if hold_days >= min_hold_days:
                                 stop = pos["highest_close"] * (1 - trailing_stop_pct)
                                 if c <= stop:
-                                    stopped_out.append((inst, ep, c))
+                                    stopped_out.append((inst, *fill_at(
+                                        daily["epochs"], daily["closes"], fill_opens(exit_config, daily["opens"]), j,
+                                        keep_close_on=reb_epoch)))
                                     break
 
                     for inst, exit_ep, exit_px in stopped_out:
@@ -476,8 +480,8 @@ class TrendingValueSignalGenerator:
                         if hold_days >= min_hold_days:
                             stop = pos["highest_close"] * (1 - trailing_stop_pct)
                             if c <= stop:
-                                exit_ep = ep
-                                exit_px = c
+                                exit_ep, exit_px = fill_at(daily["epochs"], daily["closes"],
+                                                           fill_opens(exit_config, daily["opens"]), j)
                                 break
 
                         exit_ep = ep
@@ -545,6 +549,7 @@ class TrendingValueSignalGenerator:
         return {
             "min_hold_days": exit_cfg.get("min_hold_days", [365]),
             "trailing_stop_pct": exit_cfg.get("trailing_stop_pct", [20]),
+            **exit_fill_param(exit_cfg),
         }
 
 

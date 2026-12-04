@@ -23,7 +23,10 @@ from engine.config_loader import (
     get_entry_config_iterator,
     get_exit_config_iterator,
 )
-from engine.signals.base import register_strategy, add_next_day_values, run_scanner, walk_forward_exit, finalize_orders, build_regime_filter
+from engine.signals.base import (
+    register_strategy, add_next_day_values, run_scanner, walk_forward_exit, finalize_orders, build_regime_filter,
+    exit_fill_param, fill_opens,
+)
 from engine.internal_regime import compute_internal_regime_epochs
 
 TRADING_DAYS_PER_YEAR = 252
@@ -186,6 +189,7 @@ class QualityDipTieredSignalGenerator:
                 exit_data[inst_name] = {
                     "epochs": g["date_epoch"].to_list(),
                     "closes": g["close"].to_list(),
+                    "opens": g["open"].to_list(),
                 }
 
             # Generate entries for each tier separately
@@ -250,6 +254,7 @@ class QualityDipTieredSignalGenerator:
                             trailing_stop_pct, max_hold_days,
                             # Dip-buy: entry is below peak. Wait for recovery.
                             require_peak_recovery=True,
+                            opens=fill_opens(exit_config, ed["opens"]),
                             bull_epochs=bull_epochs if (
                                 use_regime and force_exit_on_regime_flip
                             ) else None,
@@ -302,6 +307,7 @@ class QualityDipTieredSignalGenerator:
         return {
             "trailing_stop_pct": exit_cfg.get("trailing_stop_pct", [10]),
             "max_hold_days": exit_cfg.get("max_hold_days", [504]),
+            **exit_fill_param(exit_cfg),
         }
 
 register_strategy("quality_dip_tiered", QualityDipTieredSignalGenerator)

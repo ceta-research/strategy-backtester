@@ -46,6 +46,8 @@ def _entry_has_regime(entry_config: dict) -> bool:
 class EodTechnicalSignalGenerator:
     """Original ATO_Simulator-ported EOD technical strategy."""
 
+    EXITS_AT_NEXT_OPEN = True  # its trailing stop fills at the next open (engine/exits.trailing_stop)
+
     def generate_orders(self, context: dict, df_tick_data: pl.DataFrame) -> pl.DataFrame:
         entry_configs = list(get_entry_config_iterator(context))
         any_regime = any(_entry_has_regime(ec) for ec in entry_configs)

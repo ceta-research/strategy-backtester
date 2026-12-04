@@ -36,7 +36,9 @@ from engine.signals.base import (
     run_scanner,
     walk_forward_exit,
     finalize_orders,
+    exit_fill_param,
     fetch_fundamentals,
+    fill_opens,
     fundamentals_lag,
     passes_fundamental_filter,
     build_regime_filter,
@@ -357,6 +359,7 @@ class EnhancedBreakoutSignalGenerator:
                 exit_data[inst_name] = {
                     "epochs": g["date_epoch"].to_list(),
                     "closes": g["close"].to_list(),
+                    "opens": g["open"].to_list(),
                 }
 
             # Entry filter: breakout + quality + volume + scanner + regime
@@ -466,6 +469,7 @@ class EnhancedBreakoutSignalGenerator:
                         # Breakout: entry IS at peak (peak_price == entry_price),
                         # so TSL must activate immediately. Audit P0 #10 fix.
                         require_peak_recovery=False,
+                        opens=fill_opens(exit_config, ed["opens"]),
                     )
 
                     if exit_epoch is None or exit_price is None:
@@ -522,6 +526,7 @@ class EnhancedBreakoutSignalGenerator:
         return {
             "trailing_stop_pct": exit_cfg.get("trailing_stop_pct", [12]),
             "max_hold_days": exit_cfg.get("max_hold_days", [252]),
+            **exit_fill_param(exit_cfg),
         }
 
 register_strategy("enhanced_breakout", EnhancedBreakoutSignalGenerator)

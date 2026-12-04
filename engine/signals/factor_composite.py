@@ -28,7 +28,9 @@ from engine.config_loader import (
     get_entry_config_iterator,
     get_exit_config_iterator,
 )
-from engine.signals.base import DataFetchError, fundamentals_lag, register_strategy, run_scanner
+from engine.signals.base import (
+    DataFetchError, exit_fill_param, fill_opens, fundamentals_lag, hold_to_rebalance, register_strategy, run_scanner,
+)
 from lib.cr_client import CetaResearch
 
 SECONDS_PER_DAY = 86400
@@ -558,34 +560,10 @@ class FactorCompositeSignalGenerator:
                         if entry_price is None or entry_price <= 0:
                             continue
 
-                        # Walk forward: check for stop-loss hit during holding period
-                        stop_price = entry_price * (1 - stop_loss_pct)
-                        actual_exit_epoch = exit_date
-                        actual_exit_price = None
-
-                        for j in range(entry_idx, len(epochs)):
-                            if epochs[j] > exit_date:
-                                break
-                            c = closes[j]
-                            if c is None:
-                                continue
-                            if c <= stop_price:
-                                # Stop loss hit
-                                actual_exit_epoch = epochs[j]
-                                actual_exit_price = c
-                                break
-                            if epochs[j] == exit_date:
-                                actual_exit_price = c
-                                break
-
-                        if actual_exit_price is None:
-                            # Find closest date to exit_date
-                            for j in range(len(epochs) - 1, -1, -1):
-                                if epochs[j] <= exit_date and closes[j] is not None:
-                                    actual_exit_epoch = epochs[j]
-                                    actual_exit_price = closes[j]
-                                    break
-
+                        # The stop is checked from the entry bar's close on.
+                        actual_exit_epoch, actual_exit_price = hold_to_rebalance(
+                            epochs, closes, fill_opens(exit_config, daily["opens"]), entry_idx, exit_date,
+                            entry_price, stop_loss_pct)
                         if actual_exit_price is None:
                             continue
 
@@ -640,6 +618,7 @@ class FactorCompositeSignalGenerator:
             "vol_target_annual": exit_cfg.get("vol_target_annual", [0.15]),
             "vol_lookback_days": exit_cfg.get("vol_lookback_days", [126]),
             "stop_loss_pct": exit_cfg.get("stop_loss_pct", [0.15]),
+            **exit_fill_param(exit_cfg),
         }
 
 
