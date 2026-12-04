@@ -1,13 +1,17 @@
 """The study's arms: what each one changes in a case's config, and for which cases.
 
-A case is one config: a catalog default (what the platform's form sends, scripts/benchmark/cases.load_base) or
-an engine champion (`CHAMPIONS`, a YAML under strategies/). `build(case, arm)` returns the arm's config (a copy
+A case is one config: a catalog default as the platform's form sent it on 3 Dec 2026 (configs/, frozen) or an
+engine champion (`CHAMPIONS`, a YAML under strategies/). `build(case, arm)` returns the arm's config (a copy
 of the case's), the fundamentals lag to set and whether the next-open fill patch applies.
 `expected_keys(case, arm)` names the dotted config keys the arm may change, written out apart from build().
 Epochs and prefetch stay ints, so an arm meant to replay a snapshot sends the same SQL as the run that fetched it.
+
+The realism arms (`PRE_DEFAULTS`) measured the engine before 2026-12, which has their fills, order and lag as
+its defaults; run_arm refuses them here (run them from 8338623). AE and NOW measure the engine that has them.
 """
 import copy
 import functools
+import json
 import math
 import os
 from dataclasses import dataclass
@@ -21,12 +25,12 @@ Y2011 = 1293840000  # 2011-01-01 UTC: the first year nse_charting_day is mostly 
 TRADING_TO_CALENDAR = 365 / 248  # NSE trades about 248 days a year
 WARMUP_MARGIN_DAYS = 30
 
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
 CHAMPIONS = {"enhanced_breakout": "strategies/enhanced_breakout/config_champion.yaml",
              "eod_technical_atsl": "strategies/eod_technical/config_adaptive_tsl_30_3.yaml"}
 CASES = ["eod_breakout", "eod_technical", "factor_composite", "low_pe", "momentum_cascade",
          "quality_dip_tiered", "trending_value", *CHAMPIONS]
-CATALOG_END = load_base(CASES[0])["static"]["end_epoch"]  # the end date the form sends for every catalog default
 
 
 @functools.cache
@@ -34,9 +38,18 @@ def _champion(case):
     return read_config(os.path.join(ROOT, CHAMPIONS[case]))
 
 
+@functools.cache
+def _measured(case):
+    with open(os.path.join(HERE, "configs", f"{case}.json")) as f:
+        return json.load(f)
+
+
 def base(case):
-    """The case's config as its file holds it: a champion's YAML, else the catalog form default."""
-    return copy.deepcopy(_champion(case)) if case in CHAMPIONS else load_base(case)
+    """The case's config as the study measured it: a champion's YAML, else the 3 Dec catalog form default."""
+    return copy.deepcopy(_champion(case) if case in CHAMPIONS else _measured(case))
+
+
+CATALOG_END = base(CASES[0])["static"]["end_epoch"]  # the end date the form sends for every catalog default
 
 
 def strategy_type(case):
@@ -65,7 +78,9 @@ WARMUP = {
 }
 
 ARMS = ["B", "G1A", "W", "WMIN", "P", "L60", "L120", "L180", "X", "N", "NX", "A", "A60", "PL7", "PLM", "R", "RX",
-        "END"]
+        "END", "AE", "NOW"]
+# Arms that set what the engine has done by default since 2026-12: the exit fill, the exit order or the lag.
+PRE_DEFAULTS = {"L60", "L120", "L180", "X", "N", "NX", "A", "A60", "RX"}
 EXITS_FIRST = "simulation.exit_before_entry"
 # The config keys each arm may change, written out apart from build() so a key build() writes to the wrong
 # place fails the run's check (meta keys_ok). expected_keys() adds the per-case ones.
@@ -73,7 +88,8 @@ KEYS = {"B": set(), "G1A": set(), "L60": set(), "L120": set(), "L180": set(), "N
         "W": {"static.start_epoch"}, "WMIN": {"static.start_epoch", "static.prefetch_days"},
         "P": {"static.start_epoch", "static.prefetch_days"}, "PL7": {"static.start_epoch", "static.prefetch_days"},
         "PLM": {"static.start_margin"}, "R": {"static.data_provider"}, "RX": {"static.data_provider", EXITS_FIRST},
-        "X": {EXITS_FIRST}, "NX": {EXITS_FIRST}, "A": {EXITS_FIRST}, "A60": {EXITS_FIRST}, "END": {"static.end_epoch"}}
+        "X": {EXITS_FIRST}, "NX": {EXITS_FIRST}, "A": {EXITS_FIRST}, "A60": {EXITS_FIRST}, "END": {"static.end_epoch"},
+        "AE": set(), "NOW": set()}
 
 
 class NotApplicable(ValueError):
@@ -124,19 +140,21 @@ def applicable(arm):
         "L60": sorted(FY), "L120": sorted(FY), "L180": sorted(FY), "A60": sorted(FY),
         "N": sorted(NEXT_OPEN), "NX": sorted(NEXT_OPEN),
         "END": [c for c in CASES if base(c)["static"]["end_epoch"] != CATALOG_END],
+        "NOW": [c for c in CASES if c not in CHAMPIONS],
     }.get(arm, list(CASES))
 
 
 def _carries_window(case):
-    """A and A60 take the 2011 window wherever W applies."""
+    """A, A60 and AE take the 2011 window wherever W applies."""
     return _fetches_before_2011(case)
 
 
 def comparator(case, arm):
     """The arm's comparator by its own run: A and A60 against the window they share (W, or B where W doesn't
-    apply), RX against R, every other arm against B. Rows a summary derives (B's slice, W against it) set their own."""
-    if arm == "RX":
-        return "R"
+    apply), RX against R, AE against A (the old engine's run), every other arm against B. Rows a summary derives
+    (B's slice, W against it) set their own."""
+    if arm in ("RX", "AE"):
+        return {"RX": "R", "AE": "A"}[arm]
     return "W" if arm in ("A", "A60") and _carries_window(case) else "B"
 
 
@@ -144,10 +162,12 @@ def expected_keys(case, arm):
     keys = set(KEYS[arm])
     if case in EXIT_FILL and arm in ("N", "NX", "A", "A60", "RX"):
         keys.add("exit.exit_fill")
-    if arm in ("W", "A", "A60") and _carries_window(case):
+    if arm in ("W", "A", "A60", "AE") and _carries_window(case):
         keys.add("static.start_epoch")
         if w_extends_prefetch(case):
             keys.add("static.prefetch_days")
+    if arm == "NOW" and _fetches_before_2011(case):  # the form's default moved to a 2011 fetch
+        keys |= {"static.start_epoch", "static.prefetch_days"}
     return keys
 
 
@@ -219,6 +239,11 @@ def build(case, arm):
             _tradeable_exits(case, spec)
     elif arm == "END":
         _set(cfg, "static.end_epoch", CATALOG_END)
+    elif arm == "AE":  # A's window alone: the engine's own defaults supply A's lag, fills and order
+        if _carries_window(case):
+            _window(cfg, w_prefetch(case))
+    elif arm == "NOW":
+        spec.cfg = load_base(case)
     return spec
 
 

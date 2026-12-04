@@ -1,4 +1,8 @@
-"""Study-time variants of the engine, applied in this process only. No engine file changes.
+"""Study-time variants of the engine before 2026-12, applied in this process only. No engine file changes.
+
+Since 2026-12 the engine does both itself (exit.exit_fill, static.fundamentals_lag_days), so both refuse it
+with PatchError: next_open finds the generator's exit_fill key, and lag finds no binding. The arms that used
+them run from 8338623 (arms.PRE_DEFAULTS).
 
 next_open(strategy): low_pe, factor_composite and trending_value fill a stop that triggers on a close at
 that same close, and quality_dip_tiered's and enhanced_breakout's exit walks get no opens. The patch edits a
@@ -11,7 +15,6 @@ next-open path, which moves their max-hold exits too, as momentum_cascade's exit
 
 lag(days): sets FILING_LAG_DAYS in the three fundamentals modules (each reads its own binding when it
 screens) and in the module of every registered generator that holds one, a patched copy included.
-lag_in_effect reads back the binding the registered generator's screens will use.
 """
 import contextlib
 import hashlib
@@ -87,6 +90,8 @@ def source_hashes():
 @contextlib.contextmanager
 def next_open(strategy):
     """Yield the patched module; its generator is the registered one until the context ends."""
+    if "exit_fill" in base._STRATEGY_REGISTRY[strategy].build_exit_config({}):
+        raise PatchError(f"{strategy} fills at the next open itself (exit.exit_fill)")
     mod = _module(strategy)
     src = apply(inspect.getsource(mod), SNIPPETS[strategy])
     copy = types.ModuleType(f"{mod.__name__}_next_open")
@@ -105,6 +110,8 @@ def lag(days):
     spaces = {id(g): g for g in [vars(_module(m)) for m in LAG_READERS]
               + [cls.generate_orders.__globals__ for cls in base._STRATEGY_REGISTRY.values()]
               if "FILING_LAG_DAYS" in g}
+    if not spaces:
+        raise PatchError("no FILING_LAG_DAYS binding: this engine reads static.fundamentals_lag_days")
     saved = [(g, g["FILING_LAG_DAYS"]) for g in spaces.values()]
     for g in spaces.values():
         g["FILING_LAG_DAYS"] = days
@@ -113,10 +120,3 @@ def lag(days):
     finally:
         for g, value in reversed(saved):
             g["FILING_LAG_DAYS"] = value
-
-
-def lag_in_effect(strategy):
-    """{function: FILING_LAG_DAYS it reads} for the registered generator and its screens."""
-    g = base._STRATEGY_REGISTRY[strategy].generate_orders.__globals__
-    return {"generate_orders": g["FILING_LAG_DAYS"],
-            **{name: g[name].__globals__["FILING_LAG_DAYS"] for name in LAG_READERS[strategy]}}

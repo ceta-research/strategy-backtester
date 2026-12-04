@@ -32,6 +32,7 @@ import cache  # noqa: E402
 import harness  # noqa: E402
 import oracle  # noqa: E402
 import patches  # noqa: E402
+from engine.config_loader import build_config  # noqa: E402
 from engine.signals import base  # noqa: E402
 from lib import provenance  # noqa: E402
 
@@ -66,6 +67,14 @@ def _orders_ref(orders_path):
     with open(os.path.join(os.path.dirname(orders_path), "meta.json")) as f:
         m = json.load(f)
     return f"{m['strategy']}'s {m['arm']}"
+
+
+def engine_defaults(cfg):
+    """The lag, exit fills and exit order the engine runs cfg with, its own defaults filled in."""
+    loaded = build_config(cfg)
+    return {"fundamentals_lag_days": loaded["static_config"]["fundamentals_lag_days"],
+            "exit_fill": loaded["exit_config_input"].get("exit_fill"),
+            "exit_before_entry": loaded["simulation_config_input"]["exit_before_entry"]}
 
 
 def order_counts(df):
@@ -120,6 +129,9 @@ def main(argv=None, provider=None):
     p.add_argument("--expect")
     p.add_argument("--compare-orders")
     a = p.parse_args(argv)
+    if a.arm in arms.PRE_DEFAULTS:
+        raise arms.NotApplicable(f"{a.arm} measured the engine before its 2026-12 defaults (exit fill, exit order, "
+                                 f"lag); run it from 8338623")
     os.makedirs(a.out, exist_ok=True)
     spec, typ = arms.build(a.strategy, a.arm), arms.strategy_type(a.strategy)
     meta_path = os.path.join(a.out, "meta.json")
@@ -132,8 +144,7 @@ def main(argv=None, provider=None):
         if spec.lag is not None:  # after the patch, so the lag reaches the patched copy too
             stack.enter_context(patches.lag(spec.lag))
         meta["generator_module"] = base._STRATEGY_REGISTRY[typ].__module__
-        if typ in patches.LAG_READERS:
-            meta["lag_in_effect"] = patches.lag_in_effect(typ)
+        meta["engine_defaults"] = engine_defaults(spec.cfg)
         if spec.next_open_patch:
             meta["patches"] = [name for name, _, _ in patches.SNIPPETS[typ]]
             meta["patched_source_sha256"] = patches.source_hashes()[typ]

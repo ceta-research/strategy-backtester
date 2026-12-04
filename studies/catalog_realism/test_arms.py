@@ -136,6 +136,28 @@ def test_comparators():
     assert arms.comparator("eod_breakout", "NX") == "B"
     assert arms.comparator("enhanced_breakout", "A") == arms.comparator("eod_technical_atsl", "A") == "W"
     assert arms.comparator("enhanced_breakout", "RX") == "R"
+    assert arms.comparator("low_pe", "AE") == arms.comparator("enhanced_breakout", "AE") == "A"
+    assert arms.comparator("eod_breakout", "NOW") == "B"
+
+
+@pytest.mark.parametrize("strategy", ALL)
+def test_ae_is_as_window_alone_so_the_engine_supplies_its_fills_order_and_lag(strategy):
+    a, ae = arms.build(strategy, "A"), arms.build(strategy, "AE")
+    assert ae.lag is None and not ae.next_open_patch and not ae.plain
+    assert ae.cfg["static"] == a.cfg["static"]
+    assert arms.changed_keys(a.cfg, ae.cfg) <= {"simulation.exit_before_entry", "exit.exit_fill"}
+    assert "exit_before_entry" not in ae.cfg["simulation"] and "exit_fill" not in ae.cfg["exit"]
+
+
+@pytest.mark.parametrize("strategy", SEVEN)
+def test_now_is_todays_form_default(strategy):
+    now = arms.build(strategy, "NOW").cfg
+    assert now == cases.load_base(strategy) and fetch_start(now) >= Y2011
+
+
+def test_now_skips_the_champions_and_pre_default_arms_are_named():
+    assert set(arms.applicable("NOW")) == set(SEVEN)
+    assert arms.PRE_DEFAULTS == {"L60", "L120", "L180", "X", "N", "NX", "A", "A60", "RX"}
 
 
 @pytest.mark.parametrize("strategy", ALL)
@@ -194,7 +216,14 @@ def test_repaired_arm_switches_the_provider():
 
 def test_cases_are_the_seven_defaults_then_the_two_champions():
     assert arms.CASES == SEVEN + ["enhanced_breakout", "eod_technical_atsl"]
-    assert all(arms.base(c) == cases.load_base(c) for c in SEVEN)
+
+
+@pytest.mark.parametrize("case", SEVEN)
+def test_a_default_is_the_one_measured_on_3_dec_which_differs_from_todays_in_its_window_alone(case):
+    measured, today = arms.base(case), cases.load_base(case)
+    assert arms.changed_keys(measured, today) == ({"static.start_epoch", "static.prefetch_days"}
+                                                  if case != "low_pe" else set())
+    assert measured["static"]["start_epoch"] == (1514764800 if case == "low_pe" else 1262304000)  # 2018, 2010
 
 
 @pytest.mark.parametrize("case", sorted(arms.CHAMPIONS))

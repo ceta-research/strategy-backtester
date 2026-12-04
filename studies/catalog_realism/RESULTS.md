@@ -122,6 +122,7 @@ quality_dip_tiered and trending_value move 2 to 3 pp of CAGR when the start move
 - **enhanced_breakout: no single figure.** RX is 15.65% for 2010-01-01 to 2025-01-01, idle until 2011-01-19. But a start one week later moves it 2.4 pp and a fresh start 5 pp, so quote a range, about 13% to 18% across the start and end dates tried here, or nothing.
 
 ## Rerun
+- **The engine has moved.** Since 2026-12 its defaults are what arms N, NX and A turn on (next-open fills, exits first, a 120-day lag), and its catalog defaults fetch from 2011. To repeat these tables, check out `8338623`; on later engines `run_arm.py` refuses those arms ([CLAUDE.md](CLAUDE.md)).
 - **Commands** are in [CLAUDE.md](CLAUDE.md). Run the baselines, the 2011 windows and one R cold, and replay the rest with `--replay-only`. Every R and RX run replays that R's full-table read and its split calendar.
 - **Order.** Each next-open and lag run compares its orders with the baseline's (`--compare-orders`), so the baseline runs first.
 - **The champions alone.** Some of their runs lean on the seven's:

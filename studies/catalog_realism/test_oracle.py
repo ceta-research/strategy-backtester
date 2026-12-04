@@ -62,6 +62,7 @@ def test_momentum_cascade_native_next_open_matches_the_oracle(tmp_path):
     """momentum_cascade's own exit_fill knob is the reference the oracle must agree with."""
     df = synth.bars({("S0", 600): 0.8, ("S3", 640): 0.8, ("S5", 660): 0.8})
     cfg = synth.tune(load_base("momentum_cascade"), "momentum_cascade", 400, 729, 400)
+    cfg["exit"]["exit_fill"] = ["close"]
     close = harness.run_config(cfg, synth.Provider(df), tmp_path / "close")[1]["orders"]
     cfg["exit"]["exit_fill"] = ["next_open"]
     nxt = harness.run_config(cfg, synth.Provider(df), tmp_path / "next")[1]["orders"]

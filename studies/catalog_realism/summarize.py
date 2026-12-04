@@ -56,6 +56,8 @@ ROWS = {
     "R": ("repaired provider", ARM, True),
     "R-slice": ("R from W's start", "W", True),
     "RX": ("repaired + tradeable exits", ARM, True),
+    "AE": ("A's window on the engine with A's fills, order and lag as defaults", ARM, False),
+    "NOW": ("the form's default now", ARM, False),
     "S-before": ("engine without slippage in trades", None, False),
     "S-after": ("engine with slippage in trades", "S-before", False),
 }
@@ -207,7 +209,8 @@ def _rows_and_checks(strategy, arm_runs, slip_ref):
                        "orders_vs": {k: v for k, v in (m.get("orders_vs") or {}).items() if k != "examples"} or None,
                        "orders_vs_ref": m.get("orders_vs_ref"),
                        "order_counts": m.get("order_counts"), "keys_ok": m.get("keys_ok"),
-                       "lag_in_effect": m.get("lag_in_effect"), "generator_module": m.get("generator_module")}
+                       "lag_in_effect": m.get("lag_in_effect"), "engine_defaults": m.get("engine_defaults"),
+                       "generator_module": m.get("generator_module")}
     w = arm_runs.get("W")
     for arm in ("B", "R"):  # each from W's start: B for the window's noise, R for whether repairs agree with W
         if w and arm in arm_runs and arm_runs[arm]["result"]:
