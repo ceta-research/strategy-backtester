@@ -206,7 +206,7 @@ class OrderGenerationUtil:
                 c: pl.Utf8 if c in utf8_cols else pl.Float64
                 for c in column_order
             })
-        df = pl.DataFrame(rows)
+        df = pl.DataFrame(rows, schema_overrides={"exit_volume": pl.Float64})  # null on a last-bar exit
         # Some signal generators (walk_forward_exit path) don't emit
         # exit_reason. Fill with "natural" so the column is never null and
         # downstream code can rely on non-null strings.
@@ -381,8 +381,7 @@ def _record_exit(instrument_order_config, entry_epoch, order_attributes,
         return
     attrs = copy.deepcopy(order_attributes)
     attrs["exit_price"] = decision.exit_price
-    if next_volume is not None:
-        attrs["exit_volume"] = next_volume
+    attrs["exit_volume"] = next_volume
     attrs["exit_config_ids"] = f"{exit_config_id}"
     attrs["exit_reason"] = decision.reason
     instrument_order_config[entry_epoch][decision.exit_epoch] = attrs
