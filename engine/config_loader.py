@@ -130,13 +130,15 @@ def build_config(raw: dict) -> dict:
 
 def _exits_first(cls, exit_config):
     """exit_before_entry's default: exits settle first when every exit row fills at the next open, where
-    the sale and the day's buys trade at the same open; entries first when exits fill at a close."""
+    the sale and the day's buys trade at the same open; entries first when exits fill at a close, or during
+    the session (momentum_cascade's stop_mode gtt)."""
     default_fill = NEXT_OPEN if getattr(cls, "EXITS_AT_NEXT_OPEN", False) else "close"
-    fills = {f for f in exit_config.get("exit_fill", [default_fill]) if f in EXIT_FILLS}
-    if len(fills) > 1:
-        raise ConfigError("simulation.exit_before_entry", "true or false, set in the config when exit.exit_fill "
-                                                          "sweeps both fills")
-    return fills == {NEXT_OPEN}
+    fills = [f for f in exit_config.get("exit_fill", [default_fill]) if f in EXIT_FILLS]
+    at_open = {f == NEXT_OPEN and stop == "close" for f in fills for stop in exit_config.get("stop_mode", ["close"])}
+    if len(at_open) > 1:
+        raise ConfigError("simulation.exit_before_entry", "true or false, set in the config when its exit rows "
+                                                          "fill at the open and at other times")
+    return at_open == {True}
 
 
 # ---------------------------------------------------------------------------

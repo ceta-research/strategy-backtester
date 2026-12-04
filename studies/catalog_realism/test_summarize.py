@@ -142,3 +142,11 @@ def test_runs_written_before_strategy_type_was_recorded_still_load(tmp_path):
         (tmp_path / name / "meta.json").write_text(json.dumps(meta))
     assert {s: list(a) for s, a in summarize.load_runs(str(tmp_path)).items()} == {
         "eod_technical": ["B"], "eod_technical_atsl": ["B"]}
+
+
+def test_a_table_refuses_runs_from_two_engines():
+    one, two = {"engine": "aaa", "lib": "bbb"}, {"engine": "ccc", "lib": "bbb"}
+    assert summarize.engine_note([{"engine_trees": [one, one], "engine_head": "1234567890"}], None) == \
+        "Engine at 1234567"
+    with pytest.raises(ValueError, match="2 engines"):
+        summarize.engine_note([{"engine_trees": [one]}, {"engine_trees": [two]}], None)

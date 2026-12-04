@@ -4,20 +4,16 @@ exit.exit_fill (next_open, the default, or close) chooses the fill on the genera
 the trigger close. simulation.exit_before_entry, unless a config sets it, follows the fill: exits first when
 every exit row fills at the next open.
 """
-import copy
 import os
 import sys
 
 import polars as pl
 import pytest
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from engine.config_loader import ConfigError, build_config, read_config  # noqa: E402
-from engine.pipeline import build_context  # noqa: E402
-from engine.signals.base import fill_at, get_signal_generator, hold_to_rebalance  # noqa: E402
-from scripts.benchmark.cases import load_base  # noqa: E402
+from engine.config_loader import ConfigError, build_config  # noqa: E402
+from engine.signals.base import fill_at, hold_to_rebalance  # noqa: E402
 from tests import synth  # noqa: E402
 
 CLOSE_FILL = ["low_pe", "trending_value", "factor_composite", "quality_dip_tiered", "enhanced_breakout",
@@ -71,6 +67,13 @@ def test_sweeping_both_fills_needs_an_explicit_exit_order():
     _, sim = loaded("momentum_cascade", exit={"exit_fill": ["close", "next_open"]},
                     simulation={"exit_before_entry": [False]})
     assert sim["exit_before_entry"] == [False]
+
+
+def test_an_intraday_stop_sells_mid_session_so_entries_stay_first():
+    assert loaded("momentum_cascade", exit={"stop_mode": ["gtt"]})[1]["exit_before_entry"] == [False]
+    with pytest.raises(ConfigError) as e:
+        loaded("momentum_cascade", exit={"stop_mode": ["close", "gtt"]})
+    assert e.value.field == "simulation.exit_before_entry"
 
 
 @pytest.mark.parametrize("fill", ["market", "", "open"])
@@ -139,6 +142,12 @@ def test_the_walk_starts_where_the_caller_says():
     assert hold_to_rebalance([1, 2, 3, 4], path, [100.0, 86.0, 95.0, 96.0], 1, 4, 100.0, 0.1) == (4, 97.0)
 
 
+def test_a_stop_before_a_missing_rebalance_bar_fills_at_the_next_bar_past_it():
+    # The instrument has no bar on the rebalance day (5): a stop the day before still fills at its next open.
+    assert hold_to_rebalance([1, 2, 3, 6], [100.0, 95.0, 85.0, 88.0], [100.0, 96.0, 94.0, 86.0], 1, 5, 100.0, 0.1) \
+        == (6, 86.0)
+
+
 def test_no_close_by_the_rebalance_gives_none():
     assert hold_to_rebalance([1, 2], [None, None], None, 0, 5, 100.0, 0.1) == (None, None)
 
@@ -158,9 +167,6 @@ CRASHES = {
     ("S0", 650): 0.85,  # quality_dip_tiered: drops after recoveries
     ("S1", 620): 0.85,
 }
-CHAMPION = {"enhanced_breakout": "strategies/enhanced_breakout/config_champion.yaml"}
-
-
 @pytest.fixture
 def bars(monkeypatch):
     synth.serve_fundamentals(monkeypatch)
@@ -169,16 +175,10 @@ def bars(monkeypatch):
 
 def orders(strategy, df, fill):
     """The generator's orders on the synthetic bars, with exit_fill set to fill (None: the default)."""
-    raw = read_config(os.path.join(ROOT, CHAMPION[strategy])) if strategy in CHAMPION else copy.deepcopy(
-        load_base(strategy))
-    start = 520 if strategy == "quality_dip_tiered" else 365  # it needs two years of bars before its first entry
-    cfg = synth.tune(raw, strategy, start, 729, start)
+    cfg = synth.default_config(strategy)
     if fill:
         cfg["exit"]["exit_fill"] = [fill]
-    config = build_config(cfg)
-    s = config["static_config"]
-    window = synth.Provider(df).fetch_ohlcv(["NSE"], None, s["start_epoch"], s["end_epoch"], s["prefetch_days"])
-    return get_signal_generator(strategy).generate_orders(build_context(config), window)
+    return synth.generate(cfg, df)
 
 
 def exit_of(df_orders, symbol, entry_after, entry_before):
@@ -247,3 +247,5 @@ def test_max_hold_exits_move_too(strategy, max_hold, bars):
     assert held.height > 0
     later = held.join(after, on=["instrument", "entry_epoch", "entry_config_ids"], suffix="_n")
     assert later.height == held.height and (later["exit_epoch_n"] == later["exit_epoch"] + synth.DAY).all()
+    # The opens come from the generator's own bars, which end a bar before the data: no exit fills past them.
+    assert after["exit_epoch"].max() <= D(728)

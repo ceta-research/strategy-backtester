@@ -31,7 +31,6 @@ import arms  # noqa: E402
 import cache  # noqa: E402
 import harness  # noqa: E402
 import oracle  # noqa: E402
-import patches  # noqa: E402
 from engine.config_loader import build_config  # noqa: E402
 from engine.signals import base  # noqa: E402
 from lib import provenance  # noqa: E402
@@ -139,15 +138,8 @@ def main(argv=None, provider=None):
     t0 = time.time()
     with ExitStack() as stack:
         stats = stack.enter_context(cache.installed(a.cache, replay_only=a.replay_only))
-        if spec.next_open_patch:
-            stack.enter_context(patches.next_open(typ))
-        if spec.lag is not None:  # after the patch, so the lag reaches the patched copy too
-            stack.enter_context(patches.lag(spec.lag))
         meta["generator_module"] = base._STRATEGY_REGISTRY[typ].__module__
         meta["engine_defaults"] = engine_defaults(spec.cfg)
-        if spec.next_open_patch:
-            meta["patches"] = [name for name, _, _ in patches.SNIPPETS[typ]]
-            meta["patched_source_sha256"] = patches.source_hashes()[typ]
         meta["cache"] = stats
         _dump(meta_path, meta)
         try:

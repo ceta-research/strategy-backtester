@@ -17,7 +17,6 @@ lag(days): sets FILING_LAG_DAYS in the three fundamentals modules (each reads it
 screens) and in the module of every registered generator that holds one, a patched copy included.
 """
 import contextlib
-import hashlib
 import importlib
 import inspect
 import types
@@ -80,11 +79,6 @@ def apply(src, snippets):
 
 def _module(strategy):
     return importlib.import_module(f"engine.signals.{strategy}")
-
-
-def source_hashes():
-    """sha256 of each patched module's source as the engine has it."""
-    return {s: hashlib.sha256(inspect.getsource(_module(s)).encode()).hexdigest() for s in SNIPPETS}
 
 
 @contextlib.contextmanager

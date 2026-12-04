@@ -31,8 +31,3 @@ def test_apply_refuses_a_missing_or_doubled_snippet():
     with pytest.raises(patches.PatchError):
         patches.apply("a b a", [("x", "a", "y")])
     assert patches.apply("a b c", [("x", "b", "y")]) == "a y c"
-
-
-def test_source_hashes_name_the_engine_files():
-    hashes = patches.source_hashes()
-    assert set(hashes) == set(patches.SNIPPETS) and all(len(h) == 64 for h in hashes.values())

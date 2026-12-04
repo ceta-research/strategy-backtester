@@ -20,7 +20,10 @@ The backtest pipelines. Strategy logic lives in `signals/` (see `signals/CLAUDE.
 
 ## Conventions
 
-- A new knob defaults to the old behaviour, so existing configs reproduce byte for byte (see the comments in `config_loader.py`). Two deliberate exceptions: the 2026-10-09 `ranking_nulls_last` flip, and 2026-12's exit fill, exit order and fundamentals lag (next section).
+- A new knob defaults to the old behaviour, so existing configs reproduce byte for byte (see the comments in `config_loader.py`). Two deliberate exceptions: the 2026-10-09 `ranking_nulls_last` flip, and 2026-12's exit fill, exit order and fundamentals lag (the section below).
+- Pass `maintain_order=True` to every polars `group_by`. `tests/test_determinism.py` scans `engine/*.py` and `engine/signals/*.py` for it.
+- Audit hooks in `scanner.py`, `order_generator.py` and `signals/eod_breakout.py` stay behind an `audit_mode and audit_collector is not None` check (with `self.` inside `OrderGenerationUtil`). `tests/test_audit_noninvasive.py` greps the source for these guards.
+- `tests/test_charges.py` pins every fee constant in `charges.py`. A rate change edits both in the same commit, with a rate-vintage note in the `charges.py` docstring. `prod_runner/` holds hand copies of code from `charges.py`, `internal_regime.py` and `intraday_breakout_pipeline.py` that a change here doesn't reach: see `prod_runner/CLAUDE.md`.
 
 ## Exit fill, exit order, fundamentals lag
 
@@ -28,9 +31,6 @@ The backtest pipelines. Strategy logic lives in `signals/` (see `signals/CLAUDE.
 - `simulation.exit_before_entry`, unless a config sets it, follows the fill (`config_loader._exits_first`): exits first where every exit row fills at the next open, which includes eod_breakout and eod_technical (`EXITS_AT_NEXT_OPEN`); entries first for every other generator. A config that sweeps both fills must set it.
 - `static.fundamentals_lag_days` (120; `validate_config` refuses under 60) is how long after a fiscal period ends its figures count, in every screen that reads fundamentals. A hosted run can't send it.
 - To reproduce a figure from before 2026-12: `exit_fill: [close]` and `exit_before_entry: [false]` give the old fills and order; the old 45-day lag is refused.
-- Pass `maintain_order=True` to every polars `group_by`. `tests/test_determinism.py` scans `engine/*.py` and `engine/signals/*.py` for it.
-- Audit hooks in `scanner.py`, `order_generator.py` and `signals/eod_breakout.py` stay behind an `audit_mode and audit_collector is not None` check (with `self.` inside `OrderGenerationUtil`). `tests/test_audit_noninvasive.py` greps the source for these guards.
-- `tests/test_charges.py` pins every fee constant in `charges.py`. A rate change edits both in the same commit, with a rate-vintage note in the `charges.py` docstring. `prod_runner/` holds hand copies of code from `charges.py`, `internal_regime.py` and `intraday_breakout_pipeline.py` that a change here doesn't reach: see `prod_runner/CLAUDE.md`.
 
 ## Test
 

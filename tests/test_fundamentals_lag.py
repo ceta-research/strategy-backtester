@@ -3,6 +3,7 @@
 A fiscal year's figures count from its period end plus the lag. NSE rows carry no usable filing date (the
 period end stands in for it), and SEBI gives listed companies 60 days for audited annual results.
 """
+import importlib
 import os
 import sys
 
@@ -13,6 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from engine.config_loader import ConfigError, build_config  # noqa: E402
 from engine.signals import base, factor_composite, low_pe, trending_value  # noqa: E402
+from tests import synth  # noqa: E402
 
 DAY = 86400
 REB = 1_600_000_000
@@ -59,6 +61,30 @@ def test_the_default_is_120_days():
 
 def test_60_days_loads():
     assert build_config({"static": {"fundamentals_lag_days": 60}})["static_config"]["fundamentals_lag_days"] == 60
+
+
+@pytest.mark.parametrize("strategy,screen", [
+    ("low_pe", "screen_at_date"), ("trending_value", "quality_screen"), ("trending_value", "growth_rank"),
+    ("factor_composite", "compute_fundamental_scores"), ("enhanced_breakout", "passes_fundamental_filter"),
+])
+def test_each_generator_hands_its_configs_lag_to_its_screens(strategy, screen, monkeypatch):
+    synth.serve_fundamentals(monkeypatch)
+    module, seen = importlib.import_module(f"engine.signals.{strategy}"), []
+    real = getattr(module, screen)
+
+    def spy(*args, lag_days, **kw):
+        seen.append(lag_days)
+        return real(*args, lag_days=lag_days, **kw)
+
+    monkeypatch.setattr(module, screen, spy)
+    cfg = synth.default_config(strategy)
+    cfg["static"]["fundamentals_lag_days"] = 77
+    if strategy == "enhanced_breakout":  # its champion reads no fundamentals; a ROE floor makes it
+        cfg["entry"]["roe_threshold"] = [5]
+        monkeypatch.setattr(module, "fetch_fundamentals", lambda exchanges: {
+            s: [{"epoch": synth.day(-275), "roe": 20.0, "de": 0.5, "pe": 5.0}] for s in synth.SYMBOLS})
+    synth.generate(cfg, synth.bars())
+    assert seen and set(seen) == {77}
 
 
 @pytest.mark.parametrize("lag", [59, 0, -1, "120", True, None, float("nan")])

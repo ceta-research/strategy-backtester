@@ -58,6 +58,7 @@ ROWS = {
     "RX": ("repaired + tradeable exits", ARM, True),
     "AE": ("A's window on the engine with A's fills, order and lag as defaults", ARM, False),
     "NOW": ("the form's default now", ARM, False),
+    "BC": ("B with close fills and entries first set", ARM, False),
     "S-before": ("engine without slippage in trades", None, False),
     "S-after": ("engine with slippage in trades", "S-before", False),
 }
@@ -385,8 +386,11 @@ def markdown(summaries, engine_note):
 
 
 def engine_note(summaries, ref):
-    """Name the engine by a commit whose engine/, lib/ and run.py trees every run matched."""
+    """Name the engine by a commit whose engine/, lib/ and run.py trees every run matched. A table's rows are
+    compared with each other, so runs on different engines are refused (before_after.py compares two)."""
     trees = {json.dumps(t, sort_keys=True) for s in summaries for t in s.get("engine_trees", [])}
+    if len(trees) > 1:
+        raise ValueError(f"runs on {len(trees)} engines in one table: summarize one runs folder per engine")
     head = next((s["engine_head"] for s in summaries if s.get("engine_head")), None)
     if ref and len(trees) == 1:
         if json.dumps(harness.engine_trees(ref), sort_keys=True) in trees:

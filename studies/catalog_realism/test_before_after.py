@@ -48,9 +48,10 @@ def test_rows_per_case(tmp_path):
 
 def test_the_oracle_line_reads_aes_gate_and_orders(tmp_path):
     out = {c["case"]: c for c in before_after.table(*folders(tmp_path))}
-    assert out["eod_breakout"]["oracle"]["gate"] == {"trades_equal": True, "equity_equal": True, "summary_diff": {}}
-    assert out["eod_breakout"]["oracle"]["orders"]["identical"] == 9 and "examples" not in out["eod_breakout"]["oracle"]["orders"]
-    assert out["low_pe"]["oracle"] == {"gate": None, "orders": None}
+    ae = out["eod_breakout"]["oracles"]["AE"]
+    assert ae["gate"] == {"trades_equal": True, "equity_equal": True, "summary_diff": {}}
+    assert ae["orders"]["identical"] == 9 and "examples" not in ae["orders"]
+    assert out["eod_breakout"]["oracles"]["BC"] == out["low_pe"]["oracles"]["AE"] == {"gate": None, "orders": None}
 
 
 def test_the_markdown_has_a_row_per_run_and_the_oracle(tmp_path):

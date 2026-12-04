@@ -7,7 +7,8 @@ of the case's), the fundamentals lag to set and whether the next-open fill patch
 Epochs and prefetch stay ints, so an arm meant to replay a snapshot sends the same SQL as the run that fetched it.
 
 The realism arms (`PRE_DEFAULTS`) measured the engine before 2026-12, which has their fills, order and lag as
-its defaults; run_arm refuses them here (run them from 8338623). AE and NOW measure the engine that has them.
+its defaults; run_arm refuses them here (run them from 8338623). AE and NOW measure the engine that has them,
+and BC its way back to the old fills and order.
 """
 import copy
 import functools
@@ -78,7 +79,7 @@ WARMUP = {
 }
 
 ARMS = ["B", "G1A", "W", "WMIN", "P", "L60", "L120", "L180", "X", "N", "NX", "A", "A60", "PL7", "PLM", "R", "RX",
-        "END", "AE", "NOW"]
+        "END", "AE", "NOW", "BC"]
 # Arms that set what the engine has done by default since 2026-12: the exit fill, the exit order or the lag.
 PRE_DEFAULTS = {"L60", "L120", "L180", "X", "N", "NX", "A", "A60", "RX"}
 EXITS_FIRST = "simulation.exit_before_entry"
@@ -89,7 +90,7 @@ KEYS = {"B": set(), "G1A": set(), "L60": set(), "L120": set(), "L180": set(), "N
         "P": {"static.start_epoch", "static.prefetch_days"}, "PL7": {"static.start_epoch", "static.prefetch_days"},
         "PLM": {"static.start_margin"}, "R": {"static.data_provider"}, "RX": {"static.data_provider", EXITS_FIRST},
         "X": {EXITS_FIRST}, "NX": {EXITS_FIRST}, "A": {EXITS_FIRST}, "A60": {EXITS_FIRST}, "END": {"static.end_epoch"},
-        "AE": set(), "NOW": set()}
+        "AE": set(), "NOW": set(), "BC": {EXITS_FIRST}}
 
 
 class NotApplicable(ValueError):
@@ -160,7 +161,7 @@ def comparator(case, arm):
 
 def expected_keys(case, arm):
     keys = set(KEYS[arm])
-    if case in EXIT_FILL and arm in ("N", "NX", "A", "A60", "RX"):
+    if case in EXIT_FILL and arm in ("N", "NX", "A", "A60", "RX") or case in NEXT_OPEN and arm == "BC":
         keys.add("exit.exit_fill")
     if arm in ("W", "A", "A60", "AE") and _carries_window(case):
         keys.add("static.start_epoch")
@@ -244,6 +245,10 @@ def build(case, arm):
             _window(cfg, w_prefetch(case))
     elif arm == "NOW":
         spec.cfg = load_base(case)
+    elif arm == "BC":  # B with the old fills and order set: the engine's documented way back, lag aside
+        if case in NEXT_OPEN:
+            _set(cfg, "exit.exit_fill", ["close"])
+        _set(cfg, EXITS_FIRST, [False])
     return spec
 
 

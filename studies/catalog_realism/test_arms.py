@@ -155,6 +155,20 @@ def test_now_is_todays_form_default(strategy):
     assert now == cases.load_base(strategy) and fetch_start(now) >= Y2011
 
 
+@pytest.mark.parametrize("strategy,keys", [
+    ("low_pe", {"simulation.exit_before_entry", "exit.exit_fill"}),
+    ("momentum_cascade", {"simulation.exit_before_entry", "exit.exit_fill"}),
+    ("enhanced_breakout", {"simulation.exit_before_entry", "exit.exit_fill"}),
+    ("eod_breakout", {"simulation.exit_before_entry"}),
+    ("eod_technical_atsl", {"simulation.exit_before_entry"}),
+])
+def test_bc_sets_the_old_fills_and_order_and_nothing_else(strategy, keys):
+    bc = arms.build(strategy, "BC")
+    assert arms.changed_keys(arms.base(strategy), bc.cfg) == arms.expected_keys(strategy, "BC") == keys
+    assert bc.cfg["simulation"]["exit_before_entry"] == [False]
+    assert bc.cfg["exit"].get("exit_fill", ["close"]) == ["close"] and bc.lag is None and not bc.next_open_patch
+
+
 def test_now_skips_the_champions_and_pre_default_arms_are_named():
     assert set(arms.applicable("NOW")) == set(SEVEN)
     assert arms.PRE_DEFAULTS == {"L60", "L120", "L180", "X", "N", "NX", "A", "A60", "RX"}
