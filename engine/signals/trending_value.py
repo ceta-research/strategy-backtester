@@ -33,6 +33,7 @@ from engine.signals.factor_composite import (
     SECONDS_PER_DAY,
     _empty_orders,
     _build_exchange_filter,
+    published_by,
     query_fundamentals,
 )
 
@@ -116,11 +117,7 @@ def quality_screen(
     if df_fund.is_empty():
         return set()
 
-    cutoff = rebalance_epoch - lag_days * SECONDS_PER_DAY
-    df = df_fund.filter(
-        (pl.col("instrument").is_in(list(eligible_instruments)))
-        & (pl.col("period_epoch") <= cutoff)
-    )
+    df = published_by(df_fund, eligible_instruments, rebalance_epoch, lag_days)
     if df.is_empty():
         return set()
 
@@ -156,11 +153,7 @@ def growth_rank(
     if df_fund.is_empty() or not qualified_instruments:
         return []
 
-    cutoff = rebalance_epoch - lag_days * SECONDS_PER_DAY
-    df = df_fund.filter(
-        (pl.col("instrument").is_in(list(qualified_instruments)))
-        & (pl.col("period_epoch") <= cutoff)
-    )
+    df = published_by(df_fund, qualified_instruments, rebalance_epoch, lag_days)
     if df.is_empty():
         return []
 

@@ -41,10 +41,10 @@ from engine.signals.factor_composite import (
     _epoch_to_ym,
     _empty_orders,
     _build_exchange_filter,
+    published_by,
     query_fundamentals,
     EXCHANGE_SUFFIX,
     US_EXCHANGES,
-    SECONDS_PER_DAY,
 )
 
 
@@ -129,11 +129,7 @@ def screen_at_date(
     if df_fund.is_empty():
         return []
 
-    cutoff = rebalance_epoch - lag_days * SECONDS_PER_DAY
-    df = df_fund.filter(
-        (pl.col("instrument").is_in(list(eligible_instruments)))
-        & (pl.col("period_epoch") <= cutoff)
-    )
+    df = published_by(df_fund, eligible_instruments, rebalance_epoch, lag_days)
 
     if df.is_empty():
         return []

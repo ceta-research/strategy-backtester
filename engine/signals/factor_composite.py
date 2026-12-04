@@ -97,6 +97,12 @@ def _build_exchange_filter(exchanges: list[str]) -> tuple[str, bool]:
     return " AND ".join(clauses) if clauses else "1=1", needs_profile
 
 
+def published_by(df_fund: pl.DataFrame, instruments, rebalance_epoch: int, lag_days) -> pl.DataFrame:
+    """The instruments' rows whose fiscal period ended at least lag_days before rebalance_epoch."""
+    cutoff = rebalance_epoch - lag_days * SECONDS_PER_DAY
+    return df_fund.filter(pl.col("instrument").is_in(list(instruments)) & (pl.col("period_epoch") <= cutoff))
+
+
 def query_fundamentals(sql: str) -> pl.DataFrame:
     """Run a fundamentals query; an empty frame when it returns no rows.
 
@@ -252,12 +258,7 @@ def compute_fundamental_scores(
     if df_fund.is_empty():
         return {}
 
-    # Point-in-time: only use filings where period_epoch + lag_days <= rebalance
-    cutoff = rebalance_epoch - lag_days * SECONDS_PER_DAY
-    df = df_fund.filter(
-        (pl.col("instrument").is_in(list(eligible_instruments)))
-        & (pl.col("period_epoch") <= cutoff)
-    )
+    df = published_by(df_fund, eligible_instruments, rebalance_epoch, lag_days)
 
     if df.is_empty():
         return {}
