@@ -10,11 +10,11 @@ config_loader.UNREAD_STATIC. Of the static settings, a hosted run takes only tho
 sends; the engine's execution settings (compute, workers, slippage, filters) keep their defaults.
 """
 
-import math
 import os
 import re
 
-from engine.config_loader import SWEEP_SECTIONS, UNREAD_STATIC, ConfigError, build_config, combinations, sections
+from engine.config_loader import (SWEEP_SECTIONS, UNREAD_STATIC, ConfigError, build_config, combinations, is_number,
+                                  sections)
 
 STRATEGIES = ("eod_breakout", "eod_technical", "factor_composite", "low_pe", "momentum_cascade",
               "quality_dip_tiered", "trending_value")
@@ -91,7 +91,7 @@ def _check_value(field, value, default):
     if isinstance(default, bool):
         ok, want = isinstance(value, bool), "true or false"
     elif isinstance(default, (int, float)):
-        ok, want = _is_number(value), "a number"
+        ok, want = is_number(value), "a number"
     elif isinstance(default, str):
         ok, want = isinstance(value, str) and _PLAIN.fullmatch(value), _PLAIN_WANT
     elif isinstance(default, dict):
@@ -101,10 +101,6 @@ def _check_value(field, value, default):
         ok, want = False, "a value this check knows"
     if not ok:
         raise ConfigError(field, want)
-
-
-def _is_number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def _check_dict(field, value, default):

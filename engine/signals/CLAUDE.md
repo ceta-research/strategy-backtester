@@ -17,7 +17,7 @@ Fast checks for a new generator, from the repo root: `.venv/bin/python -m pytest
 - Enter at the next bar's open. `add_next_day_values` adds `next_epoch` and `next_open`. `tests/test_signal_audit.py` fails on `entry_price = row["close"]` unless the file is in its `FLAGGED` or `FALLBACK_OK` set.
 - `walk_forward_exit` takes `require_peak_recovery` by keyword with no default: `True` for dip-buy, `False` for breakout and momentum.
 - `walk_forward_exit` takes `trailing_stop_fraction` in [0, 1] and raises outside that range. Divide a YAML `trailing_stop_pct` by 100.
-- An exit decided at a close fills through `fill_at` (or `walk_forward_exit(opens=...)`, or `hold_to_rebalance`): at the next open when the exit row's `exit_fill` is `next_open` (`fill_opens`). A generator that offers the choice adds `exit_fill_param` to its exit builder; one whose exits always fill at the next open sets `EXITS_AT_NEXT_OPEN = True`. Either one turns exits first on by default (`engine/CLAUDE.md`).
+- An exit decided at a close fills through `fill_at` (or `walk_forward_exit(opens=...)`, or `hold_to_rebalance`): at the next open when the exit row's `exit_fill` is `next_open` (`fill_opens`). A generator that offers the choice adds `exit_fill_param` to its exit builder; one whose rows fill by more than that key (always at the next open, or by a stop mode) answers with a static `exit_rows_at_open(exit_config)`. Either one turns exits first on by default (`engine/CLAUDE.md`).
 - A screen that reads fundamentals takes the lag from `fundamentals_lag(context)`.
 
 ## Helpers in `base.py`

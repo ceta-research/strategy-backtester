@@ -28,7 +28,7 @@ The backtest pipelines. Strategy logic lives in `signals/` (see `signals/CLAUDE.
 ## Exit fill, exit order, fundamentals lag
 
 - `exit.exit_fill` (`next_open` by default, or `close`) sits on every generator that once filled a close-triggered exit at that close: low_pe, factor_composite, trending_value, quality_dip_tiered, enhanced_breakout and momentum_cascade. A walk fills through `signals/base.fill_at`.
-- `simulation.exit_before_entry`, unless a config sets it, follows the fill (`config_loader._exits_first`): exits first where every exit row fills at the next open, which includes eod_breakout and eod_technical (`EXITS_AT_NEXT_OPEN`); entries first for every other generator. A config that sweeps both fills must set it.
+- `simulation.exit_before_entry`, unless a config sets it, follows the fill (`config_loader._exits_first`): exits first where every exit row fills at the next open, which includes eod_breakout and eod_technical; entries first for every other generator. A generator whose rows fill by more than `exit_fill` answers with its own `exit_rows_at_open` (eod_breakout, eod_technical, momentum_cascade). A config whose rows fill both ways must set it.
 - `static.fundamentals_lag_days` (120; `validate_config` refuses under 60) is how long after a fiscal period ends its figures count, in every screen that reads fundamentals. A hosted run can't send it.
 - To reproduce a figure from before 2026-12: `exit_fill: [close]` and `exit_before_entry: [false]` give the old fills and order; the old 45-day lag is refused.
 

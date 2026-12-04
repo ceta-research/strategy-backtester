@@ -381,8 +381,8 @@ def process(context, df_orders, epoch_wise_instrument_stats, current_snapshot, s
             #   available same-session. Use this for strategies that rely on
             #   recycling capital within the same day.
             #
-            # Choose per-strategy via sim_config["exit_before_entry"]; the
-            # default of False preserves historical result comparability.
+            # sim_config["exit_before_entry"] chooses; config_loader derives its default from the strategy's
+            # exit fill (exits first where every exit fills at the next open).
             if exit_before_entry:
                 # Exits first: frees capital + position slots before entries
                 current_positions_count, margin_available = _process_exits(
@@ -401,33 +401,18 @@ def process(context, df_orders, epoch_wise_instrument_stats, current_snapshot, s
                 # override (found 2026-10-11: exits-first runs sized at 1/15, not 0.95/15).
                 order_value = _base_order_value(sim_config, current_account_value, margin_available, max_positions)
 
-                current_positions_count, margin_available = _process_entries(
-                    orders, current_positions, current_positions_count, margin_available,
-                    order_value, current_account_value, max_positions, max_positions_per_instrument,
-                    sim_config, epoch_wise_instrument_stats, simulation_date_epoch,
-                    config_order_ids, date_orders, slippage_rate=slippage_rate,
-                    missing_avg_txn_policy=missing_avg_txn_policy,
-                    missing_avg_txn_log=missing_avg_txn_log)
-                # An order that entered today and exits today joined the exit list after it was settled.
-                current_positions_count, margin_available = _process_exits(
-                    orders, current_positions, current_positions_count, margin_available, trade_log,
-                    slippage_rate=slippage_rate)
-            else:
-                # Default: entries first, then exits (matches ATO_Simulator).
-                # See the module-level comment at the top of _process_entries
-                # for why this matches ATO; callers who want exit_before_entry
-                # semantics pass sim_config["exit_before_entry"] = True.
-                current_positions_count, margin_available = _process_entries(
-                    orders, current_positions, current_positions_count, margin_available,
-                    order_value, current_account_value, max_positions, max_positions_per_instrument,
-                    sim_config, epoch_wise_instrument_stats, simulation_date_epoch,
-                    config_order_ids, date_orders, slippage_rate=slippage_rate,
-                    missing_avg_txn_policy=missing_avg_txn_policy,
-                    missing_avg_txn_log=missing_avg_txn_log)
-
-                current_positions_count, margin_available = _process_exits(
-                    orders, current_positions, current_positions_count, margin_available, trade_log,
-                    slippage_rate=slippage_rate)
+            # Entries first, then exits, matches ATO_Simulator (see the comment at the top of _process_entries).
+            current_positions_count, margin_available = _process_entries(
+                orders, current_positions, current_positions_count, margin_available,
+                order_value, current_account_value, max_positions, max_positions_per_instrument,
+                sim_config, epoch_wise_instrument_stats, simulation_date_epoch,
+                config_order_ids, date_orders, slippage_rate=slippage_rate,
+                missing_avg_txn_policy=missing_avg_txn_policy,
+                missing_avg_txn_log=missing_avg_txn_log)
+            # Under exits first, this settles the orders that entered today and exit today.
+            current_positions_count, margin_available = _process_exits(
+                orders, current_positions, current_positions_count, margin_available, trade_log,
+                slippage_rate=slippage_rate)
 
         # MTM update
         if simulation_date_epoch in mtm_epochs:

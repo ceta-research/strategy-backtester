@@ -30,6 +30,7 @@ import time
 import polars as pl
 
 from engine.config_loader import (
+    NEXT_OPEN,
     get_entry_config_iterator,
     get_exit_config_iterator,
 )
@@ -342,6 +343,11 @@ class MomentumCascadeSignalGenerator:
             "regime_instrument": entry_cfg.get("regime_instrument", [""]),
             "regime_sma_period": entry_cfg.get("regime_sma_period", [0]),
         }
+
+    @staticmethod
+    def exit_rows_at_open(exit_config):
+        """A row fills at the next open with exit_fill next_open and a close stop; a gtt stop sells mid-session."""
+        return {f == NEXT_OPEN and s == "close" for f in exit_config["exit_fill"] for s in exit_config["stop_mode"]}
 
     @staticmethod
     def build_exit_config(exit_cfg: dict) -> dict:

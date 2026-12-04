@@ -87,7 +87,7 @@ def test_each_generator_hands_its_configs_lag_to_its_screens(strategy, screen, m
     assert seen and set(seen) == {77}
 
 
-@pytest.mark.parametrize("lag", [59, 0, -1, "120", True, None, float("nan")])
+@pytest.mark.parametrize("lag", [59, 0, -1, "120", True, None, float("nan"), float("inf")])
 def test_a_lag_under_60_or_not_a_number_is_refused(lag):
     with pytest.raises(ConfigError) as e:
         build_config({"static": {"fundamentals_lag_days": lag}})

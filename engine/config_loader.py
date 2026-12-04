@@ -25,7 +25,7 @@ FUNDAMENTALS_LAG_DAYS = 120
 MIN_FUNDAMENTALS_LAG_DAYS = 60
 
 # exit.exit_fill: where an exit decided at a close fills. A generator offers the key when it can fill at the
-# next open (signals/base.exit_fill_param), or sets EXITS_AT_NEXT_OPEN when its exits always fill there.
+# next open (signals/base.exit_fill_param).
 NEXT_OPEN = "next_open"
 EXIT_FILLS = (NEXT_OPEN, "close")
 
@@ -37,6 +37,11 @@ class ConfigError(ValueError):
     def __init__(self, field, want):
         super().__init__(f"{field}: {want}" if field else want)
         self.field, self.want = field, want
+
+
+def is_number(value):
+    """A finite int or float, not a bool."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def read_config(path: str):
@@ -130,11 +135,14 @@ def build_config(raw: dict) -> dict:
 
 def _exits_first(cls, exit_config):
     """exit_before_entry's default: exits settle first when every exit row fills at the next open, where
-    the sale and the day's buys trade at the same open; entries first when exits fill at a close, or during
-    the session (momentum_cascade's stop_mode gtt)."""
-    default_fill = NEXT_OPEN if getattr(cls, "EXITS_AT_NEXT_OPEN", False) else "close"
-    fills = [f for f in exit_config.get("exit_fill", [default_fill]) if f in EXIT_FILLS]
-    at_open = {f == NEXT_OPEN and stop == "close" for f in fills for stop in exit_config.get("stop_mode", ["close"])}
+    the sale and the day's buys trade at the same open; entries first when exits fill at a close or during the
+    session. A generator with exit_rows_at_open answers for its rows; for any other, exit.exit_fill does."""
+    if any(f not in EXIT_FILLS for f in exit_config.get("exit_fill", [])):
+        return False  # validate_config refuses the value on its own field
+    if hasattr(cls, "exit_rows_at_open"):
+        at_open = cls.exit_rows_at_open(exit_config)
+    else:
+        at_open = {f == NEXT_OPEN for f in exit_config.get("exit_fill", ["close"])}
     if len(at_open) > 1:
         raise ConfigError("simulation.exit_before_entry", "true or false, set in the config when its exit rows "
                                                           "fill at the open and at other times")
@@ -286,7 +294,7 @@ def validate_config(config: dict) -> None:
     if static["start_epoch"] >= static["end_epoch"]:
         raise ConfigError("static.start_epoch", "an epoch before static.end_epoch")
     lag = static.get("fundamentals_lag_days", FUNDAMENTALS_LAG_DAYS)
-    if isinstance(lag, bool) or not isinstance(lag, (int, float)) or not lag >= MIN_FUNDAMENTALS_LAG_DAYS:
+    if not is_number(lag) or lag < MIN_FUNDAMENTALS_LAG_DAYS:
         raise ConfigError("static.fundamentals_lag_days", f"a number of days, at least {MIN_FUNDAMENTALS_LAG_DAYS}")
 
     sim = config["simulation_config_input"]
