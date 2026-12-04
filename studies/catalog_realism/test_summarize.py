@@ -5,7 +5,7 @@ import polars as pl
 import pytest
 
 import summarize
-import synth
+from tests import synth
 from engine.charges import calculate_charges
 
 D = synth.day

@@ -1,4 +1,4 @@
-"""Synthetic bars and fundamentals for the study's tests: no API, no network.
+"""Synthetic bars and fundamentals for tests (the engine's and studies/catalog_realism's): no API, no network.
 
 Every calendar day is a trading day, so day i is EPOCH0 + i days. Each instrument drifts up with a
 slow wave, which gives dip-buy and momentum entries; `crashes` plants permanent drops on given days,

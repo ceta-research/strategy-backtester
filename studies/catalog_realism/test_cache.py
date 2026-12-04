@@ -5,7 +5,7 @@ import polars as pl
 import pytest
 
 import cache
-import synth
+from tests import synth
 from lib.cr_client import CetaResearch
 
 

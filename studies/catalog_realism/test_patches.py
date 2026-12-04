@@ -8,7 +8,7 @@ import arms
 import harness
 import oracle
 import patches
-import synth
+from tests import synth
 from engine.signals import base
 from engine.signals import factor_composite, low_pe, trending_value
 

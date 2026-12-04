@@ -8,7 +8,7 @@ import pytest
 import arms
 import run_arm
 import summarize
-import synth
+from tests import synth
 from lib.cr_client import CetaResearch
 
 real_base = arms.base

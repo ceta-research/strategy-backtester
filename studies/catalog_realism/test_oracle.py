@@ -3,7 +3,7 @@ import polars as pl
 
 import harness
 import oracle
-import synth
+from tests import synth
 from scripts.benchmark.cases import load_base
 
 D = synth.day
