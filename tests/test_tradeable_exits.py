@@ -223,6 +223,12 @@ def test_factor_composite_mid_month_stop_moves_and_exit_day_stop_keeps_its_close
     assert exit_of(after, "S3", D(456), D(486)) == (D(486), bar(bars, "S3", 486, "close"))
 
 
+def test_factor_composite_stop_on_its_entry_bar_fills_the_next_morning(monkeypatch):
+    synth.serve_fundamentals(monkeypatch)
+    df = synth.bars({**CRASHES, ("S6", 426): 0.6})  # S6 enters at day 426's open, then closes 40% lower
+    assert exit_of(orders("factor_composite", df, None), "S6", D(425), D(427)) == (D(427), bar(df, "S6", 427, "open"))
+
+
 def test_trending_value_rebalance_day_stop_keeps_its_close_and_the_others_move(bars):
     before, after = orders("trending_value", bars, "close"), orders("trending_value", bars, None)
     exits = lambda df, s: set(zip(*df.filter(pl.col("instrument") == f"NSE:{s}").select(["exit_epoch", "exit_price"])))

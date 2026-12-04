@@ -5,7 +5,9 @@
 A UI or another tool can build its parameter forms from this instead of keeping
 its own copy. It reads the engine as it is and changes nothing it runs:
 - shared: the static, scanner and simulation sections `load_config` builds for an
-  empty config, i.e. every key with its default;
+  empty config, i.e. every key with its default. An empty config runs eod_technical,
+  so `exit_before_entry` is its derived `[True]`, as for every catalog strategy; a
+  strategy whose exits fill at a close loads `[False]` (config_loader._exits_first);
 - strategies: each registered strategy's entry and exit sections, built for a
   config that names only that strategy;
 - champions: each strategies/<name>/config_champion.yaml as `load_config` loads it;

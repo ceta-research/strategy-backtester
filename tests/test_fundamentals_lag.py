@@ -3,6 +3,7 @@
 A fiscal year's figures count from its period end plus the lag. NSE rows carry no usable filing date (the
 period end stands in for it), and SEBI gives listed companies 60 days for audited annual results.
 """
+import ast
 import importlib
 import os
 import sys
@@ -10,7 +11,8 @@ import sys
 import polars as pl
 import pytest
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
 
 from engine.config_loader import ConfigError, build_config  # noqa: E402
 from engine.signals import base, factor_composite, low_pe, trending_value  # noqa: E402
@@ -85,6 +87,33 @@ def test_each_generator_hands_its_configs_lag_to_its_screens(strategy, screen, m
             s: [{"epoch": synth.day(-275), "roe": 20.0, "de": 0.5, "pe": 5.0}] for s in synth.SYMBOLS})
     synth.generate(cfg, synth.bars())
     assert seen and set(seen) == {77}
+
+
+def _is_lag_call(node):
+    return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "fundamentals_lag"
+
+
+def test_every_generator_passes_the_configs_lag():
+    """Source check, for the generators the test above can't run on synthetic bars (earnings_dip,
+    forced_selling_dip, momentum_dip_quality): every lag_days= argument a generator passes is
+    fundamentals_lag(...) or a name only ever assigned from it."""
+    signals = os.path.join(ROOT, "engine", "signals")
+    passed, bad = set(), []
+    for name in sorted(os.listdir(signals)):
+        if not name.endswith(".py") or name == "base.py":
+            continue
+        tree = ast.parse(open(os.path.join(signals, name)).read())
+        assigned = [(t.id, n.value) for n in ast.walk(tree) if isinstance(n, ast.Assign)
+                    for t in n.targets if isinstance(t, ast.Name)]
+        for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call)):
+            for kw in (k for k in call.keywords if k.arg == "lag_days"):
+                v = kw.value
+                ok = _is_lag_call(v) or isinstance(v, ast.Name) and all(
+                    _is_lag_call(value) for target, value in assigned if target == v.id)
+                (passed.add(name) if ok else bad.append(f"{name}:{kw.value.lineno}"))
+    assert not bad
+    assert {"earnings_dip.py", "forced_selling_dip.py", "momentum_dip_quality.py", "enhanced_breakout.py",
+            "low_pe.py", "factor_composite.py", "trending_value.py"} <= passed
 
 
 @pytest.mark.parametrize("lag", [59, 0, -1, "120", True, None, float("nan"), float("inf")])
