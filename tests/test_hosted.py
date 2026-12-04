@@ -138,6 +138,8 @@ SERVER_SENDS = [  # (strategy, section.key, value): values the platform's own ch
     ("trending_value", "entry.rebalance_frequency", ["quarterly", "yearly"]),
     ("trending_value", "entry.growth_weights", [{"earnings": 0.5, "revenue": 0.5}]),
     ("quality_dip_tiered", "entry.min_yearly_return_pct", [0, 0.3]),
+    ("low_pe", "exit.exit_fill", ["close"]),
+    ("eod_breakout", "simulation.exit_before_entry", [False]),
 ]
 
 
@@ -230,6 +232,10 @@ REFUSED = [  # (name, cfg, field, words the reason holds)
      "static.start_epoch", "before static.end_epoch"),
     ("no positions", with_value(EOD, "simulation.max_positions", [15, 0]),
      "simulation.max_positions[1]", "above 0"),
+    ("a fundamentals lag, which a hosted run keeps at the engine's", with_value(EOD, "static.fundamentals_lag_days", 120),
+     "static.fundamentals_lag_days", "one of"),
+    ("an exit fill the engine doesn't have", with_value(form_default("low_pe"), "exit.exit_fill", ["market"]),
+     "exit.exit_fill[0]", "next_open or close"),
     ("no trailing stop on eod_technical", with_value(form_default("eod_technical"), "exit.trailing_stop_pct", [0]),
      "exit.trailing_stop_pct[0]", "above 0"),
     ("an instrument with no symbols key", with_value(EOD, "scanner.instruments", [[{"exchange": "NSE"}]]),
