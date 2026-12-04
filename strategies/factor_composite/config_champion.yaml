@@ -1,4 +1,5 @@
 # factor_composite champion (2026-04-24, post-audit engine fbcd36a+).
+# Figures below predate the 2026-12 engine defaults and the 2011 window.
 #
 # Full-period (2010-2026): CAGR=14.78%, MDD=-46.3%, Calmar=0.319
 # R3 champion by Calmar. R2 top-10 all in this neighborhood (plateau).
@@ -13,9 +14,9 @@
 static:
   strategy_type: factor_composite
   start_margin: 10000000
-  start_epoch: 1262304000      # 2010-01-01
-  end_epoch: 1773878400        # 2026-03-30
-  prefetch_days: 700
+  start_epoch: 1328054400      # 2012-02-01
+  end_epoch: 1773878400        # 2026-03-19
+  prefetch_days: 396           # fetches from 2011-01-01: nse_charting prints most splits raw before 2011
   data_granularity: day
   data_provider: nse_charting
 

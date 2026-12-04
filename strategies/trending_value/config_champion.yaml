@@ -1,4 +1,5 @@
 # trending_value champion (2026-04-24, post-audit engine fbcd36a+).
+# Figures below predate the 2026-12 engine defaults and the 2011 window.
 #
 # Full-period (2010-2026): CAGR=16.89%, MDD=-35.1%, Calmar=0.481, Sharpe est ~0.55
 # Champion by CAGR (close-2nd by Calmar, which was 0.491 at lower CAGR 15.31%).
@@ -11,9 +12,9 @@
 static:
   strategy_type: trending_value
   start_margin: 10000000
-  start_epoch: 1262304000      # 2010-01-01
-  end_epoch: 1773878400        # 2026-03-30
-  prefetch_days: 800
+  start_epoch: 1314835200      # 2011-09-01
+  end_epoch: 1773878400        # 2026-03-19
+  prefetch_days: 243           # fetches from 2011-01-01: nse_charting prints most splits raw before 2011
   data_granularity: day
   data_provider: nse_charting
 
