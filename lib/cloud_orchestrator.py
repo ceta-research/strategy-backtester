@@ -26,6 +26,7 @@ EOD_ENGINE_FILES = [
     "engine/config_sweep.py",
     "engine/simulator.py",
     "engine/ranking.py",
+    "engine/sweep.py",
     "engine/scanner.py",
     "engine/order_generator.py",
     "engine/utils.py",
