@@ -240,7 +240,8 @@ def run_pipeline(config_path, data_provider=None):
 
                     if benchmark is not None and br.equity_curve:
                         points = [e for e, _ in br.equity_curve]
-                        values, sweep.meta["benchmark"] = benchmark.read(points, start_margin)
+                        values, meta = benchmark.read(points, start_margin)
+                        sweep.meta["benchmark"] = {**meta, "risk_free_rate": br.strategy["risk_free_rate"]}
                         if values is not None:
                             br.set_benchmark_values(points, values)
 

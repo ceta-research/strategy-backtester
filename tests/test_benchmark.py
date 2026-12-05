@@ -502,6 +502,7 @@ def test_a_run_with_a_benchmark_writes_it_beside_each_config(monkeypatch):
     out, _ = run_minimal(monkeypatch, "NSE:SYM0")
     meta = out["meta"]["benchmark"]
     assert meta["ref"] == "NSE:SYM0" and meta["reason"] is None
+    assert meta["risk_free_rate"] == 0.02  # what alpha is measured over
     top = out["detailed"][0]
     assert top["benchmark"] is not None and top["comparison"]["beta"] is not None
     assert all("benchmark" in p for p in top["equity_curve"])
