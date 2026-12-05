@@ -2,7 +2,7 @@
 
 static.benchmark names it (config_loader.benchmark_ref): INDEX:<symbol> for an fmp index, read from
 fmp.index_prices_daily with its name and currency from fmp.index_list, or <exchange>:<symbol> for a symbol
-the run's own data provider holds, fetched as the run's legs are and with its raw splits back-adjusted
+the run's own data provider holds, read as the run's legs read it and with its raw splits back-adjusted
 (charting_repairs).
 
 Alignment. The curve's points are the simulator's days in the data provider's clock, plus the start anchor
@@ -19,8 +19,8 @@ result reaches its user as is (lib/provenance.py), and a run never fails for its
 """
 
 import bisect
-import datetime
 import io
+import itertools
 import re
 from typing import NamedTuple
 
@@ -29,11 +29,11 @@ import polars as pl
 from engine import charting_repairs
 from engine.config_loader import benchmark_ref
 from engine.constants import SECONDS_IN_ONE_DAY as DAY
-from engine.data_provider import CRDataProvider, midnight
+from engine.data_provider import CRDataProvider, _epoch_to_date_str, midnight
 from lib.cr_client import CetaResearch
 
 MAX_GAP = 5            # sessions in a row a series may miss before the run gets no benchmark
-LOOKBACK_DAYS = 14     # how far before the first point the base close is looked for
+LOOKBACK_DAYS = 15     # how far before the backtest's start its base close is looked for
 SESSION_SHARE = 0.5    # a day is a session when the provider holds at least this share of its usual rows
 SESSION_WINDOW = 21    # the days around a day whose median row count is its usual
 
@@ -81,10 +81,6 @@ WHERE symbol LIKE '%{suffix}' AND dateEpoch >= {lo} AND dateEpoch <= {hi} GROUP 
 CALENDAR_SQL["nse_charting_repaired"] = CALENDAR_SQL["nse_charting"]
 
 
-def _date(epoch):
-    return datetime.datetime.fromtimestamp(epoch, datetime.UTC).strftime("%Y-%m-%d")
-
-
 def _priced(df):
     """Bars with a positive close: a value is a ratio of closes."""
     return df.filter(pl.col("close").is_not_null() & (pl.col("close") > 0))
@@ -123,7 +119,7 @@ def fetch_sessions(provider, exchange, lo, hi):
 def index_window(provider, start_epoch, end_epoch):
     """The epochs an index read spans: back far enough for the first point's base close, and on to the trade
     date of the last session the run's legs hold, a day past end_epoch on bhavcopy."""
-    return start_epoch - (LOOKBACK_DAYS + 1) * DAY, end_epoch - CLOCK[provider] + DAY
+    return start_epoch - LOOKBACK_DAYS * DAY, end_epoch - CLOCK[provider] + DAY
 
 
 def fetch_index(symbol, lo, hi):
@@ -140,6 +136,13 @@ def index_bars(rows, provider, end_epoch):
                 .filter(pl.col("epoch") <= end_epoch).sort("epoch"))
 
 
+def on_sessions(bars, session_epochs):
+    """An index's bars on the provider's sessions only: an index files bars on exchange holidays and on days the
+    provider missed."""
+    kept = set(session_epochs)
+    return [b for b in bars if b[0] in kept]
+
+
 def fetch_splits(exchange, symbol):
     """A symbol's split events from fmp.splits_calendar, in charting_repairs' shape; NSE only."""
     if exchange != "NSE":
@@ -147,13 +150,17 @@ def fetch_splits(exchange, symbol):
     return _query(f"{charting_repairs.SPLITS_SQL} AND symbol = '{symbol}.NS'")
 
 
-def symbol_bars(data_provider, exchange, symbol, start_epoch, end_epoch):
-    """A symbol's bars (epoch, close) as the run's provider serves them, raw splits back-adjusted."""
-    df = data_provider.fetch_ohlcv(exchanges=[exchange], symbols=[symbol], start_epoch=start_epoch,
-                                   end_epoch=end_epoch, prefetch_days=LOOKBACK_DAYS + 1)
+def symbol_bars(df_tick_data, data_provider, exchange, symbol, start_epoch, end_epoch):
+    """A symbol's bars (epoch, close) as the run's legs read them: from the run's own fetch when it holds the
+    symbol, else fetched the same way; raw splits back-adjusted."""
+    df = df_tick_data.filter(pl.col("instrument") == f"{exchange}:{symbol}") if "instrument" in df_tick_data else df_tick_data
     if df.is_empty():
-        return []
-    df = _priced(df.filter(pl.col("symbol") == symbol)).sort("date_epoch")
+        df = data_provider.fetch_ohlcv(exchanges=[exchange], symbols=[symbol], start_epoch=start_epoch,
+                                       end_epoch=end_epoch, prefetch_days=LOOKBACK_DAYS)
+        if df.is_empty():
+            return []
+        df = df.filter(pl.col("symbol") == symbol)
+    df = _priced(df).sort("date_epoch")
     splits = fetch_splits(exchange, symbol)
     if not df.is_empty() and not splits.is_empty():
         df = charting_repairs.back_adjust(df, charting_repairs.detect_raw_events(df, splits)).sort("date_epoch")
@@ -167,36 +174,23 @@ class Reading(NamedTuple):
     reason: str | None
 
 
-def read(points, bars, sessions, on_sessions_only, capital, clock=0):
+def read(points, bars, sessions, capital, clock=0):
     """The benchmark's value at each of the curve's points (sorted epochs), from bars (sorted (epoch, close))
     and the provider's sessions (sorted epochs). clock is the provider's stamp less the trade date, to name a
     gap by its trade date."""
-    if on_sessions_only:
-        kept = set(sessions)
-        bars = [b for b in bars if b[0] in kept]
     epochs = [e for e, _ in bars]
     base = bisect.bisect_right(epochs, points[0]) - 1
     if base < 0:
         return Reading(None, None, 0, LATE_START)
     base_epoch, base_close = bars[base]
 
-    have, runs, start, run = set(epochs), [], None, 0
-    for s in sessions:
-        if s <= base_epoch or s > points[-1]:
-            continue
-        if s in have:
-            if run:
-                runs.append((start, run))
-            run = 0
-        else:
-            start = s if run == 0 else start
-            run += 1
-    if run:
-        runs.append((start, run))
-    filled = sum(n for _, n in runs)
-    long = next(((s, n) for s, n in runs if n > MAX_GAP), None)
+    have = set(epochs)
+    span = [s for s in sessions if base_epoch < s <= points[-1]]
+    gaps = [list(g) for present, g in itertools.groupby(span, have.__contains__) if not present]
+    filled = sum(map(len, gaps))
+    long = next((g for g in gaps if len(g) > MAX_GAP), None)
     if long:
-        return Reading(None, base_epoch, filled, GAP.format(n=long[1], date=_date(long[0] - clock)))
+        return Reading(None, base_epoch, filled, GAP.format(n=len(long), date=_epoch_to_date_str(long[0] - clock)))
 
     values = [capital * bars[bisect.bisect_right(epochs, p) - 1][1] / base_close for p in points]
     return Reading(values, base_epoch, filled, None)
@@ -205,12 +199,12 @@ def read(points, bars, sessions, on_sessions_only, capital, clock=0):
 class Benchmark:
     """One run's benchmark series, fetched once and read at each config's curve points."""
 
-    def __init__(self, info, bars=(), session_epochs=(), on_sessions_only=True, clock=0, reason=None):
+    def __init__(self, info, bars=(), session_epochs=(), clock=0, reason=None):
         self.info, self.bars, self.sessions = info, list(bars), list(session_epochs)
-        self.on_sessions_only, self.clock, self.reason = on_sessions_only, clock, reason
+        self.clock, self.reason = clock, reason
 
     @classmethod
-    def fetch(cls, ref, provider, data_provider, exchanges, start_epoch, end_epoch):
+    def fetch(cls, ref, provider, data_provider, df_tick_data, exchanges, start_epoch, end_epoch):
         """The benchmark ref names for a run on these exchanges and provider, or None for no ref."""
         parsed = benchmark_ref(ref)
         if parsed is None:
@@ -231,9 +225,10 @@ class Benchmark:
         run_currency = EXCHANGE_CURRENCY.get(exchange)
         if run_currency is None:
             return cls(info, reason=NO_CURRENCY)
+        lo, hi = index_window(provider, start_epoch, end_epoch)
         try:
             if kind == "index":
-                rows = fetch_index(symbol, *index_window(provider, start_epoch, end_epoch))
+                rows = fetch_index(symbol, lo, hi)
                 if rows.is_empty():
                     return cls(info, reason=NO_DATA)
                 info["name"], currency = rows["name"][-1], rows["currency"][-1]
@@ -242,25 +237,26 @@ class Benchmark:
                 info["currency"] = currency
                 if currency != run_currency:
                     return cls(info, reason=CURRENCY.format(benchmark=currency, run=run_currency))
-                bars = index_bars(rows, provider, end_epoch).rows()
+                session_epochs = fetch_sessions(provider, exchange, lo, end_epoch)
+                bars = on_sessions(index_bars(rows, provider, end_epoch).rows(), session_epochs)
             else:
                 info["currency"] = run_currency
-                bars = symbol_bars(data_provider, exchange, symbol, start_epoch, end_epoch)
+                bars = symbol_bars(df_tick_data, data_provider, exchange, symbol, start_epoch, end_epoch)
                 if not bars:
                     return cls(info, reason=NO_DATA)
-            session_epochs = fetch_sessions(provider, exchange, start_epoch - (LOOKBACK_DAYS + 1) * DAY, end_epoch)
+                session_epochs = fetch_sessions(provider, exchange, lo, end_epoch)
         except Exception as e:  # noqa: BLE001 - a run never fails for its benchmark
             print(f"  Benchmark {ref}: its data could not be read ({type(e).__name__})")
             return cls(info, reason=FETCH_FAILED)
         print(f"  Benchmark {ref}: {len(bars)} bars, {len(session_epochs)} sessions")
-        return cls(info, bars, session_epochs, on_sessions_only=kind == "index", clock=CLOCK[provider])
+        return cls(info, bars, session_epochs, clock=CLOCK[provider])
 
     def read(self, points, capital):
         """(values at points, or None) and the result's meta.benchmark block."""
         meta = {**self.info, "base_date": None, "filled_sessions": 0, "reason": self.reason}
         if self.reason:
             return None, meta
-        got = read(points, self.bars, self.sessions, self.on_sessions_only, capital, self.clock)
-        meta["base_date"] = None if got.base_epoch is None else _date(got.base_epoch - self.clock)
+        got = read(points, self.bars, self.sessions, capital, self.clock)
+        meta["base_date"] = None if got.base_epoch is None else _epoch_to_date_str(got.base_epoch - self.clock)
         meta["filled_sessions"], meta["reason"] = got.filled, got.reason
         return got.values, meta

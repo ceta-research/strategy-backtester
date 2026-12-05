@@ -30,10 +30,13 @@ MIN_FUNDAMENTALS_LAG_DAYS = 60
 NEXT_OPEN = "next_open"
 EXIT_FILLS = (NEXT_OPEN, "close")
 
+# A symbol and an exchange code as configs name them: no quote or semicolon, so either is safe inside SQL.
+SYMBOL = r"[A-Z0-9][A-Z0-9&+.-]{0,19}"
+EXCHANGE = r"[A-Z0-9]{1,10}"
+
 # static.benchmark: "" for none, INDEX:<symbol> for an fmp index (engine/benchmark.py resolves it as ^<symbol> or
-# <symbol>), or <exchange>:<symbol> for a symbol the run's data provider holds. No ^, quote or semicolon, so a
-# reference is safe inside SQL.
-BENCHMARK_REF = re.compile(r"(INDEX|[A-Z0-9]{1,10}):([A-Z0-9][A-Z0-9.&+-]{0,19})")
+# <symbol>), or <exchange>:<symbol> for a symbol the run's data provider holds.
+BENCHMARK_REF = re.compile(rf"(INDEX|{EXCHANGE}):({SYMBOL})")
 BENCHMARK_WANT = "an empty string, or a reference such as INDEX:NSEI or NSE:NIFTYBEES"
 
 

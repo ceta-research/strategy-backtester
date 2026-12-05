@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from engine import benchmark as B  # noqa: E402
 from engine import config_loader  # noqa: E402
 from engine.config_loader import ConfigError, benchmark_ref, build_config  # noqa: E402
+from engine.constants import SECONDS_IN_ONE_DAY as DAY  # noqa: E402
 from engine.data_provider import CRDataProvider  # noqa: E402
 from engine.pipeline import run_pipeline  # noqa: E402
 from lib import provenance  # noqa: E402
@@ -24,9 +25,8 @@ from lib.cr_client import CetaResearchError  # noqa: E402
 from lib.equity_curve import EquityCurve, Frequency  # noqa: E402
 from lib.metrics import compute_metrics_from_curve  # noqa: E402
 from tests.api_stub import parquet_bytes, stub_queries  # noqa: E402
-from tests.test_pipeline import MINIMAL_CONFIG, make_deterministic_data  # noqa: E402
+from tests.test_pipeline import MINIMAL_CONFIG, FakeProvider, make_deterministic_data  # noqa: E402
 
-DAY = 86400
 MON = 1704067200  # 2024-01-01, a Monday
 CAPITAL = 1_000_000
 
@@ -166,7 +166,7 @@ def closes(epochs, start=100.0):
 def test_each_point_takes_the_latest_bar_at_or_before_it():
     sessions = weekdays(0, 13)
     points = every_day(0, 13)
-    got = B.read(points, closes(sessions), sessions, on_sessions_only=True, capital=CAPITAL)
+    got = B.read(points, closes(sessions), sessions, capital=CAPITAL)
     assert got.reason is None and got.filled == 0 and len(got.values) == len(points)
     by_point = dict(zip(points, got.values))
     assert by_point[day(0)] == CAPITAL
@@ -179,7 +179,7 @@ def test_the_first_point_takes_the_last_close_before_it():
     """A run that opens on a holiday (2024-01-01 here) is based on the session before it."""
     sessions = [day(-3)] + weekdays(1, 10)
     bars = [(day(-3), 50.0)] + [(e, 55.0) for e in weekdays(1, 10)]
-    got = B.read(every_day(0, 10), bars, sessions, on_sessions_only=True, capital=CAPITAL)
+    got = B.read(every_day(0, 10), bars, sessions, capital=CAPITAL)
     assert got.values[0] == CAPITAL
     assert got.values[1] == pytest.approx(CAPITAL * 55 / 50)
     assert got.base_epoch == day(-3)
@@ -190,56 +190,53 @@ def test_an_index_bar_off_the_runs_sessions_is_dropped():
     sessions = [d for d in weekdays(0, 10) if d != holiday]
     bars = [(d, 100.0) for d in sessions] + [(holiday, 999.0)]
     bars.sort()
-    index = B.read(every_day(0, 10), bars, sessions, on_sessions_only=True, capital=CAPITAL)
+    index = B.read(every_day(0, 10), B.on_sessions(bars, sessions), sessions, capital=CAPITAL)
     assert index.values[2] == CAPITAL
-    symbol = B.read(every_day(0, 10), bars, sessions, on_sessions_only=False, capital=CAPITAL)
+    symbol = B.read(every_day(0, 10), bars, sessions, capital=CAPITAL)
     assert symbol.values[2] == pytest.approx(CAPITAL * 9.99)  # a symbol is read as the run's legs read it
 
 
 def test_five_missing_sessions_are_filled_and_counted():
     sessions = weekdays(0, 27)
     missing = set(sessions[5:10])
-    got = B.read(every_day(0, 27), closes([s for s in sessions if s not in missing]), sessions,
-                 on_sessions_only=True, capital=CAPITAL)
+    got = B.read(every_day(0, 27), closes([s for s in sessions if s not in missing]), sessions, capital=CAPITAL)
     assert got.reason is None and got.filled == 5
 
 
 def test_six_missing_sessions_give_no_benchmark_and_say_from_when():
     sessions = weekdays(0, 27)
     missing = set(sessions[5:11])
-    got = B.read(every_day(0, 27), closes([s for s in sessions if s not in missing]), sessions,
-                 on_sessions_only=True, capital=CAPITAL)
+    got = B.read(every_day(0, 27), closes([s for s in sessions if s not in missing]), sessions, capital=CAPITAL)
     assert got.values is None
     assert got.reason == B.GAP.format(n=6, date=iso(sessions[5]))
 
 
-def test_a_trailing_gap_counts_like_any_other():
+@pytest.mark.parametrize("missing", [2, 6])
+def test_a_trailing_gap_counts_like_any_other(missing):
     sessions = weekdays(0, 27)
-    short = B.read(every_day(0, 27), closes(sessions[:-2]), sessions, on_sessions_only=True, capital=CAPITAL)
-    assert short.reason is None and short.filled == 2
-    long = B.read(every_day(0, 27), closes(sessions[:-6]), sessions, on_sessions_only=True, capital=CAPITAL)
-    assert long.values is None and long.reason == B.GAP.format(n=6, date=iso(sessions[-6]))
+    got = B.read(every_day(0, 27), closes(sessions[:-missing]), sessions, capital=CAPITAL)
+    assert got.filled == missing
+    assert got.reason == (None if missing <= B.MAX_GAP else B.GAP.format(n=missing, date=iso(sessions[-missing])))
 
 
 def test_a_bhavcopy_gap_names_the_trade_date():
     """bhavcopy stamps each session a day early, so its session epochs are trade dates less a day."""
     sessions = [d - DAY for d in weekdays(0, 27)]
     missing = sessions[5:11]
-    got = B.read(every_day(-1, 27), closes([s for s in sessions if s not in missing]), sessions,
-                 on_sessions_only=True, capital=CAPITAL, clock=-DAY)
+    got = B.read(every_day(-1, 27), closes([s for s in sessions if s not in missing]), sessions, capital=CAPITAL, clock=-DAY)
     assert got.reason == B.GAP.format(n=6, date=iso(missing[0] + DAY))
 
 
 def test_a_series_that_starts_after_the_first_point_is_never_back_filled():
     sessions = weekdays(0, 20)
-    got = B.read(every_day(0, 20), closes(sessions[3:]), sessions, on_sessions_only=True, capital=CAPITAL)
+    got = B.read(every_day(0, 20), closes(sessions[3:]), sessions, capital=CAPITAL)
     assert got.values is None and got.reason == B.LATE_START
 
 
 def test_sessions_before_the_base_bar_are_not_gaps():
     sessions = weekdays(-30, 20)
     bars = closes([d for d in sessions if d >= day(-3)])
-    got = B.read(every_day(0, 20), bars, sessions, on_sessions_only=True, capital=CAPITAL)
+    got = B.read(every_day(0, 20), bars, sessions, capital=CAPITAL)
     assert got.reason is None and got.filled == 0
 
 
@@ -273,12 +270,10 @@ def test_beta_holds_only_when_the_index_takes_a_bhavcopy_runs_stamp():
         strategy.append(last)
     end = points[-1]
 
-    aligned = B.read(points, B.index_bars(index_rows(rows), "bhavcopy", end).rows(), sessions,
-                     on_sessions_only=True, capital=CAPITAL, clock=-DAY)
+    aligned = B.read(points, B.on_sessions(B.index_bars(index_rows(rows), "bhavcopy", end).rows(), sessions), sessions, capital=CAPITAL, clock=-DAY)
     assert beta(points, strategy, aligned.values) == pytest.approx(0.6, abs=0.06)
 
-    naive = B.read(points, B.index_bars(index_rows(rows), "nse_charting", end).rows(), sessions,
-                   on_sessions_only=False, capital=CAPITAL)
+    naive = B.read(points, B.index_bars(index_rows(rows), "nse_charting", end).rows(), sessions, capital=CAPITAL)
     assert abs(beta(points, strategy, naive.values)) < 0.15
 
 
@@ -334,8 +329,8 @@ def test_comparison_carries_the_correlation_from_twenty_periods():
 # ── Fetching ─────────────────────────────────────────────────────────────
 
 
-def calendar_frame(epochs, n=2000):
-    return pl.DataFrame({"epoch": epochs, "n": [n] * len(epochs)}, schema={"epoch": pl.Int64, "n": pl.Int64})
+def calendar_frame(epochs):
+    return counts([(e, 2000) for e in epochs])
 
 
 def index_frame(rows, name="NIFTY 50", currency="INR"):
@@ -362,12 +357,20 @@ def answering(index=None, calendar=None, splits=None, fail=False):
     return answer
 
 
+NO_TICKS = pl.DataFrame()
+
+
+def fetch_read(ref, provider="nse_charting", exchanges=("NSE",), data_provider=None, ticks=NO_TICKS):
+    """The benchmark ref names for a run on day(0) to day(30), read at every day."""
+    bm = B.Benchmark.fetch(ref, provider, data_provider, ticks, list(exchanges), day(0), day(30))
+    return bm.read(every_day(0, 30), CAPITAL)
+
+
 def test_an_index_benchmark_reads_only_the_allowed_tables(monkeypatch):
     sessions = weekdays(0, 30)
     sent = stub_queries(monkeypatch, answering(index=index_frame(closes(sessions)),
                                                calendar=calendar_frame(sessions)))
-    bm = B.Benchmark.fetch("INDEX:NSEI", "nse_charting", None, ["NSE"], day(0), day(30))
-    values, meta = bm.read(every_day(0, 30), CAPITAL)
+    values, meta = fetch_read("INDEX:NSEI")
     assert values is not None
     assert meta["ref"] == "INDEX:NSEI" and meta["name"] == "NIFTY 50" and meta["kind"] == "index"
     assert meta["currency"] == "INR" and meta["table"] == "fmp.index_prices_daily"
@@ -382,23 +385,20 @@ def test_an_index_in_another_currency_gives_no_benchmark_and_names_both(monkeypa
     sessions = weekdays(0, 30)
     stub_queries(monkeypatch, answering(index=index_frame(closes(sessions), name="S&P 500", currency="USD"),
                                         calendar=calendar_frame(sessions)))
-    values, meta = B.Benchmark.fetch("INDEX:GSPC", "nse_charting", None, ["NSE"], day(0), day(30)).read(
-        every_day(0, 30), CAPITAL)
+    values, meta = fetch_read("INDEX:GSPC")
     assert values is None
     assert meta["reason"] == B.CURRENCY.format(benchmark="USD", run="INR")
 
 
 def test_an_index_with_no_rows_gives_no_benchmark(monkeypatch):
     stub_queries(monkeypatch, answering(calendar=calendar_frame(weekdays(0, 30))))
-    values, meta = B.Benchmark.fetch("INDEX:NOPE", "nse_charting", None, ["NSE"], day(0), day(30)).read(
-        every_day(0, 30), CAPITAL)
+    values, meta = fetch_read("INDEX:NOPE")
     assert values is None and meta["reason"] == B.NO_DATA
 
 
 def test_a_failed_read_gives_no_benchmark_and_no_error_text(monkeypatch):
     stub_queries(monkeypatch, answering(fail=True))
-    values, meta = B.Benchmark.fetch("INDEX:NSEI", "nse_charting", None, ["NSE"], day(0), day(30)).read(
-        every_day(0, 30), CAPITAL)
+    values, meta = fetch_read("INDEX:NSEI")
     assert values is None and meta["reason"] == B.FETCH_FAILED
 
 
@@ -411,7 +411,7 @@ def test_a_failed_read_gives_no_benchmark_and_no_error_text(monkeypatch):
 def test_a_benchmark_the_run_cant_compare_gives_no_benchmark(monkeypatch, ref, exchanges, provider, reason):
     sent = stub_queries(monkeypatch, answering(index=index_frame(closes(weekdays(0, 30))),
                                                calendar=calendar_frame(weekdays(0, 30))))
-    values, meta = B.Benchmark.fetch(ref, provider, None, exchanges, day(0), day(30)).read(every_day(0, 30), CAPITAL)
+    values, meta = fetch_read(ref, provider, exchanges)
     assert values is None and meta["reason"] == reason
     if reason != B.NO_CURRENCY:
         assert sent == []
@@ -419,7 +419,7 @@ def test_a_benchmark_the_run_cant_compare_gives_no_benchmark(monkeypatch, ref, e
 
 def test_no_reference_no_benchmark(monkeypatch):
     sent = stub_queries(monkeypatch, answering())
-    assert B.Benchmark.fetch("", "nse_charting", None, ["NSE"], day(0), day(30)) is None
+    assert B.Benchmark.fetch("", "nse_charting", None, NO_TICKS, ["NSE"], day(0), day(30)) is None
     assert sent == []
 
 
@@ -447,13 +447,21 @@ def test_a_symbol_benchmark_comes_from_the_runs_provider_split_adjusted(monkeypa
                            "num": [10.0], "den": [1.0]})
     sent = stub_queries(monkeypatch, answering(calendar=calendar_frame(sessions), splits=splits))
     provider = OneSymbolProvider(sessions)
-    bm = B.Benchmark.fetch("NSE:NIFTYBEES", "nse_charting", provider, ["NSE"], day(0), day(30))
-    values, meta = bm.read(every_day(0, 30), CAPITAL)
-    assert provider.asked == [(("NSE",), ("NIFTYBEES",))]
+    values, meta = fetch_read("NSE:NIFTYBEES", data_provider=provider)
+    assert provider.asked == [(("NSE",), ("NIFTYBEES",))], "the run's own fetch didn't hold it"
     assert values == [CAPITAL] * 31  # the split no longer reads as a -90% day
     assert meta["kind"] == "symbol" and meta["table"] == "nse.nse_charting_day" and meta["currency"] == "INR"
     assert meta["dividends"] == B.DIVIDENDS["symbol"]
     assert {t for sql in sent for t in provenance.tables(sql)} <= set(B.TABLES)
+
+
+def test_a_symbol_the_runs_own_fetch_holds_is_read_from_it(monkeypatch):
+    sessions = weekdays(0, 30)
+    stub_queries(monkeypatch, answering(calendar=calendar_frame(sessions)))
+    provider = OneSymbolProvider(sessions)
+    values, meta = fetch_read("NSE:OTHER", data_provider=provider, ticks=provider.fetch_ohlcv(["NSE"]))
+    assert len(provider.asked) == 1, "no second fetch"
+    assert meta["reason"] is None and values[0] == CAPITAL
 
 
 def test_the_cr_calendar_counts_a_floored_stamp_on_its_own_day(monkeypatch):
@@ -475,12 +483,6 @@ def test_the_cr_provider_puts_each_bar_at_its_days_midnight_once(monkeypatch):
 
 
 # ── A pipeline run ───────────────────────────────────────────────────────
-
-
-class FakeProvider:
-    def fetch_ohlcv(self, exchanges, symbols=None, start_epoch=None, end_epoch=None, prefetch_days=400):
-        df = make_deterministic_data()
-        return df.filter(pl.col("symbol").is_in(symbols)) if symbols else df
 
 
 def run_minimal(monkeypatch, benchmark):

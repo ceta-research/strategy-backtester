@@ -110,8 +110,8 @@ def run_pipeline(config_path, data_provider=None):
 
     # Fetch data
     print("\n--- Fetching Data ---")
+    provider_type = static.get("data_provider", "cr")  # a provider passed in is the one this names
     if data_provider is None:
-        provider_type = static.get("data_provider", "cr")
         if provider_type == "bhavcopy":
             data_provider = BhavcopyDataProvider()
         elif provider_type == "nse_charting":
@@ -120,6 +120,7 @@ def run_pipeline(config_path, data_provider=None):
             from engine.data_provider import NseChartingRepairedProvider
             data_provider = NseChartingRepairedProvider()
         else:
+            provider_type = "cr"
             data_provider = CRDataProvider(
                 format="parquet",
                 timeout=static.get("cr_api_timeout", 600),
@@ -159,9 +160,6 @@ def run_pipeline(config_path, data_provider=None):
     if df_tick_data.is_empty():
         return _no_result(sweep, "no price data for the config's instruments and dates")
 
-    benchmark = Benchmark.fetch(static["benchmark"], static["data_provider"], data_provider, exchanges,
-                                static["start_epoch"], static["end_epoch"])
-
     # Signal generation (strategy-specific scanner + order gen)
     try:
         df_orders = signal_gen.generate_orders(context, df_tick_data)
@@ -179,6 +177,9 @@ def run_pipeline(config_path, data_provider=None):
 
     if df_orders.is_empty():
         return _no_result(sweep, "every order had a zero or missing price")
+
+    benchmark = Benchmark.fetch(static["benchmark"], provider_type, data_provider, df_tick_data, exchanges,
+                                static["start_epoch"], static["end_epoch"])
 
     # Build epoch-wise instrument stats (used by simulator + ranking)
     print("\n--- Building Instrument Stats ---")

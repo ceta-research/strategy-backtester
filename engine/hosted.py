@@ -13,8 +13,8 @@ sends; the engine's execution settings (compute, workers, slippage, filters) kee
 import os
 import re
 
-from engine.config_loader import (SWEEP_SECTIONS, UNREAD_STATIC, ConfigError, build_config, combinations, is_number,
-                                  sections)
+from engine.config_loader import (EXCHANGE, SWEEP_SECTIONS, SYMBOL, UNREAD_STATIC, ConfigError, build_config,
+                                  combinations, is_number, sections)
 
 STRATEGIES = ("eod_breakout", "eod_technical", "factor_composite", "low_pe", "momentum_cascade",
               "quality_dip_tiered", "trending_value")
@@ -26,8 +26,8 @@ SECTIONS = ("static", *SWEEP_SECTIONS)
 
 _PARAM_NAME = re.compile(r"[a-z_][a-z0-9_]{0,63}")
 _PLAIN = re.compile(r"[A-Za-z0-9_.:&+-]{0,64}")
-_SYMBOL = re.compile(r"[A-Z0-9][A-Z0-9&+.-]{0,19}")
-_EXCHANGE = re.compile(r"[A-Z0-9]{1,10}")
+_SYMBOL = re.compile(SYMBOL)
+_EXCHANGE = re.compile(EXCHANGE)
 
 _PLAIN_WANT = "a plain string: letters, digits and _ . : & + -, at most 64 characters"
 _SYMBOL_WANT = "a symbol: A-Z, 0-9, &, +, . or -, at most 20 characters"
