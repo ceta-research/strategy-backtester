@@ -42,14 +42,14 @@ CLOCK = {"nse_charting": 0, "nse_charting_repaired": 0, "cr": 0, "bhavcopy": -DA
 TABLE = {"nse_charting": "nse.nse_charting_day", "nse_charting_repaired": "nse.nse_charting_day",
          "bhavcopy": "nse.nse_bhavcopy_historical", "cr": "fmp.stock_eod"}
 INDEX_TABLE = "fmp.index_prices_daily"
-TABLES = (INDEX_TABLE, "fmp.index_list", "fmp.splits_calendar", *sorted(set(TABLE.values())))
 EXCHANGE_CURRENCY = {"NSE": "INR", "BSE": "INR", "NASDAQ": "USD", "NYSE": "USD", "AMEX": "USD", "US": "USD"}
 _CURRENCY = re.compile(r"[A-Z]{3}")
 
 DIVIDENDS = {
     "index": "A price index: dividends are left out, as they are from the strategy's returns.",
     "symbol": "Market price: dividends paid out are left out, as they are from the strategy's returns; "
-              "a fund that reinvests its dividends carries them in its price.",
+              "a fund that reinvests its dividends carries them in its price. Splits are adjusted; a demerger "
+              "shows as a fall in its price.",
 }
 
 NO_CLOCK = "no session calendar is known for this data provider and exchange"
@@ -153,7 +153,8 @@ def fetch_splits(exchange, symbol):
 def symbol_bars(df_tick_data, data_provider, exchange, symbol, start_epoch, end_epoch):
     """A symbol's bars (epoch, close) as the run's legs read them: from the run's own fetch when it holds the
     symbol, else fetched the same way; raw splits back-adjusted."""
-    df = df_tick_data.filter(pl.col("instrument") == f"{exchange}:{symbol}") if "instrument" in df_tick_data else df_tick_data
+    held = "instrument" in df_tick_data.columns
+    df = df_tick_data.filter(pl.col("instrument") == f"{exchange}:{symbol}") if held else pl.DataFrame()
     if df.is_empty():
         df = data_provider.fetch_ohlcv(exchanges=[exchange], symbols=[symbol], start_epoch=start_epoch,
                                        end_epoch=end_epoch, prefetch_days=LOOKBACK_DAYS)
@@ -187,13 +188,12 @@ def read(points, bars, sessions, capital, clock=0):
     have = set(epochs)
     span = [s for s in sessions if base_epoch < s <= points[-1]]
     gaps = [list(g) for present, g in itertools.groupby(span, have.__contains__) if not present]
-    filled = sum(map(len, gaps))
     long = next((g for g in gaps if len(g) > MAX_GAP), None)
     if long:
-        return Reading(None, base_epoch, filled, GAP.format(n=len(long), date=_epoch_to_date_str(long[0] - clock)))
+        return Reading(None, base_epoch, 0, GAP.format(n=len(long), date=_epoch_to_date_str(long[0] - clock)))
 
     values = [capital * bars[bisect.bisect_right(epochs, p) - 1][1] / base_close for p in points]
-    return Reading(values, base_epoch, filled, None)
+    return Reading(values, base_epoch, sum(map(len, gaps)), None)
 
 
 class Benchmark:
