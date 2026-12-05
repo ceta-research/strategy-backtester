@@ -34,6 +34,7 @@ EOD_ENGINE_FILES = [
     "engine/data_provider.py",
     "engine/charting_repairs.py",
     "engine/hosted.py",
+    "engine/benchmark.py",
 ]
 
 INTRADAY_ENGINE_FILES = [

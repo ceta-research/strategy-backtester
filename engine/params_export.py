@@ -54,6 +54,7 @@ DISPATCHES = {
 NOT_OPTIONS = {
     "strategy_type": "names the generator; the strategies section lists them",
     "regime_instrument": "free text: an instrument such as NSE:NIFTYBEES, or empty",
+    "benchmark": "free text: an index such as INDEX:NSEI or a symbol such as NSE:NIFTYBEES, or empty",
     "exit_regime_instrument": "free text: an instrument, or empty",
     "fundamental_missing_mode": "an enum whose options aren't exported yet",
     "exit_at": "an enum whose options aren't exported yet",

@@ -304,9 +304,10 @@ class TestNoBenchmark(unittest.TestCase):
     def test_no_benchmark_set(self):
         self.assert_no_benchmark(self._curve().to_dict())
 
-    def test_benchmark_of_the_wrong_length(self):
+    def test_benchmark_of_the_wrong_length_is_refused(self):
         r = self._curve()
-        r.set_benchmark_values([1577836800, 1577836800 + DAY], [100.0, 101.0])
+        with self.assertRaises(ValueError):
+            r.set_benchmark_values([1577836800, 1577836800 + DAY], [100.0, 101.0])
         self.assert_no_benchmark(r.to_dict())
 
     def test_a_result_with_no_curve(self):

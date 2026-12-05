@@ -31,6 +31,7 @@ from engine.config_loader import (
 )
 from engine.data_provider import CRDataProvider, BhavcopyDataProvider, NseChartingDataProvider
 from engine import simulator
+from engine.benchmark import Benchmark
 from engine.ranking import sort_orders
 from engine.utils import create_epoch_wise_instrument_stats, create_config_df_loc_lookup
 from lib import provenance
@@ -109,8 +110,8 @@ def run_pipeline(config_path, data_provider=None):
 
     # Fetch data
     print("\n--- Fetching Data ---")
+    provider_type = static.get("data_provider", "cr")  # a provider passed in is the one this names
     if data_provider is None:
-        provider_type = static.get("data_provider", "cr")
         if provider_type == "bhavcopy":
             data_provider = BhavcopyDataProvider()
         elif provider_type == "nse_charting":
@@ -119,6 +120,7 @@ def run_pipeline(config_path, data_provider=None):
             from engine.data_provider import NseChartingRepairedProvider
             data_provider = NseChartingRepairedProvider()
         else:
+            provider_type = "cr"
             data_provider = CRDataProvider(
                 format="parquet",
                 timeout=static.get("cr_api_timeout", 600),
@@ -175,6 +177,9 @@ def run_pipeline(config_path, data_provider=None):
 
     if df_orders.is_empty():
         return _no_result(sweep, "every order had a zero or missing price")
+
+    benchmark = Benchmark.fetch(static["benchmark"], provider_type, data_provider, df_tick_data, exchanges,
+                                static["start_epoch"], static["end_epoch"])
 
     # Build epoch-wise instrument stats (used by simulator + ranking)
     print("\n--- Building Instrument Stats ---")
@@ -233,6 +238,13 @@ def run_pipeline(config_path, data_provider=None):
                     for day in day_wise_log:
                         br.add_equity_point(day["log_date_epoch"],
                                             day["invested_value"] + day["margin_available"])
+
+                    if benchmark is not None and br.equity_curve:
+                        points = [e for e, _ in br.equity_curve]
+                        values, meta = benchmark.read(points, start_margin)
+                        sweep.meta["benchmark"] = {**meta, "risk_free_rate": br.strategy["risk_free_rate"]}
+                        if values is not None:
+                            br.set_benchmark_values(points, values)
 
                     for t in trade_log:
                         total_charges = t.get("entry_charges", 0) + t.get("sell_charges", 0)

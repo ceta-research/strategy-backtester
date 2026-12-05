@@ -1,0 +1,586 @@
+"""A run's benchmark (engine/benchmark.py): its reference, the run's sessions, each bar's stamp, the reading at
+the curve's points, the fetch, and what a result carries. No test calls the API."""
+
+import datetime
+import os
+import random
+import re
+import sys
+import tempfile
+
+import polars as pl
+import pytest
+import yaml
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from engine import benchmark as B  # noqa: E402
+from engine import config_loader  # noqa: E402
+from engine.config_loader import ConfigError, benchmark_ref, build_config  # noqa: E402
+from engine.constants import SECONDS_IN_ONE_DAY as DAY  # noqa: E402
+from engine.data_provider import CRDataProvider  # noqa: E402
+from engine.pipeline import run_pipeline  # noqa: E402
+from lib import provenance  # noqa: E402
+from lib.backtest_result import BacktestResult  # noqa: E402
+from lib.cr_client import CetaResearchError  # noqa: E402
+from lib.equity_curve import EquityCurve, Frequency  # noqa: E402
+from lib.metrics import compute_metrics_from_curve  # noqa: E402
+from tests.api_stub import parquet_bytes, stub_queries  # noqa: E402
+from tests.test_pipeline import MINIMAL_CONFIG, FakeProvider, make_deterministic_data  # noqa: E402
+
+MON = 1704067200  # 2024-01-01, a Monday
+CAPITAL = 1_000_000
+
+
+def day(i):
+    return MON + i * DAY
+
+
+def iso(epoch):
+    return datetime.datetime.fromtimestamp(epoch, datetime.UTC).strftime("%Y-%m-%d")
+
+
+def weekdays(first, last):
+    """Epochs of the weekdays from day(first) through day(last)."""
+    return [day(i) for i in range(first, last + 1)
+            if datetime.datetime.fromtimestamp(day(i), datetime.UTC).weekday() < 5]
+
+
+def every_day(first, last):
+    return [day(i) for i in range(first, last + 1)]
+
+
+# ── The reference ────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("ref, want", [
+    ("", None),
+    ("INDEX:NSEI", ("INDEX", "NSEI")),
+    ("INDEX:RTSI.ME", ("INDEX", "RTSI.ME")),
+    ("NSE:NIFTYBEES", ("NSE", "NIFTYBEES")),
+    ("NSE:M&M", ("NSE", "M&M")),
+    ("NSE:BAJAJ-AUTO", ("NSE", "BAJAJ-AUTO")),
+])
+def test_a_reference_names_its_source_and_symbol(ref, want):
+    assert benchmark_ref(ref) == want
+
+
+@pytest.mark.parametrize("ref", [
+    "^NSEI", "NSEI", "INDEX:", "INDEX:^NSEI", "nse:TCS", "NSE:tcs", "NSE:N'X", "NSE:A;B", "INDEX:NSEI ",
+    "NSE:" + "A" * 21, 5, None, ["INDEX:NSEI"], True,
+])
+def test_a_malformed_reference_is_refused_with_fixed_words(ref):
+    with pytest.raises(ConfigError) as refused:
+        benchmark_ref(ref)
+    assert refused.value.field == "static.benchmark"
+    assert refused.value.want == config_loader.BENCHMARK_WANT
+
+
+def test_no_benchmark_is_the_engines_default():
+    assert build_config({})["static_config"]["benchmark"] == ""
+
+
+def test_the_loader_refuses_a_malformed_benchmark():
+    with pytest.raises(ConfigError) as refused:
+        build_config({"static": {"benchmark": "^NSEI"}})
+    assert refused.value.field == "static.benchmark"
+
+
+# ── The run's sessions ───────────────────────────────────────────────────
+
+
+def counts(rows):
+    return pl.DataFrame({"epoch": [e for e, _ in rows], "n": [n for _, n in rows]},
+                        schema={"epoch": pl.Int64, "n": pl.Int64})
+
+
+def test_a_session_is_a_day_the_provider_holds_most_of_its_usual_rows():
+    days = weekdays(0, 40)
+    thin = days[20]
+    got = B.sessions(counts([(d, 40 if d == thin else 2000) for d in days]))
+    assert thin not in got
+    assert got == [d for d in days if d != thin]
+
+
+def test_sessions_follow_a_growing_universe():
+    days = weekdays(0, 400)
+    got = B.sessions(counts([(d, 100 + 10 * i) for i, d in enumerate(days)]))
+    assert got == days
+
+
+def test_no_rows_no_sessions():
+    assert B.sessions(counts([])) == []
+
+
+# ── Stamping an index bar in the run provider's clock ────────────────────
+
+
+def index_rows(rows):
+    """fmp.index_prices_daily as the fetch returns it: date, date_epoch, close."""
+    return pl.DataFrame({"date": [d for d, _, _ in rows], "date_epoch": [e for _, e, _ in rows],
+                         "close": [c for _, _, c in rows]},
+                        schema={"date": pl.Utf8, "date_epoch": pl.Int64, "close": pl.Float64})
+
+
+@pytest.mark.parametrize("provider, shift", [("nse_charting", 0), ("cr", 0), ("bhavcopy", -DAY)])
+def test_an_index_bar_takes_the_providers_stamp_for_its_trade_date(provider, shift):
+    bars = B.index_bars(index_rows([("2024-01-05", day(4), 100.0)]), provider, end_epoch=day(30))
+    assert bars.rows() == [(day(4) + shift, 100.0)]
+
+
+def test_twin_rows_of_one_day_keep_one_bar():
+    floored = day(4) - 400  # fmp's floored stamp: the same trade date, 400 s before its midnight
+    bars = B.index_bars(index_rows([("2024-01-05", floored, 100.0), ("2024-01-05", day(4), 100.0),
+                                    ("2024-01-08", day(7), 101.0)]), "nse_charting", end_epoch=day(30))
+    assert bars.rows() == [(day(4), 100.0), (day(7), 101.0)]
+
+
+def test_a_bar_with_no_positive_close_is_dropped():
+    rows = pl.DataFrame({"date": ["2024-01-05", "2024-01-08", "2024-01-09"], "date_epoch": [day(4), day(7), day(8)],
+                         "close": [None, 0.0, 101.0]},
+                        schema={"date": pl.Utf8, "date_epoch": pl.Int64, "close": pl.Float64})
+    assert B.index_bars(rows, "nse_charting", end_epoch=day(30)).rows() == [(day(8), 101.0)]
+
+
+def test_a_bhavcopy_run_reads_the_session_dated_after_its_end():
+    """The bhavcopy legs keep bars stamped up to end_epoch, which holds the session dated a day later."""
+    rows = index_rows([("2024-01-05", day(4), 100.0), ("2024-01-08", day(7), 101.0), ("2024-01-09", day(8), 102.0)])
+    assert B.index_bars(rows, "bhavcopy", end_epoch=day(7)).rows() == [(day(3), 100.0), (day(6), 101.0),
+                                                                         (day(7), 102.0)]
+    assert B.index_bars(rows, "nse_charting", end_epoch=day(7)).rows() == [(day(4), 100.0), (day(7), 101.0)]
+    lo, hi = B.index_window("bhavcopy", start_epoch=day(0), end_epoch=day(7))
+    assert lo <= day(0) - B.LOOKBACK_DAYS * DAY and hi >= day(8)
+
+
+def test_an_unknown_provider_has_no_clock():
+    with pytest.raises(KeyError):
+        B.index_bars(index_rows([("2024-01-05", day(4), 100.0)]), "parquet", end_epoch=day(30))
+
+
+# ── Reading at the curve's points ────────────────────────────────────────
+
+
+def closes(epochs, start=100.0):
+    return [(e, start + i) for i, e in enumerate(epochs)]
+
+
+def test_each_point_takes_the_latest_bar_at_or_before_it():
+    sessions = weekdays(0, 13)
+    points = every_day(0, 13)
+    got = B.read(points, closes(sessions), sessions, capital=CAPITAL)
+    assert got.reason is None and got.filled == 0 and len(got.values) == len(points)
+    by_point = dict(zip(points, got.values))
+    assert by_point[day(0)] == CAPITAL
+    assert by_point[day(4)] == pytest.approx(CAPITAL * 104 / 100)
+    assert by_point[day(5)] == by_point[day(6)] == by_point[day(4)]  # the weekend holds Friday's close
+    assert by_point[day(7)] == pytest.approx(CAPITAL * 105 / 100)
+
+
+def test_the_first_point_takes_the_last_close_before_it():
+    """A run that opens on a holiday (2024-01-01 here) is based on the session before it."""
+    sessions = [day(-3)] + weekdays(1, 10)
+    bars = [(day(-3), 50.0)] + [(e, 55.0) for e in weekdays(1, 10)]
+    got = B.read(every_day(0, 10), bars, sessions, capital=CAPITAL)
+    assert got.values[0] == CAPITAL
+    assert got.values[1] == pytest.approx(CAPITAL * 55 / 50)
+    assert got.base_epoch == day(-3)
+
+
+def test_an_index_bar_off_the_runs_sessions_is_dropped():
+    holiday = day(2)
+    sessions = [d for d in weekdays(0, 10) if d != holiday]
+    bars = [(d, 100.0) for d in sessions] + [(holiday, 999.0)]
+    bars.sort()
+    index = B.read(every_day(0, 10), B.on_sessions(bars, sessions), sessions, capital=CAPITAL)
+    assert index.values[2] == CAPITAL
+    symbol = B.read(every_day(0, 10), bars, sessions, capital=CAPITAL)
+    assert symbol.values[2] == pytest.approx(CAPITAL * 9.99)  # a symbol is read as the run's legs read it
+
+
+def test_five_missing_sessions_are_filled_and_counted():
+    sessions = weekdays(0, 27)
+    missing = set(sessions[5:10])
+    got = B.read(every_day(0, 27), closes([s for s in sessions if s not in missing]), sessions, capital=CAPITAL)
+    assert got.reason is None and got.filled == 5
+
+
+def test_six_missing_sessions_give_no_benchmark_and_say_from_when():
+    sessions = weekdays(0, 27)
+    missing = set(sessions[5:11])
+    got = B.read(every_day(0, 27), closes([s for s in sessions if s not in missing]), sessions, capital=CAPITAL)
+    assert got.values is None and got.filled == 0
+    assert got.reason == B.GAP.format(n=6, date=iso(sessions[5]))
+
+
+@pytest.mark.parametrize("missing", [2, 6])
+def test_a_trailing_gap_counts_like_any_other(missing):
+    sessions = weekdays(0, 27)
+    got = B.read(every_day(0, 27), closes(sessions[:-missing]), sessions, capital=CAPITAL)
+    assert got.filled == (missing if missing <= B.MAX_GAP else 0)  # a refused series filled nothing
+    assert got.reason == (None if missing <= B.MAX_GAP else B.GAP.format(n=missing, date=iso(sessions[-missing])))
+
+
+def test_a_bhavcopy_gap_names_the_trade_date():
+    """bhavcopy stamps each session a day early, so its session epochs are trade dates less a day."""
+    sessions = [d - DAY for d in weekdays(0, 27)]
+    missing = sessions[5:11]
+    got = B.read(every_day(-1, 27), closes([s for s in sessions if s not in missing]), sessions, capital=CAPITAL, clock=-DAY)
+    assert got.reason == B.GAP.format(n=6, date=iso(missing[0] + DAY))
+
+
+def test_a_series_that_starts_after_the_first_point_is_never_back_filled():
+    sessions = weekdays(0, 20)
+    got = B.read(every_day(0, 20), closes(sessions[3:]), sessions, capital=CAPITAL)
+    assert got.values is None and got.reason == B.LATE_START
+
+
+def test_sessions_before_the_base_bar_are_not_gaps():
+    sessions = weekdays(-30, 20)
+    bars = closes([d for d in sessions if d >= day(-3)])
+    got = B.read(every_day(0, 20), bars, sessions, capital=CAPITAL)
+    assert got.reason is None and got.filled == 0
+
+
+# ── The one-day slip ─────────────────────────────────────────────────────
+
+
+def beta(points, strategy, bench):
+    port = EquityCurve.from_pairs(list(zip(points, strategy)), Frequency.DAILY_CALENDAR)
+    bm = EquityCurve.from_pairs(list(zip(points, bench)), Frequency.DAILY_CALENDAR)
+    return compute_metrics_from_curve(port, bm)["comparison"]["beta"]
+
+
+def test_beta_holds_only_when_the_index_takes_a_bhavcopy_runs_stamp():
+    """A bhavcopy run carries each session a day early; an index stamped by its own date sits a day late."""
+    rng = random.Random(7)
+    trade_dates = weekdays(0, 560)
+    index, legs, rows = 1000.0, 1.0, []
+    leg_bars = {}
+    for i, t in enumerate(trade_dates):
+        r = rng.gauss(0, 0.01)
+        index *= 1 + r
+        legs *= 1 + 0.6 * r + rng.gauss(0, 0.004)
+        rows.append((iso(t), t, index))
+        if i:  # the legs start a session after the index, so even the late stamp has a base close
+            leg_bars[t - DAY] = legs  # the bhavcopy clock
+    sessions = sorted(leg_bars)
+    points = list(range(sessions[0], sessions[-1] + DAY, DAY))
+    strategy, last = [], None
+    for p in points:
+        last = leg_bars.get(p, last)
+        strategy.append(last)
+    end = points[-1]
+
+    bars = B.on_sessions(B.index_bars(index_rows(rows), "bhavcopy", end).rows(), sessions)
+    aligned = B.read(points, bars, sessions, capital=CAPITAL, clock=-DAY)
+    assert beta(points, strategy, aligned.values) == pytest.approx(0.6, abs=0.06)
+
+    # A day late: the index stamped by its own date. A day early: every bar a day before the legs' session.
+    late = B.read(points, B.index_bars(index_rows(rows), "nse_charting", end).rows(), sessions, capital=CAPITAL)
+    early = B.read(points, [(e - DAY, c) for e, c in bars], [s - DAY for s in sessions], capital=CAPITAL, clock=-DAY)
+    for slipped in (late, early):
+        assert slipped.values is not None
+        assert abs(beta(points, strategy, slipped.values)) < 0.15
+
+
+# ── What the result carries ──────────────────────────────────────────────
+
+
+def result_with_points(epochs):
+    br = BacktestResult("s", {}, "PORTFOLIO", "NSE", CAPITAL)
+    for i, e in enumerate(epochs):
+        br.add_equity_point(e, CAPITAL + i)
+    return br
+
+
+def test_a_benchmark_on_other_epochs_is_refused():
+    br = result_with_points([day(0), day(1), day(2)])
+    with pytest.raises(ValueError):
+        br.set_benchmark_values([day(0), day(1), day(3)], [1.0, 2.0, 3.0])
+
+
+def test_each_equity_point_carries_the_benchmarks_value():
+    epochs = every_day(0, 30)
+    br = result_with_points(epochs)
+    br.set_benchmark_values(epochs, [CAPITAL * (1 + i / 100) for i in range(len(epochs))])
+    points = br.to_dict()["equity_curve"]
+    assert points[3]["benchmark"] == pytest.approx(CAPITAL * 1.03)
+    assert br.to_dict()["benchmark"]["cagr"] > 0
+
+
+def test_a_curve_without_a_benchmark_has_no_benchmark_on_its_points():
+    br = result_with_points(every_day(0, 30))
+    d = br.to_dict()
+    assert "benchmark" not in d["equity_curve"][0]
+    assert d["benchmark"] is None and d["comparison"] is None
+
+
+def test_comparison_carries_the_correlation_from_twenty_periods():
+    epochs = every_day(0, 40)
+    rng = random.Random(3)
+    bench, port = [100.0], [100.0]
+    for _ in epochs[1:]:
+        r = rng.gauss(0, 0.01)
+        bench.append(bench[-1] * (1 + r))
+        port.append(port[-1] * (1 + 2 * r))
+    m = compute_metrics_from_curve(EquityCurve.from_pairs(list(zip(epochs, port)), Frequency.DAILY_CALENDAR),
+                                   EquityCurve.from_pairs(list(zip(epochs, bench)), Frequency.DAILY_CALENDAR))
+    assert m["comparison"]["correlation"] == pytest.approx(1.0, abs=1e-6)
+    short = compute_metrics_from_curve(
+        EquityCurve.from_pairs(list(zip(epochs[:10], port[:10])), Frequency.DAILY_CALENDAR),
+        EquityCurve.from_pairs(list(zip(epochs[:10], bench[:10])), Frequency.DAILY_CALENDAR))
+    assert short["comparison"]["correlation"] is None
+
+
+# ── Fetching ─────────────────────────────────────────────────────────────
+
+
+def calendar_frame(epochs):
+    return counts([(e, 2000) for e in epochs])
+
+
+def index_frame(rows, name="NIFTY 50", currency="INR"):
+    return pl.DataFrame({"date": [iso(e) for e, _ in rows], "date_epoch": [e for e, _ in rows],
+                         "close": [c for _, c in rows], "name": [name] * len(rows),
+                         "currency": [currency] * len(rows)},
+                        schema={"date": pl.Utf8, "date_epoch": pl.Int64, "close": pl.Float64,
+                                "name": pl.Utf8, "currency": pl.Utf8})
+
+
+INDEX_WINDOW = re.compile(r"dateEpoch >= (-?\d+) AND p\.dateEpoch <= (-?\d+)")
+# Every table a benchmark may read: fmp's indices and splits, and the three providers' price tables.
+ALLOWED = {"fmp.index_prices_daily", "fmp.index_list", "fmp.splits_calendar", "nse.nse_charting_day",
+           "nse.nse_bhavcopy_historical", "fmp.stock_eod"}
+
+
+def answering(index=None, calendar=None, splits=None, fail=False):
+    """An answer(sql, format) for stub_queries, by the table the SQL reads."""
+    def answer(sql, fmt):
+        if fail:
+            raise CetaResearchError("https://example.invalid/secret failed")
+        tables = provenance.tables(sql)
+        if "fmp.index_prices_daily" in tables:
+            lo, hi = map(int, INDEX_WINDOW.search(sql).groups())
+            frame = index if index is not None else index_frame([])
+            return parquet_bytes(frame.filter(pl.col("date_epoch").is_between(lo, hi)))
+        if "fmp.splits_calendar" in tables:
+            return parquet_bytes(splits if splits is not None else pl.DataFrame(
+                schema={"symbol": pl.Utf8, "ex_epoch": pl.Int64, "ex_date": pl.Utf8, "num": pl.Float64,
+                        "den": pl.Float64}))
+        return parquet_bytes(calendar if calendar is not None else calendar_frame([]))
+    return answer
+
+
+NO_TICKS = pl.DataFrame()
+
+
+def fetch_read(ref, provider="nse_charting", exchanges=("NSE",), data_provider=None, ticks=NO_TICKS):
+    """The benchmark ref names for a run on day(0) to day(30), read at every day."""
+    bm = B.Benchmark.fetch(ref, provider, data_provider, ticks, list(exchanges), day(0), day(30))
+    return bm.read(every_day(0, 30), CAPITAL)
+
+
+def test_an_index_benchmark_reads_only_the_allowed_tables(monkeypatch):
+    sessions = weekdays(0, 30)
+    sent = stub_queries(monkeypatch, answering(index=index_frame(closes(sessions)),
+                                               calendar=calendar_frame(sessions)))
+    values, meta = fetch_read("INDEX:NSEI")
+    assert values is not None
+    assert meta["ref"] == "INDEX:NSEI" and meta["name"] == "NIFTY 50" and meta["kind"] == "index"
+    assert meta["currency"] == "INR" and meta["table"] == "fmp.index_prices_daily"
+    assert meta["base_date"] == "2024-01-01" and meta["filled_sessions"] == 0 and meta["reason"] is None
+    assert meta["dividends"] == B.DIVIDENDS["index"]
+    read = {t for sql in sent for t in provenance.tables(sql)}
+    assert read <= ALLOWED and "fmp.index_prices_daily" in read
+    assert not any(";" in sql for sql in sent)
+
+
+def test_an_index_in_another_currency_gives_no_benchmark_and_names_both(monkeypatch):
+    sessions = weekdays(0, 30)
+    stub_queries(monkeypatch, answering(index=index_frame(closes(sessions), name="S&P 500", currency="USD"),
+                                        calendar=calendar_frame(sessions)))
+    values, meta = fetch_read("INDEX:GSPC")
+    assert values is None
+    assert meta["reason"] == B.CURRENCY.format(benchmark="USD", run="INR")
+
+
+def test_an_index_with_no_rows_gives_no_benchmark(monkeypatch):
+    stub_queries(monkeypatch, answering(calendar=calendar_frame(weekdays(0, 30))))
+    values, meta = fetch_read("INDEX:NOPE")
+    assert values is None and meta["reason"] == B.NO_DATA
+
+
+def test_a_failed_read_gives_no_benchmark_and_no_error_text(monkeypatch):
+    stub_queries(monkeypatch, answering(fail=True))
+    values, meta = fetch_read("INDEX:NSEI")
+    assert values is None and meta["reason"] == B.FETCH_FAILED
+
+
+@pytest.mark.parametrize("ref, exchanges, provider, reason", [
+    ("BSE:TCS", ["NSE"], "nse_charting", B.OTHER_EXCHANGE),
+    ("INDEX:NSEI", ["NSE", "BSE"], "nse_charting", B.ONE_EXCHANGE),
+    ("INDEX:NSEI", ["NSE"], "parquet", B.NO_CLOCK),
+    ("INDEX:NSEI", ["LSE"], "cr", B.NO_CURRENCY),
+])
+def test_a_benchmark_the_run_cant_compare_gives_no_benchmark(monkeypatch, ref, exchanges, provider, reason):
+    sent = stub_queries(monkeypatch, answering(index=index_frame(closes(weekdays(0, 30))),
+                                               calendar=calendar_frame(weekdays(0, 30))))
+    values, meta = fetch_read(ref, provider, exchanges)
+    assert values is None and meta["reason"] == reason
+    if reason != B.NO_CURRENCY:
+        assert sent == []
+
+
+def test_no_reference_no_benchmark(monkeypatch):
+    sent = stub_queries(monkeypatch, answering())
+    assert B.Benchmark.fetch("", "nse_charting", None, NO_TICKS, ["NSE"], day(0), day(30)) is None
+    assert sent == []
+
+
+class OneSymbolProvider:
+    """A run's data provider holding NIFTYBEES with a raw 10:1 split on day(14), and a second symbol."""
+
+    def __init__(self, epochs):
+        self.epochs = epochs
+        self.asked = []
+
+    def fetch_ohlcv(self, exchanges, symbols=None, start_epoch=None, end_epoch=None, prefetch_days=400):
+        self.asked.append((tuple(exchanges), tuple(symbols or ())))
+        rows = []
+        for sym in ("NIFTYBEES", "OTHER"):
+            for e in self.epochs:
+                c = 200.0 if e < day(14) else 20.0
+                rows.append({"date_epoch": e, "open": c, "high": c, "low": c, "close": c, "average_price": c,
+                             "volume": 1000.0, "symbol": sym, "instrument": f"NSE:{sym}", "exchange": "NSE"})
+        return pl.DataFrame(rows)
+
+
+def test_a_symbol_benchmark_comes_from_the_runs_provider_split_adjusted(monkeypatch):
+    sessions = weekdays(0, 30)
+    splits = pl.DataFrame({"symbol": ["NIFTYBEES"], "ex_epoch": [day(14)], "ex_date": [iso(day(14))],
+                           "num": [10.0], "den": [1.0]})
+    sent = stub_queries(monkeypatch, answering(calendar=calendar_frame(sessions), splits=splits))
+    provider = OneSymbolProvider(sessions)
+    values, meta = fetch_read("NSE:NIFTYBEES", data_provider=provider)
+    assert provider.asked == [(("NSE",), ("NIFTYBEES",))], "the run's own fetch didn't hold it"
+    assert values == [CAPITAL] * 31  # the split no longer reads as a -90% day
+    assert meta["kind"] == "symbol" and meta["table"] == "nse.nse_charting_day" and meta["currency"] == "INR"
+    assert meta["dividends"] == B.DIVIDENDS["symbol"] and "demerger" in meta["dividends"]
+    assert {t for sql in sent for t in provenance.tables(sql)} <= ALLOWED
+
+
+def test_a_symbol_the_runs_own_fetch_holds_is_read_from_it(monkeypatch):
+    sessions = weekdays(0, 30)
+    stub_queries(monkeypatch, answering(calendar=calendar_frame(sessions)))
+    provider = OneSymbolProvider(sessions)
+    values, meta = fetch_read("NSE:OTHER", data_provider=provider, ticks=provider.fetch_ohlcv(["NSE"]))
+    assert len(provider.asked) == 1, "no second fetch"
+    assert meta["reason"] is None and values[0] == CAPITAL
+
+
+def test_tick_data_without_instruments_is_not_read_as_the_benchmark(monkeypatch):
+    sessions = weekdays(0, 30)
+    stub_queries(monkeypatch, answering(calendar=calendar_frame(sessions)))
+    provider = OneSymbolProvider(sessions)
+    ticks = provider.fetch_ohlcv(["NSE"]).drop("instrument")
+    fetch_read("NSE:NIFTYBEES", data_provider=provider, ticks=ticks)
+    assert provider.asked[1:] == [(("NSE",), ("NIFTYBEES",))], "the run's rows were taken for the benchmark"
+
+
+def test_a_filtered_runs_suspended_symbol_leaves_the_sessions_whole(monkeypatch):
+    """The calendar counts the provider's whole exchange, so a run on one symbol that halts keeps every session."""
+    sessions = weekdays(0, 30)
+    stub_queries(monkeypatch, answering(index=index_frame(closes(sessions)), calendar=calendar_frame(sessions)))
+    halted = OneSymbolProvider([s for s in sessions if not day(8) <= s <= day(19)]).fetch_ohlcv(["NSE"])
+    values, meta = fetch_read("INDEX:NSEI", ticks=halted)
+    assert meta["reason"] is None and meta["filled_sessions"] == 0
+    assert len(set(values[8:20])) == len([s for s in sessions if day(8) <= s <= day(19)])
+
+
+class StampedProvider:
+    """A run's provider holding NIFTYBEES at the given stamps, cut to the asked window as the real ones are."""
+
+    def __init__(self, closes_by_stamp):
+        self.closes = closes_by_stamp
+
+    def fetch_ohlcv(self, exchanges, symbols=None, start_epoch=None, end_epoch=None, prefetch_days=400):
+        rows = [{"date_epoch": e, "open": c, "high": c, "low": c, "close": c, "average_price": c, "volume": 1000.0,
+                 "symbol": "NIFTYBEES", "instrument": "NSE:NIFTYBEES", "exchange": "NSE"}
+                for e, c in sorted(self.closes.items()) if start_epoch - prefetch_days * DAY <= e <= end_epoch]
+        return pl.DataFrame(rows)
+
+
+@pytest.mark.parametrize("kind", ["index", "symbol"])
+@pytest.mark.parametrize("provider", ["nse_charting", "cr", "bhavcopy"])
+def test_each_provider_reads_the_benchmark_in_its_own_clock(monkeypatch, provider, kind):
+    """A run on day(0) to day(30). The trade sessions are the weekdays to day(31), the session a bhavcopy run's last
+    day carries, less a holiday on day(10) that the index still files a bar for."""
+    clock = B.CLOCK[provider]
+    by_trade_date = {t: 100.0 + i for i, t in enumerate(weekdays(0, 31))}
+    sessions = [t for t in by_trade_date if t != day(10)]
+    sent = stub_queries(monkeypatch, answering(index=index_frame(sorted(by_trade_date.items())),
+                                               calendar=calendar_frame([t + clock for t in sessions])))
+    legs = StampedProvider({t + clock: by_trade_date[t] for t in sessions})
+    values, meta = fetch_read("INDEX:NSEI" if kind == "index" else "NSE:NIFTYBEES", provider, data_provider=legs)
+
+    bars = [(t + clock, by_trade_date[t]) for t in sessions]
+    close_at = lambda p: [c for e, c in bars if e <= p][-1]  # noqa: E731
+    points = every_day(0, 30)
+    assert values == pytest.approx([CAPITAL * close_at(p) / close_at(points[0]) for p in points])
+    assert meta["reason"] is None and meta["filled_sessions"] == 0
+    assert meta["base_date"] == ("2024-01-02" if provider == "bhavcopy" else "2024-01-01")
+    assert {t for sql in sent for t in provenance.tables(sql)} <= ALLOWED
+
+
+def test_the_cr_calendar_counts_a_floored_stamp_on_its_own_day(monkeypatch):
+    floored = [d - 400 for d in weekdays(0, 10)]
+    stub_queries(monkeypatch, answering(calendar=calendar_frame(floored)))
+    assert B.fetch_sessions("cr", "NSE", day(0), day(10)) == weekdays(0, 10)
+
+
+def test_the_cr_provider_puts_each_bar_at_its_days_midnight_once(monkeypatch):
+    rows = pl.DataFrame({"date_epoch": [day(0), day(1) - 400, day(1), day(2) - 600],
+                         "open": [1.0, 2.0, 2.0, 3.0], "high": [1.0, 2.0, 2.0, 3.0], "low": [1.0, 2.0, 2.0, 3.0],
+                         "close": [1.0, 2.0, 2.0, 3.0], "average_price": [1.0, 2.0, 2.0, 3.0],
+                         "volume": [1.0, 1.0, 1.0, 1.0], "symbol": ["TCS.NS"] * 4})
+    stub_queries(monkeypatch, lambda sql, fmt: parquet_bytes(rows))
+    df = CRDataProvider(format="parquet").fetch_ohlcv(["NSE"], ["TCS"], start_epoch=day(0), end_epoch=day(5),
+                                                       prefetch_days=0)
+    assert df["date_epoch"].to_list() == [day(0), day(1), day(2)]
+    assert df["close"].to_list() == [1.0, 2.0, 3.0]
+
+
+# ── A pipeline run ───────────────────────────────────────────────────────
+
+
+def run_minimal(monkeypatch, benchmark):
+    cfg = yaml.safe_load(MINIMAL_CONFIG)
+    cfg["static"]["data_provider"] = "nse_charting"
+    if benchmark is not None:
+        cfg["static"]["benchmark"] = benchmark
+    epochs = make_deterministic_data()["date_epoch"].unique().sort().to_list()
+    sent = stub_queries(monkeypatch, answering(calendar=calendar_frame(epochs)))
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as f:
+        yaml.safe_dump(cfg, f)
+    try:
+        return run_pipeline(f.name, data_provider=FakeProvider())._to_dict(), sent
+    finally:
+        os.unlink(f.name)
+
+
+def test_a_run_with_a_benchmark_writes_it_beside_each_config(monkeypatch):
+    out, _ = run_minimal(monkeypatch, "NSE:SYM0")
+    meta = out["meta"]["benchmark"]
+    assert meta["ref"] == "NSE:SYM0" and meta["reason"] is None
+    assert meta["risk_free_rate"] == 0.02  # what alpha is measured over
+    top = out["detailed"][0]
+    assert top["benchmark"] is not None and top["comparison"]["beta"] is not None
+    assert all("benchmark" in p for p in top["equity_curve"])
+    assert out["provenance"]["config"]["static"]["benchmark"] == "NSE:SYM0"
+
+
+def test_a_run_without_a_benchmark_writes_none_as_before(monkeypatch):
+    out, sent = run_minimal(monkeypatch, None)
+    assert "benchmark" not in out["meta"]
+    assert out["detailed"][0]["benchmark"] is None and out["detailed"][0]["comparison"] is None
+    assert sent == []

@@ -156,6 +156,11 @@ def test_each_catalog_provider_passes(provider):
     hosted.check(as_wrapper_writes(with_value(form_default("low_pe"), "static.data_provider", provider)))
 
 
+@pytest.mark.parametrize("ref", ["", "INDEX:NSEI", "INDEX:RTSI.ME", "NSE:NIFTYBEES", "NSE:M&M", "NSE:BAJAJ-AUTO"])
+def test_a_benchmark_reference_passes(ref):
+    hosted.check(as_wrapper_writes(with_value(form_default("low_pe"), "static.benchmark", ref)))
+
+
 def test_the_cap_itself_passes():
     cfg = with_value(form_default("eod_breakout"), "entry.n_day_high", list(range(1, 26)))
     cfg = with_value(cfg, "exit.min_hold_time_days", [0, 1, 2, 3])
@@ -180,9 +185,9 @@ REFUSED = [  # (name, cfg, field, words the reason holds)
     ("a number for a static string", with_value(EOD, "static.data_granularity", 5),
      "static.data_granularity", "plain string"),
     ("an engine-only static setting", with_value(EOD, "static.cr_api_memory_mb", 65536),
-     "static.cr_api_memory_mb", "one of data_granularity, data_provider"),
+     "static.cr_api_memory_mb", "one of benchmark, data_granularity, data_provider"),
     ("worker count", with_value(EOD, "static.multiprocessing_workers", 64),
-     "static.multiprocessing_workers", "one of data_granularity"),
+     "static.multiprocessing_workers", "one of benchmark, data_granularity"),
     ("an unknown section", with_value(EOD, "intraday", {}), "intraday", "one of static"),
     ("an unknown section that isn't a name", with_value(EOD, "dateRange", {}), "<unknown key>", "one of static"),
     ("an unknown provider", with_value(EOD, "static.data_provider", "parquet"),
@@ -202,6 +207,14 @@ REFUSED = [  # (name, cfg, field, words the reason holds)
      "scanner.instruments[0][0].symbols[0]", "symbol"),
     ("a string param holding a semicolon", with_value(EOD, "entry.regime_instrument", ["NSE:X;"]),
      "entry.regime_instrument[0]", "plain string"),
+    ("a benchmark holding a quote", with_value(EOD, "static.benchmark", "NSE:N'X"), "static.benchmark",
+     "plain string"),
+    ("a benchmark as a list", with_value(EOD, "static.benchmark", ["INDEX:NSEI"]), "static.benchmark",
+     "plain string"),
+    ("a benchmark with fmp's caret", with_value(EOD, "static.benchmark", "^NSEI"), "static.benchmark",
+     "plain string"),
+    ("a benchmark that isn't a reference", with_value(EOD, "static.benchmark", "nse:tcs"), "static.benchmark",
+     "INDEX:NSEI or NSE:NIFTYBEES"),
     ("an exchange holding a quote", with_value(EOD, "scanner.instruments", [[{"exchange": "NSE'", "symbols": []}]]),
      "scanner.instruments[0][0].exchange", "exchange"),
     ("two currencies in one scanner config",
