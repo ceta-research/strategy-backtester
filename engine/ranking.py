@@ -88,7 +88,7 @@ def _tick_ranks(rank_cache, kind, window, build, df_tick_data):
     rank_cache (a dict kept for one run's tick data) built once per kind and window."""
     if rank_cache is None:
         return build(df_tick_data, window)
-    key = (kind, window)
+    key = (kind, type(window).__name__, window)  # 30 and 30.0 are one dict key, and may not rank alike
     if key not in rank_cache:
         rank_cache[key] = build(df_tick_data, window)
     return rank_cache[key]

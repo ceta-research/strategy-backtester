@@ -7,6 +7,7 @@ full result, and check what happens when a worker fails or dies.
 
 import contextlib
 import json
+import multiprocessing
 import os
 import signal
 import sys
@@ -18,7 +19,10 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from engine import pipeline, simulator, sweep  # noqa: E402
-from engine.config_loader import build_config  # noqa: E402
+from engine.config_loader import build_config, load_config, row_values  # noqa: E402
+from engine.ranking import sort_orders  # noqa: E402
+from engine.signals.base import get_signal_generator, sanitize_orders  # noqa: E402
+from engine.utils import create_config_df_loc_lookup, create_epoch_wise_instrument_stats  # noqa: E402
 from tests import synth  # noqa: E402
 from tests.test_tradeable_exits import CRASHES  # noqa: E402  planted drops that make every strategy here trade
 
@@ -62,11 +66,51 @@ def sweep_config(strategy):
     return cfg
 
 
-def run(cfg, tmp_path, workers):
+def run(cfg, tmp_path, workers, monkeypatch=None):
+    """run_pipeline on cfg; with monkeypatch, also check that workers > 1 took the forked path and left nothing."""
     path = tmp_path / f"config_{workers}.json"
     path.write_text(json.dumps(cfg))
+    forked = []
+    if monkeypatch is not None:
+        simulate = sweep.simulate
+        monkeypatch.setattr(sweep, "simulate", lambda *a, **kw: forked.append(1) or simulate(*a, **kw))
     with deadline(240):
-        return pipeline.run_pipeline(str(path), data_provider=synth.Provider(synth.bars(CRASHES)), workers=workers)
+        result = pipeline.run_pipeline(str(path), data_provider=synth.Provider(synth.bars(CRASHES)), workers=workers)
+    if monkeypatch is not None:
+        assert forked == ([1] if workers > 1 else [])
+        assert not sweep._shared and not multiprocessing.active_children()
+    return result
+
+
+def reference(cfg, tmp_path):
+    """Each config's (params, param values, result) as the in-process loop before the sweep change computed it:
+    configs in nested-loop order, every combination ranked from the tick data with no cache."""
+    path = tmp_path / "config_ref.json"
+    path.write_text(json.dumps(cfg))
+    config = load_config(str(path))
+    s = config["static_config"]
+    context = pipeline.build_context(config)
+    ticks = synth.Provider(synth.bars(CRASHES)).fetch_ohlcv(["NSE"], None, s["start_epoch"], s["end_epoch"],
+                                                            s["prefetch_days"])
+    orders = sanitize_orders(get_signal_generator(s["strategy_type"]).generate_orders(context, ticks),
+                             max_return_mult=999.0)
+    stats = create_epoch_wise_instrument_stats(ticks)
+    by_scanner, by_entry, by_exit = create_config_df_loc_lookup(orders)
+    out = []
+    for sc in pipeline.get_scanner_config_iterator(config):
+        for en in pipeline.get_entry_config_iterator(config):
+            for ex in pipeline.get_exit_config_iterator(config):
+                for sim in pipeline.get_simulation_config_iterator(config):
+                    config_id = f"{sc['id']}_{en['id']}_{ex['id']}_{sim['id']}"
+                    idx = by_scanner.get(sc["id"], set()) & by_entry.get(en["id"], set()) & by_exit.get(ex["id"], set())
+                    frame = orders[sorted(idx)]
+                    if len(frame) > 0:
+                        frame = sort_orders(frame, sim, ticks, stats)
+                    log, _, _, _, trades = simulator.process(context, frame, stats, {}, sim, config_id)
+                    params = {"config_id": config_id}
+                    br = pipeline._backtest_result(s["strategy_type"], params, "NSE", context, log, trades)
+                    out.append((params, json.loads(json.dumps(row_values(sc, en, ex, sim), default=str)), br.to_dict()))
+    return out
 
 
 def rows(result):
@@ -77,12 +121,32 @@ def rows(result):
 def test_parallel_equals_sequential_for_every_config(strategy, tmp_path, monkeypatch):
     synth.serve_fundamentals(monkeypatch)
     cfg = sweep_config(strategy)
-    seq, par = run(cfg, tmp_path, 1), run(cfg, tmp_path, 3)
+    seq, par = run(cfg, tmp_path, 1, monkeypatch), run(cfg, tmp_path, 3, monkeypatch)
     assert len(seq.configs) == 48
     assert rows(par) == rows(seq)
     trades = [len(d["trades"]) for _, _, d in rows(seq)]
     assert sum(trades) > 0
     assert len({json.dumps(d["summary"], sort_keys=True, default=str) for _, _, d in rows(seq)}) > 1
+
+
+# Every rank key the dispatch in sort_orders can take, and both exit orders.
+REFERENCE_SIM = {"simulation.order_sorting_type": ["top_gainer", "top_dipper", "top_performer", "top_average_txn"],
+                 "simulation.default_sorting_type": ["top_gainer", "top_average_txn"],
+                 "simulation.order_ranking_window_days": [10, 30],
+                 "simulation.ranking_nulls_last": [True, False],
+                 "simulation.exit_before_entry": [True, False]}
+
+
+@pytest.mark.parametrize("strategy", ["eod_breakout", "quality_dip_tiered"])
+def test_both_paths_equal_the_uncached_nested_loop(strategy, tmp_path, monkeypatch):
+    cfg = synth.default_config(strategy)
+    for dotted, values in {**AXES[strategy], **REFERENCE_SIM}.items():
+        section, param = dotted.split(".")
+        cfg[section][param] = list(values)
+    want = reference(cfg, tmp_path)
+    assert len(want) == 256 and sum(len(d["trades"]) for _, _, d in want) > 0
+    for workers in (1, 4):
+        assert rows(run(cfg, tmp_path, workers, monkeypatch)) == want
 
 
 def test_one_combination_takes_the_sequential_loop(tmp_path, monkeypatch):
@@ -134,6 +198,7 @@ def test_a_workers_exception_reaches_the_parent():
     jobs = [(orders, sim_cfg, "a"), (duplicated, two_per_instrument, "dup"), (orders, sim_cfg, "c")]
     with deadline(120), pytest.raises(ValueError, match="Duplicate OrderKey"):
         list(sweep.simulate(context, stats, iter(jobs), workers=2))
+    assert not multiprocessing.active_children() and not sweep._shared
 
 
 def test_a_killed_worker_breaks_the_run_instead_of_hanging(monkeypatch):
@@ -148,6 +213,23 @@ def test_a_killed_worker_breaks_the_run_instead_of_hanging(monkeypatch):
     jobs = [(orders, sim_cfg, "a"), (orders, sim_cfg, "b"), (orders, sim_cfg, "c")]
     with deadline(120), pytest.raises(BrokenProcessPool):
         list(sweep.simulate(context, stats, iter(jobs), workers=2))
+    assert not multiprocessing.active_children() and not sweep._shared
+
+
+def test_at_most_two_jobs_per_worker_are_in_flight():
+    context, orders, stats, sim_cfg = frame_and_context()
+    pulled = []
+
+    def jobs():
+        for k in range(20):
+            pulled.append(k)
+            yield orders, sim_cfg, str(k)
+    with deadline(120):
+        results = sweep.simulate(context, stats, jobs(), workers=2)
+        next(results)
+        assert len(pulled) == 2 * 2 + 1  # the job that waited for the first result is already pulled
+        assert len(list(results)) == 19
+    assert not multiprocessing.active_children()
 
 
 def test_the_parent_is_left_as_it_was():

@@ -9,6 +9,7 @@ collector never walks them in a worker, and a worker copies only the pages it wr
 
 import gc
 import multiprocessing
+import pickle
 import warnings
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
@@ -45,24 +46,27 @@ class _Values:
         return self.values
 
 
-def _simulate(rows, sim_config, config_id):
+def _simulate(rows_pickle, sim_config, config_id):
+    rows = pickle.loads(rows_pickle)
     out = simulator.process(_shared["context"], Rows(rows), _shared["stats"], {}, sim_config, config_id)
     return out[0], out[4]  # day_wise_log, trade_log: all a sweep row is built from
 
 
-def _submit(pool, rows, sim_config, config_id):
+def _submit(pool, frame, sim_config, config_id):
+    # Pickled here, so the parent holds each in-flight job as bytes, not as a list of dicts.
+    rows_pickle = pickle.dumps(frame.to_dicts(), protocol=pickle.HIGHEST_PROTOCOL)
     with warnings.catch_warnings():
         # The first submit forks the workers. Python warns that fork() in a process with threads may deadlock
         # the child: true of polars' threads, which is why the workers never call polars.
         warnings.filterwarnings("ignore", message=r".*use of fork\(\) may lead to deadlocks.*")
-        return pool.submit(_simulate, rows, sim_config, config_id)
+        return pool.submit(_simulate, rows_pickle, sim_config, config_id)
 
 
 def simulate(context, stats, jobs, workers):
     """Yield (day_wise_log, trade_log) for each (ranked orders frame, sim config, config id) in jobs, in order.
 
-    jobs is read lazily: at most `workers` combinations are in flight, so the parent holds a few combinations'
-    rows, not the whole sweep's. A worker's exception is raised here; a worker the kernel kills raises
+    jobs is read lazily: at most 2 x workers combinations are in flight, so a worker that finishes finds its next
+    job queued while the parent ranks, and the parent holds a few combinations' rows, not the whole sweep's. A worker's exception is raised here; a worker the kernel kills raises
     BrokenProcessPool. The workers are gone and the collector is as it was when this returns or raises.
     """
     _shared.update(context=context, stats=stats)
@@ -72,9 +76,9 @@ def simulate(context, stats, jobs, workers):
     pending = deque()
     try:
         for frame, sim_config, config_id in jobs:
-            if len(pending) == workers:
+            if len(pending) == 2 * workers:
                 yield pending.popleft().result()
-            pending.append(_submit(pool, frame.to_dicts(), sim_config, config_id))
+            pending.append(_submit(pool, frame, sim_config, config_id))
         while pending:
             yield pending.popleft().result()
     except BaseException:

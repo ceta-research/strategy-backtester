@@ -10,6 +10,7 @@ meaningful only when all exchanges share a currency (e.g. NSE + BSE, both INR)
 or when the user interprets results as "portfolio in mixed local currencies."
 """
 
+import contextlib
 import sys
 import os
 import time
@@ -226,20 +227,22 @@ def run_pipeline(config_path, data_provider=None, workers=1):
 
     results = {}
     last = time.time()
-    for i, (day_wise_log, trade_log) in zip(order, outcomes):
-        config_id = _config_id(combos[i])
-        params = {"config_id": config_id}
-        br = _backtest_result(strategy_type, params, exchange, context, day_wise_log, trade_log)
-        results[i] = (params, br)
-        s = br.to_dict().get("summary", {})
-        cagr_pct = (s.get("cagr") or 0) * 100
-        max_dd_pct = (s.get("max_drawdown") or 0) * 100
-        print(
-            f"  config {i + 1}/{total_configs}: {config_id} | "
-            f"{order_counts[i]} orders, {len(day_wise_log)} days | "
-            f"CAGR={cagr_pct:.1f}% MaxDD={max_dd_pct:.1f}% | {round(time.time() - last, 2)}s"
-        )
-        last = time.time()
+    # outcomes first in zip, so its generator runs to the end (and frees the workers); closing() for an error.
+    with contextlib.closing(outcomes):
+        for (day_wise_log, trade_log), i in zip(outcomes, order):
+            config_id = _config_id(combos[i])
+            params = {"config_id": config_id}
+            br = _backtest_result(strategy_type, params, exchange, context, day_wise_log, trade_log)
+            results[i] = (params, br)
+            s = br.to_dict().get("summary", {})
+            cagr_pct = (s.get("cagr") or 0) * 100
+            max_dd_pct = (s.get("max_drawdown") or 0) * 100
+            print(
+                f"  config {i + 1}/{total_configs}: {config_id} | "
+                f"{order_counts[i]} orders, {len(day_wise_log)} days | "
+                f"CAGR={cagr_pct:.1f}% MaxDD={max_dd_pct:.1f}% | {round(time.time() - last, 2)}s"
+            )
+            last = time.time()
     for i, combo in enumerate(combos):
         params, br = results[i]
         sweep.add_config(params, br, provenance.json_copy(row_values(*combo)))
