@@ -30,8 +30,8 @@ from engine.config_loader import (
     get_simulation_config_iterator,
 )
 from engine.data_provider import CRDataProvider, BhavcopyDataProvider, NseChartingDataProvider
-from engine import simulator
-from engine.ranking import sort_orders
+from engine import simulator, sweep as parallel
+from engine.ranking import rank_key, sort_orders
 from engine.utils import create_epoch_wise_instrument_stats, create_config_df_loc_lookup
 from lib import provenance
 from lib.backtest_result import BacktestResult, SweepResult
@@ -64,12 +64,14 @@ def _no_result(sweep, reason):
 
 
 @provenance.finishes_run
-def run_pipeline(config_path, data_provider=None):
+def run_pipeline(config_path, data_provider=None, workers=1):
     """Run the full backtesting pipeline.
 
     Args:
         config_path: path to YAML config file
         data_provider: optional data provider instance (defaults to CRDataProvider)
+        workers: processes that simulate a sweep's combinations (engine/sweep.py); 1, or a single
+            combination, simulates in this process
 
     Returns:
         SweepResult with BacktestResult per config
@@ -185,75 +187,62 @@ def run_pipeline(config_path, data_provider=None):
     # Build config ID lookup for 3-way intersection
     scanner_idx_map, entry_idx_map, exit_idx_map = create_config_df_loc_lookup(df_orders)
 
-    # Simulate each config combination sequentially
-    print(f"\n--- Simulation ({total_configs} configs) ---")
-    config_num = 0
+    combos = [(scanner_cfg, entry_cfg, exit_cfg, sim_cfg)
+              for scanner_cfg in get_scanner_config_iterator(config)
+              for entry_cfg in get_entry_config_iterator(config)
+              for exit_cfg in get_exit_config_iterator(config)
+              for sim_cfg in get_simulation_config_iterator(config)]
+    # Rank and simulate the combinations that share a rank key one after another, so the rank cache holds
+    # one key's tick rank frames at a time; the sweep keeps the combinations' own order.
+    by_key = {}
+    for i, combo in enumerate(combos):
+        by_key.setdefault(rank_key(combo[3]), []).append(i)
+    order = [i for indices in by_key.values() for i in indices]
+    rank_cache, order_counts = {}, {}
 
-    for scanner_cfg in get_scanner_config_iterator(config):
-        for entry_cfg in get_entry_config_iterator(config):
-            for exit_cfg in get_exit_config_iterator(config):
-                for sim_cfg in get_simulation_config_iterator(config):
-                    config_num += 1
-                    config_id = (
-                        f"{scanner_cfg['id']}_{entry_cfg['id']}_{exit_cfg['id']}_{sim_cfg['id']}"
-                    )
+    def ranked():
+        cached_key = None
+        for i in order:
+            scanner_cfg, entry_cfg, exit_cfg, sim_cfg = combos[i]
+            if rank_key(sim_cfg) != cached_key:
+                rank_cache.clear()
+                cached_key = rank_key(sim_cfg)
+            # 3-way config ID intersection
+            order_indices = (scanner_idx_map.get(scanner_cfg["id"], set()) & entry_idx_map.get(entry_cfg["id"], set())
+                             & exit_idx_map.get(exit_cfg["id"], set()))
+            df_config_orders = df_orders[sorted(order_indices)]
+            if len(df_config_orders) > 0:
+                df_config_orders = sort_orders(df_config_orders, sim_cfg, df_tick_data, epoch_wise_instrument_stats,
+                                               rank_cache=rank_cache)
+            order_counts[i] = len(df_config_orders)
+            yield df_config_orders, sim_cfg, _config_id(combos[i])
 
-                    # 3-way config ID intersection
-                    scanner_set = scanner_idx_map.get(scanner_cfg["id"], set())
-                    entry_set = entry_idx_map.get(entry_cfg["id"], set())
-                    exit_set = exit_idx_map.get(exit_cfg["id"], set())
-                    order_indices = scanner_set & entry_set & exit_set
+    if workers > 1 and total_configs > 1:
+        print(f"\n--- Simulation ({total_configs} configs, {workers} workers) ---")
+        outcomes = parallel.simulate(context, epoch_wise_instrument_stats, ranked(), workers)
+    else:
+        print(f"\n--- Simulation ({total_configs} configs) ---")
+        outcomes = _simulate_here(context, epoch_wise_instrument_stats, ranked())
 
-                    df_config_orders = df_orders[sorted(order_indices)]
-
-                    # Rank/sort orders
-                    if len(df_config_orders) > 0:
-                        df_config_orders = sort_orders(
-                            df_config_orders, sim_cfg, df_tick_data, epoch_wise_instrument_stats
-                        )
-
-                    # Run simulator
-                    sim_start = time.time()
-                    day_wise_log, config_order_ids, snapshot, day_wise_positions, trade_log = simulator.process(
-                        context, df_config_orders, epoch_wise_instrument_stats,
-                        {}, sim_cfg, config_id
-                    )
-                    sim_elapsed = round(time.time() - sim_start, 2)
-
-                    # Build BacktestResult
-                    params = {"config_id": config_id}
-                    br = BacktestResult(strategy_type, params, "PORTFOLIO", exchange, start_margin)
-
-                    # Anchor equity curve at simulation start so the first
-                    # period return captures inception-to-first-MTM-day.
-                    start_epoch = context["start_epoch"]
-                    if day_wise_log and day_wise_log[0]["log_date_epoch"] > start_epoch:
-                        br.add_equity_point(start_epoch, start_margin)
-
-                    for day in day_wise_log:
-                        br.add_equity_point(day["log_date_epoch"],
-                                            day["invested_value"] + day["margin_available"])
-
-                    for t in trade_log:
-                        total_charges = t.get("entry_charges", 0) + t.get("sell_charges", 0)
-                        br.add_trade(t["entry_epoch"], t["exit_epoch"],
-                                     t["entry_price"], t["exit_price"],
-                                     t["quantity"], charges=total_charges,
-                                     slippage=t.get("slippage", 0),
-                                     symbol=t.get("instrument", ""),
-                                     exit_reason=t.get("exit_reason", ""))
-
-                    values = row_values(scanner_cfg, entry_cfg, exit_cfg, sim_cfg)
-                    sweep.add_config(params, br, provenance.json_copy(values))
-
-                    s = br.to_dict().get("summary", {})
-                    cagr_pct = (s.get("cagr") or 0) * 100
-                    max_dd_pct = (s.get("max_drawdown") or 0) * 100
-                    print(
-                        f"  config {config_num}/{total_configs}: {config_id} | "
-                        f"{len(df_config_orders)} orders, {len(day_wise_log)} days | "
-                        f"CAGR={cagr_pct:.1f}% MaxDD={max_dd_pct:.1f}% | {sim_elapsed}s"
-                    )
+    results = {}
+    last = time.time()
+    for i, (day_wise_log, trade_log) in zip(order, outcomes):
+        config_id = _config_id(combos[i])
+        params = {"config_id": config_id}
+        br = _backtest_result(strategy_type, params, exchange, context, day_wise_log, trade_log)
+        results[i] = (params, br)
+        s = br.to_dict().get("summary", {})
+        cagr_pct = (s.get("cagr") or 0) * 100
+        max_dd_pct = (s.get("max_drawdown") or 0) * 100
+        print(
+            f"  config {i + 1}/{total_configs}: {config_id} | "
+            f"{order_counts[i]} orders, {len(day_wise_log)} days | "
+            f"CAGR={cagr_pct:.1f}% MaxDD={max_dd_pct:.1f}% | {round(time.time() - last, 2)}s"
+        )
+        last = time.time()
+    for i, combo in enumerate(combos):
+        params, br = results[i]
+        sweep.add_config(params, br, provenance.json_copy(row_values(*combo)))
 
     elapsed = round(time.time() - pipeline_start, 2)
     print(f"\n--- Pipeline Complete: {elapsed}s ---")
@@ -266,3 +255,40 @@ def run_pipeline(config_path, data_provider=None):
         print(f"  Calmar: {bs.get('calmar_ratio', 'N/A')}")
 
     return sweep
+
+
+def _config_id(combo):
+    return "_".join(str(cfg["id"]) for cfg in combo)
+
+
+def _simulate_here(context, stats, jobs):
+    """(day_wise_log, trade_log) per job, simulated in this process."""
+    for df_config_orders, sim_cfg, config_id in jobs:
+        day_wise_log, _, _, _, trade_log = simulator.process(context, df_config_orders, stats, {}, sim_cfg, config_id)
+        yield day_wise_log, trade_log
+
+
+def _backtest_result(strategy_type, params, exchange, context, day_wise_log, trade_log):
+    """One sweep row's BacktestResult from the simulator's day log and trade log."""
+    start_margin = context["start_margin"]
+    br = BacktestResult(strategy_type, params, "PORTFOLIO", exchange, start_margin)
+
+    # Anchor equity curve at simulation start so the first
+    # period return captures inception-to-first-MTM-day.
+    start_epoch = context["start_epoch"]
+    if day_wise_log and day_wise_log[0]["log_date_epoch"] > start_epoch:
+        br.add_equity_point(start_epoch, start_margin)
+
+    for day in day_wise_log:
+        br.add_equity_point(day["log_date_epoch"],
+                            day["invested_value"] + day["margin_available"])
+
+    for t in trade_log:
+        total_charges = t.get("entry_charges", 0) + t.get("sell_charges", 0)
+        br.add_trade(t["entry_epoch"], t["exit_epoch"],
+                     t["entry_price"], t["exit_price"],
+                     t["quantity"], charges=total_charges,
+                     slippage=t.get("slippage", 0),
+                     symbol=t.get("instrument", ""),
+                     exit_reason=t.get("exit_reason", ""))
+    return br
