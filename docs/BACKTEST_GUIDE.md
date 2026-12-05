@@ -250,11 +250,12 @@ Cross-exchange ratios must normalize to a common currency.
     "information_ratio": 0.3,
     "tracking_error": 0.05,
     "up_capture": 0.9,
-    "down_capture": 0.7
+    "down_capture": 0.7,
+    "correlation": 0.42
   },
   "equity_curve": [
-    {"epoch": 1104537600, "date": "2005-01-01", "value": 10000000.00},
-    {"epoch": 1104624000, "date": "2005-01-02", "value": 10050000.00}
+    {"epoch": 1104537600, "date": "2005-01-01", "value": 10000000.00, "benchmark": 10000000.00},
+    {"epoch": 1104624000, "date": "2005-01-02", "value": 10050000.00, "benchmark": 10020000.00}
   ],
   "trades": [
     {
@@ -283,7 +284,7 @@ Cross-exchange ratios must normalize to a common currency.
 }
 ```
 
-- `benchmark` and `comparison` are `null` unless `set_benchmark_values()` was given a series of the equity curve's length. The pipelines in `engine/` set none, so their results carry `null`.
+- `benchmark` and `comparison` are `null` unless `set_benchmark_values()` was given a value for each equity-curve point, on the curve's own epochs (it refuses any other series). Each `equity_curve` point then carries the benchmark's `benchmark` value too. `beta`, `alpha` and `correlation` need 20 periods. The EOD pipeline sets a series only when `static.benchmark` names one (`engine/benchmark.py`).
 - A trade's `charges` and `slippage` each cover its entry and exit, `net_pnl` is `gross_pnl` less both, and `costs` sums them over the trades.
 
 ### Config Sweep (`type: "sweep"`)
@@ -339,6 +340,8 @@ The engine's pipelines (`engine/pipeline.py`, `intraday_pipeline.py`, `intraday_
   - `fetches`: one entry per data API query: `tables` it names, `rows` returned, `first_date` and `last_date` of its first date column (`DATE_COLUMNS` in `lib/provenance.py`), `truncated` (`true` when its row count equals its row limit, the API says a limit applied, or the API counted more rows than came back; `false` when the API says no limit applied; `null` when unknown) and `task_id`.
   - `started_at`, `seconds`, `peak_rss_mb`, `peak_child_rss_mb`: when the run started, how long it took from the first fetch on, and the peak memory of the process and of its largest child, in MiB.
 - `param_values`, in each `all_configs` and `detailed` row of an EOD sweep, after `params`: the row's value of every scanner, entry, exit and simulation param, the values its `config_id` stands for (`scripts/decode_config_id.py` gives the same).
+
+An EOD run whose `static.benchmark` names one adds `meta.benchmark`: `ref` (the config's reference), `name` (an index's name from `fmp.index_list`, a symbol's own symbol), `kind` (`index` or `symbol`), `table` (where its prices came from), `currency`, `dividends` (how dividends stand on each side), `base_date` (the trade date of the close every value is measured from), `filled_sessions` (run sessions the series missed, which take the last close) and `reason`: `null`, or why the result carries no benchmark (`engine/benchmark.py`'s fixed texts).
 
 ## Running Remotely
 

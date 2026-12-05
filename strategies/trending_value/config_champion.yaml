@@ -17,6 +17,7 @@ static:
   prefetch_days: 243           # fetches from 2011-01-01: nse_charting prints most splits raw before 2011
   data_granularity: day
   data_provider: nse_charting
+  benchmark: INDEX:NSEI        # the NIFTY 50 price index
 
 scanner:
   instruments:

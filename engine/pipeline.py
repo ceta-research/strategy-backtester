@@ -31,6 +31,7 @@ from engine.config_loader import (
 )
 from engine.data_provider import CRDataProvider, BhavcopyDataProvider, NseChartingDataProvider
 from engine import simulator
+from engine.benchmark import Benchmark
 from engine.ranking import sort_orders
 from engine.utils import create_epoch_wise_instrument_stats, create_config_df_loc_lookup
 from lib import provenance
@@ -158,6 +159,9 @@ def run_pipeline(config_path, data_provider=None):
     if df_tick_data.is_empty():
         return _no_result(sweep, "no price data for the config's instruments and dates")
 
+    benchmark = Benchmark.fetch(static["benchmark"], static["data_provider"], data_provider, exchanges,
+                                static["start_epoch"], static["end_epoch"])
+
     # Signal generation (strategy-specific scanner + order gen)
     try:
         df_orders = signal_gen.generate_orders(context, df_tick_data)
@@ -233,6 +237,12 @@ def run_pipeline(config_path, data_provider=None):
                     for day in day_wise_log:
                         br.add_equity_point(day["log_date_epoch"],
                                             day["invested_value"] + day["margin_available"])
+
+                    if benchmark is not None and br.equity_curve:
+                        points = [e for e, _ in br.equity_curve]
+                        values, sweep.meta["benchmark"] = benchmark.read(points, start_margin)
+                        if values is not None:
+                            br.set_benchmark_values(points, values)
 
                     for t in trade_log:
                         total_charges = t.get("entry_charges", 0) + t.get("sell_charges", 0)

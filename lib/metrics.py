@@ -447,23 +447,27 @@ def _compute_comparison(port_returns, bench_returns, ppy, risk_free_rate,
         if down_bench_mean != 0:
             down_capture = (sum(down_port) / len(down_port)) / down_bench_mean
 
-    # Beta and Alpha (CAPM) — requires >= 20 periods for statistical reliability.
+    # Beta, Alpha (CAPM) and the correlation of returns: each requires >= 20 periods for statistical reliability.
     # Note: cov_sum/bench_var_sum uses population sums (no /(n-1)) because the
     # divisor cancels in the ratio. This differs cosmetically from the sample
     # variance used in _compute_series_metrics, but is numerically identical
     # to sample-cov / sample-var since both would divide by (n-1).
     beta = None
     alpha = None
+    correlation = None
     if n >= 20:
         port_mean = sum(port_returns) / n
         bench_mean = sum(bench_returns) / n
         cov_sum = sum((p - port_mean) * (b - bench_mean) for p, b in zip(port_returns, bench_returns))
         bench_var_sum = sum((b - bench_mean) ** 2 for b in bench_returns)
+        port_var_sum = sum((p - port_mean) ** 2 for p in port_returns)
 
         if bench_var_sum > 0:
             beta = cov_sum / bench_var_sum
             if port_cagr is not None and bench_cagr is not None:
                 alpha = port_cagr - (risk_free_rate + beta * (bench_cagr - risk_free_rate))
+            if port_var_sum > 0:
+                correlation = cov_sum / math.sqrt(port_var_sum * bench_var_sum)
 
     return {
         "excess_cagr": excess_cagr,
@@ -474,6 +478,7 @@ def _compute_comparison(port_returns, bench_returns, ppy, risk_free_rate,
         "down_capture": down_capture,
         "beta": beta,
         "alpha": alpha,
+        "correlation": correlation,
     }
 
 
@@ -627,6 +632,7 @@ def format_metrics(metrics, strategy_name="Strategy", benchmark_name="S&P 500"):
     lines.append(f"  {'Down Capture':<28} {pct(c.get('down_capture'), 1)}")
     lines.append(f"  {'Beta':<28} {num(c.get('beta'))}")
     lines.append(f"  {'Alpha (Jensen)':<28} {pct(c.get('alpha'))}")
+    lines.append(f"  {'Correlation':<28} {num(c.get('correlation'))}")
 
     lines.append("=" * 65)
     return "\n".join(lines)
@@ -646,7 +652,7 @@ def _empty_metrics(with_benchmark=True):
     empty_comp = {
         "excess_cagr": None, "win_rate": None, "information_ratio": None,
         "tracking_error": None, "up_capture": None, "down_capture": None,
-        "beta": None, "alpha": None,
+        "beta": None, "alpha": None, "correlation": None,
     }
     return {
         "portfolio": empty_series.copy(),

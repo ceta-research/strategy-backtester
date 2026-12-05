@@ -126,17 +126,12 @@ class BacktestResult:
         self.costs["total_slippage"] += slippage
 
     def set_benchmark_values(self, epochs, values):
-        """Set benchmark equity curve (e.g. buy-and-hold). Same length as equity_curve."""
-        if self.equity_curve and len(epochs) != len(self.equity_curve):
-            _logger.warning(
-                "Benchmark length (%d) != equity_curve length (%d); "
-                "benchmark comparison metrics will be skipped.",
-                len(epochs), len(self.equity_curve),
-            )
-        self.benchmark_values = list(zip(
-            [int(e) for e in epochs],
-            [float(v) for v in values],
-        ))
+        """Set the benchmark's value at each equity-curve point: the curve's own epochs, in order. A series
+        on other epochs is refused: one a day out of line reads as no relation at all."""
+        epochs = [int(e) for e in epochs]
+        if epochs != [e for e, _ in self.equity_curve] or len(values) != len(epochs):
+            raise ValueError("benchmark values must sit on the equity curve's own epochs, in order")
+        self.benchmark_values = list(zip(epochs, [float(v) for v in values]))
 
     # ── Compute ──────────────────────────────────────────────────────────
 
@@ -181,10 +176,7 @@ class BacktestResult:
             "summary": summary,
             "benchmark": core["benchmark"],
             "comparison": core["comparison"],
-            "equity_curve": [
-                {"epoch": e, "date": _epoch_to_date(e), "value": round(v, 2)}
-                for e, v in self.equity_curve
-            ],
+            "equity_curve": self._curve_points(bench_curve is not None),
             "trades": self.trades,
             "monthly_returns": monthly,
             "yearly_returns": yearly,
@@ -199,6 +191,14 @@ class BacktestResult:
             },
         }
         return self
+
+    def _curve_points(self, with_benchmark):
+        """The equity curve as written, each point with the benchmark's value when there is one."""
+        points = [{"epoch": e, "date": _epoch_to_date(e), "value": round(v, 2)} for e, v in self.equity_curve]
+        if with_benchmark:
+            for point, (_, b) in zip(points, self.benchmark_values):
+                point["benchmark"] = round(b, 2)
+        return points
 
     def to_dict(self):
         """Return computed result as a dict."""

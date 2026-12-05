@@ -217,6 +217,19 @@ def remove_price_oscillations(df: pl.DataFrame, price_col: str = "close",
 OHLCV_NUMERIC_COLS = ["date_epoch", "open", "high", "low", "close", "average_price", "volume"]
 
 
+def midnight(epoch: pl.Expr) -> pl.Expr:
+    """epoch moved to the nearest 00:00 UTC. fmp stamps some days a few minutes before their own midnight."""
+    return (epoch + SECONDS_IN_ONE_DAY // 2) // SECONDS_IN_ONE_DAY * SECONDS_IN_ONE_DAY
+
+
+def one_bar_a_day(df: pl.DataFrame) -> pl.DataFrame:
+    """fmp bars at their day's midnight, one per instrument and day: a day stamped early and again at its
+    midnight keeps the later row."""
+    return (df.sort(["instrument", "date_epoch"])
+              .with_columns(midnight(pl.col("date_epoch")).alias("date_epoch"))
+              .unique(subset=["instrument", "date_epoch"], keep="last", maintain_order=True))
+
+
 def cast_ohlcv_dtypes(df: pl.DataFrame, numeric_cols: list[str] = None) -> pl.DataFrame:
     """Cast OHLCV columns to correct numeric types (Int64 for epochs, Float64 for prices)."""
     cols = numeric_cols or OHLCV_NUMERIC_COLS
@@ -484,9 +497,7 @@ class CRDataProvider:
         # Derive exchange and bare symbol from FMP symbol
         df = _parse_fmp_symbols_polars(df, self.EXCHANGE_SUFFIX)
 
-        df = cast_ohlcv_dtypes(df)
-
-        df = df.sort(["instrument", "date_epoch"])
+        df = one_bar_a_day(cast_ohlcv_dtypes(df))
         df = remove_price_oscillations(
             df, price_col="close",
             spike_threshold=self._spike_threshold,

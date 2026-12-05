@@ -7,6 +7,7 @@ Supports per-strategy config schemas via strategy_type in static section.
 
 import json
 import math
+import re
 
 import yaml
 
@@ -29,6 +30,12 @@ MIN_FUNDAMENTALS_LAG_DAYS = 60
 NEXT_OPEN = "next_open"
 EXIT_FILLS = (NEXT_OPEN, "close")
 
+# static.benchmark: "" for none, INDEX:<symbol> for an fmp index (engine/benchmark.py resolves it as ^<symbol> or
+# <symbol>), or <exchange>:<symbol> for a symbol the run's data provider holds. No ^, quote or semicolon, so a
+# reference is safe inside SQL.
+BENCHMARK_REF = re.compile(r"(INDEX|[A-Z0-9]{1,10}):([A-Z0-9][A-Z0-9.&+-]{0,19})")
+BENCHMARK_WANT = "an empty string, or a reference such as INDEX:NSEI or NSE:NIFTYBEES"
+
 
 class ConfigError(ValueError):
     """A config value the engine refuses: the field's path ("" for the whole config) and what it
@@ -42,6 +49,16 @@ class ConfigError(ValueError):
 def is_number(value):
     """A finite int or float, not a bool."""
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def benchmark_ref(value):
+    """(source, symbol) for a static.benchmark reference, None for "", and a ConfigError for anything else."""
+    if value == "":
+        return None
+    found = BENCHMARK_REF.fullmatch(value) if isinstance(value, str) else None
+    if not found:
+        raise ConfigError("static.benchmark", BENCHMARK_WANT)
+    return found.group(1), found.group(2)
 
 
 def read_config(path: str):
@@ -262,6 +279,7 @@ def _build_static_config(static: dict) -> dict:
         "prefetch_days": static.get("prefetch_days", 400),
         "strategy_type": static.get("strategy_type", "eod_technical"),
         "data_provider": static.get("data_provider", "cr"),
+        "benchmark": static.get("benchmark", ""),
         # Simulator
         "slippage_rate": static.get("slippage_rate", 0.0005),
         # Order generator
@@ -296,6 +314,7 @@ def validate_config(config: dict) -> None:
     lag = static.get("fundamentals_lag_days", FUNDAMENTALS_LAG_DAYS)
     if not is_number(lag) or lag < MIN_FUNDAMENTALS_LAG_DAYS:
         raise ConfigError("static.fundamentals_lag_days", f"a number of days, at least {MIN_FUNDAMENTALS_LAG_DAYS}")
+    benchmark_ref(static.get("benchmark", ""))
 
     sim = config["simulation_config_input"]
     for i, mp in enumerate(sim["max_positions"]):

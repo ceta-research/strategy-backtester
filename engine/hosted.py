@@ -19,8 +19,8 @@ from engine.config_loader import (SWEEP_SECTIONS, UNREAD_STATIC, ConfigError, bu
 STRATEGIES = ("eod_breakout", "eod_technical", "factor_composite", "low_pe", "momentum_cascade",
               "quality_dip_tiered", "trending_value")
 PROVIDERS = ("bhavcopy", "cr", "nse_charting")
-STATIC = ("data_granularity", "data_provider", "end_epoch", "prefetch_days", "start_epoch", "start_margin",
-          "strategy_type")
+STATIC = ("benchmark", "data_granularity", "data_provider", "end_epoch", "prefetch_days", "start_epoch",
+          "start_margin", "strategy_type")
 MAX_COMBINATIONS = 100  # the platform catalog's default cap
 SECTIONS = ("static", *SWEEP_SECTIONS)
 
