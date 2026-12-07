@@ -263,8 +263,9 @@ def test_the_block_holds_every_field_the_issue_names(tmp_path, monkeypatch):
     provenance.record_fetch("SELECT * FROM fmp.stock_eod", [{"date_epoch": FEB1}] * 3, 3, "t1", {})
     run.finish()
     block = json.loads(json.dumps(run.to_dict(), allow_nan=False))
-    assert set(block) == {"engine", "image_digest", "provider", "config", "fetches", "started_at", "seconds",
-                          "peak_rss_mb", "peak_child_rss_mb"}
+    assert set(block) == {"engine", "image_digest", "provider", "config", "fetches", "repairs", "started_at",
+                          "seconds", "peak_rss_mb", "peak_child_rss_mb"}
+    assert block["repairs"] is None
     assert block["engine"]["commit"] == SHA and block["image_digest"] == DIGEST
     assert block["provider"] == "CRDataProvider" and block["config"] == config
     assert block["fetches"] == [{"tables": ["fmp.stock_eod"], "rows": 3, "first_date": "2020-02-01",
@@ -357,3 +358,13 @@ def test_a_sweep_built_by_hand_writes_neither_key():
     assert "provenance" not in out
     assert list(out["all_configs"][0])[0] == "params" and "param_values" not in out["all_configs"][0]
     assert "param_values" not in out["detailed"][0]
+
+
+def test_repairs_go_to_the_current_run_and_nowhere_without_one():
+    provenance.record_repairs({"split_events": {"raw": 9, "double": 0}, "dropped_bars": 0, "split_symbols": 0})
+    run = provenance.Run({}, "NseChartingRepairedProvider")
+    counts = {"split_events": {"raw": 1, "double": 2}, "dropped_bars": 3, "split_symbols": 4}
+    provenance.record_repairs(counts)
+    run.finish()
+    provenance.record_repairs({"split_events": {"raw": 9, "double": 9}, "dropped_bars": 9, "split_symbols": 9})
+    assert run.to_dict()["repairs"] == counts

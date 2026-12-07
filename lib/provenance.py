@@ -171,6 +171,12 @@ def record_fetch(sql, data, limit, task_id, task):
         _current.fetches.append(fetch_record(sql, data, limit, task_id, task))
 
 
+def record_repairs(counts):
+    """The current run's data repairs (engine.charting_repairs.summary); nothing when no run is current."""
+    if _current is not None:
+        _current.repairs = counts
+
+
 def peak_memory():
     """Peak resident memory in MiB of this process since it started, and of its largest finished child
     (pool workers, pages shared with this process included; locally also the git lookups), or None each."""
@@ -192,6 +198,7 @@ class Run:
         self.provider = provider
         self.engine, self.image_digest = _this_engine(), image_digest()
         self.fetches = []
+        self.repairs = None
         self._started_at, self._start = time.time(), time.monotonic()
         self._seconds, self._peak = None, (None, None)
         _current = self
@@ -213,6 +220,7 @@ class Run:
             "provider": self.provider,
             "config": self.config,
             "fetches": self.fetches,
+            "repairs": self.repairs,
             "started_at": datetime.fromtimestamp(self._started_at, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "seconds": self._seconds,
             "peak_rss_mb": self._peak[0],

@@ -55,6 +55,7 @@ import polars as pl
 
 # Add parent dir to path so lib/ is importable
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from lib import provenance
 from lib.cr_client import CetaResearch
 
 from engine.constants import SECONDS_IN_ONE_DAY
@@ -757,12 +758,16 @@ class NseChartingRepairedProvider(NseChartingDataProvider):
         if not raw:
             return pl.DataFrame()
         df = pl.read_parquet(io.BytesIO(raw))
-        splits = pl.read_parquet(io.BytesIO(self.client.query(
-            R.SPLITS_SQL, timeout=600, limit=200000, verbose=False, format="parquet")))
-        df, self.info = R.repair(df, splits)
-        print(f"  REPAIR: {self.info['events'].height} split events adjusted, "
-              f"{self.info['dropped'].height} stray bars dropped, "
-              f"{self.info['stitches']['symbol'].n_unique()} symbols split at >1y gaps")
+        splits_raw = self.client.query(R.SPLITS_SQL, timeout=600, limit=200000, verbose=False, format="parquet")
+        if not splits_raw:
+            from engine.signals.base import DataFetchError
+            raise DataFetchError("the split calendar query returned no rows, so the repaired prices can't be built")
+        df, self.info = R.repair(df, pl.read_parquet(io.BytesIO(splits_raw)))
+        counts = R.summary(self.info)
+        provenance.record_repairs(counts)
+        events = counts["split_events"]
+        print(f"  REPAIR: {events['raw'] + events['double']} split events adjusted ({events['double']} double), "
+              f"{counts['dropped_bars']} stray bars dropped, {counts['split_symbols']} symbols split at >1y gaps")
 
         df = df.filter((pl.col("date_epoch") >= fetch_start) & (pl.col("date_epoch") <= end_epoch))
         if symbols:

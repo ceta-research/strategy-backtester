@@ -120,6 +120,35 @@ class TestGroupByKeepsOrder(unittest.TestCase):
         self.assertEqual(TestGroupByMaintainOrderAudit()._scan_file(R.__file__), [])
 
 
+class TestDoubleAdjusted(unittest.TestCase):
+    """BALKRISIND's 2:1 on 2017-12-21: the feed divided the pre-ex history by the ratio twice, so the ex-date
+    close is twice the day before's. The repair must scale the history back up and record a double event."""
+
+    def setUp(self):
+        frame = pl.DataFrame(_bars("BKD", range(100), [50.0 if d < SPLIT_DAY else 100.0 for d in range(100)]))
+        splits = pl.DataFrame([{"symbol": "BKD", "ex_epoch": T0 + SPLIT_DAY * SECONDS_IN_ONE_DAY,
+                                "ex_date": "2017-12-21", "num": 2.0, "den": 1.0}])
+        self.df, self.info = R.repair(frame, splits)
+
+    def test_the_history_comes_back_flat(self):
+        self.assertEqual(set(self.df["close"].to_list()), {100.0})
+
+    def test_it_is_recorded_as_a_double_event(self):
+        self.assertEqual(self.info["events"].select(["symbol", "kind"]).rows(), [("BKD", "double")])
+
+    def test_the_summary_counts_it(self):
+        self.assertEqual(R.summary(self.info), {"split_events": {"raw": 0, "double": 1}, "dropped_bars": 0,
+                                                "split_symbols": 0})
+
+
+class TestSummary(unittest.TestCase):
+
+    def test_counts_each_repair(self):
+        _, info = R.repair(_frame(), _splits())
+        self.assertEqual(R.summary(info), {"split_events": {"raw": 4, "double": 0}, "dropped_bars": 2,
+                                           "split_symbols": 1})
+
+
 class TestLooksLikeSplit(unittest.TestCase):
 
     def test_clean_factors_in_either_direction(self):

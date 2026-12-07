@@ -149,13 +149,16 @@ def run_pipeline(config_path, data_provider=None):
                 has_symbol_filter = True
                 all_symbols.update(inst["symbols"])
 
-    df_tick_data = data_provider.fetch_ohlcv(
-        exchanges=list(exchanges),
-        symbols=list(all_symbols) if has_symbol_filter else None,
-        start_epoch=static["start_epoch"],
-        end_epoch=static["end_epoch"],
-        prefetch_days=static["prefetch_days"],
-    )
+    try:
+        df_tick_data = data_provider.fetch_ohlcv(
+            exchanges=list(exchanges),
+            symbols=list(all_symbols) if has_symbol_filter else None,
+            start_epoch=static["start_epoch"],
+            end_epoch=static["end_epoch"],
+            prefetch_days=static["prefetch_days"],
+        )
+    except DataFetchError as e:
+        return _no_result(sweep, str(e))
 
     if df_tick_data.is_empty():
         return _no_result(sweep, "no price data for the config's instruments and dates")

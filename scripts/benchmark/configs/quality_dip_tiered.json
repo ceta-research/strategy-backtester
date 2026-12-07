@@ -4,7 +4,7 @@
   "start_epoch": 1362096000,
   "end_epoch": 1773878400,
   "prefetch_days": 790,
-  "data_provider": "nse_charting",
+  "data_provider": "nse_charting_repaired",
   "strategy_type": "quality_dip_tiered"
  },
  "scanner": {

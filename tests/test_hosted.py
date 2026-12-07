@@ -19,7 +19,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 import run  # noqa: E402
-from engine import hosted, pipeline  # noqa: E402
+from engine import data_provider, hosted, pipeline  # noqa: E402
 from engine.config_loader import read_config  # noqa: E402
 from engine.signals import factor_composite, low_pe, trending_value  # noqa: E402
 from engine.signals.base import DataFetchError  # noqa: E402
@@ -36,10 +36,11 @@ DELETE = object()
 
 def older_form_default(strategy):
     """The same submit in the platform's older catalog, which stored runs still resend: data_granularity
-    (accepted, though no engine code reads it), n_day_gain_threshold on every strategy, and a 1,000,000
-    start margin (momentum_cascade 10,000,000)."""
+    (accepted, though no engine code reads it), n_day_gain_threshold on every strategy, a 1,000,000
+    start margin (momentum_cascade 10,000,000) and nse_charting, the default before the repaired one."""
     cfg = form_default(strategy)
     cfg["static"]["data_granularity"] = "day"
+    cfg["static"]["data_provider"] = "nse_charting"
     cfg["scanner"].setdefault("n_day_gain_threshold", [{"n": 360, "threshold": -999}])
     if strategy != "momentum_cascade":
         cfg["static"]["start_margin"] = 1000000
@@ -102,9 +103,10 @@ def test_form_defaults_pass(strategy, shape):
     hosted.check(as_wrapper_writes(shape(strategy)))
 
 
+
 def test_the_contract_names_the_catalog():
     assert sorted(hosted.STRATEGIES) == CATALOG
-    assert sorted(hosted.PROVIDERS) == ["bhavcopy", "cr", "nse_charting"]
+    assert sorted(hosted.PROVIDERS) == ["bhavcopy", "cr", "nse_charting", "nse_charting_repaired"]
     assert hosted.MAX_COMBINATIONS == 100
 
 
@@ -191,9 +193,7 @@ REFUSED = [  # (name, cfg, field, words the reason holds)
     ("an unknown section", with_value(EOD, "intraday", {}), "intraday", "one of static"),
     ("an unknown section that isn't a name", with_value(EOD, "dateRange", {}), "<unknown key>", "one of static"),
     ("an unknown provider", with_value(EOD, "static.data_provider", "parquet"),
-     "static.data_provider", "one of bhavcopy, cr, nse_charting"),
-    ("a provider the catalog doesn't offer", with_value(EOD, "static.data_provider", "nse_charting_repaired"),
-     "static.data_provider", "one of bhavcopy"),
+     "static.data_provider", "one of bhavcopy, cr, nse_charting, nse_charting_repaired"),
     ("a retired strategy", with_value(EOD, "static.strategy_type", "darvas_box"),
      "static.strategy_type", "one of eod_breakout"),
     ("the intraday pipeline", with_value(EOD, "static.strategy_type", "intraday"),
@@ -363,6 +363,7 @@ class StubProvider:
 def stub_data(monkeypatch):
     for name in ("CRDataProvider", "BhavcopyDataProvider", "NseChartingDataProvider"):
         monkeypatch.setattr(pipeline, name, StubProvider)
+    monkeypatch.setattr(data_provider, "NseChartingRepairedProvider", StubProvider)  # run_pipeline imports it there
     StubProvider.frame = make_deterministic_data()
     return StubProvider
 
@@ -438,9 +439,13 @@ def stub_http(monkeypatch):
     class Stub:
         frame = make_deterministic_data()
 
+        splits = None  # fmp.splits_calendar's answer: a frame, or None for no rows
+
     def answer(sql, format):
         if "nse.nse_charting_day" in sql:
             return parquet_bytes(Stub.frame.drop("instrument", "exchange"))
+        if "fmp.splits_calendar" in sql and Stub.splits is not None:
+            return parquet_bytes(Stub.splits)
         return b"" if format == "parquet" else []
     stub_queries(monkeypatch, answer)
     return Stub
@@ -455,6 +460,47 @@ def test_a_hosted_result_records_its_image_provider_and_fetch(tmp_path, monkeypa
     assert block["config"]["static"]["data_provider"] == "nse_charting"
     assert block["fetches"] == [{"tables": ["nse.nse_charting_day"], "rows": 300, "first_date": "2020-01-01",
                                  "last_date": "2020-02-29", "truncated": None, "task_id": "task-1"}]
+
+
+DAY = 86400
+SPLIT_DAY = 30
+
+
+def raw_split_on_sym1(stub):
+    """SYM1 printed raw across a 2:1 split on day 30, which the calendar lists."""
+    jan1 = int(stub.frame["date_epoch"].min())
+    ex = jan1 + SPLIT_DAY * DAY
+    after = (pl.col("symbol") == "SYM1") & (pl.col("date_epoch") >= ex)
+    stub.frame = stub.frame.with_columns(
+        [pl.when(after).then(pl.col(c) / 2).otherwise(pl.col(c)).alias(c)
+         for c in ("open", "high", "low", "close", "average_price")]
+        + [pl.when(after).then(pl.col("volume") * 2).otherwise(pl.col("volume")).alias("volume")])
+    stub.splits = pl.DataFrame({"symbol": ["SYM1"], "ex_epoch": [ex], "ex_date": ["2020-01-31"], "num": [2.0], "den": [1.0]})
+
+
+def repaired_config():
+    return with_value(synthetic_config(), "static.data_provider", "nse_charting_repaired")
+
+
+def test_a_hosted_run_on_the_repaired_provider_records_its_repairs(tmp_path, monkeypatch, stub_http):
+    raw_split_on_sym1(stub_http)
+    code, out = run_main(tmp_path, monkeypatch, repaired_config())
+    block = json.loads(out.read_text())["provenance"]
+    assert code == 0 and block["provider"] == "NseChartingRepairedProvider"
+    assert block["repairs"] == {"split_events": {"raw": 1, "double": 0}, "dropped_bars": 0, "split_symbols": 0}
+    assert [f["tables"] for f in block["fetches"]][:2] == [["nse.nse_charting_day"], ["fmp.splits_calendar"]]
+
+
+def test_a_hosted_run_on_another_provider_records_no_repairs(tmp_path, monkeypatch, stub_http):
+    code, out = run_main(tmp_path, monkeypatch, synthetic_config())
+    assert code == 0 and json.loads(out.read_text())["provenance"]["repairs"] is None
+
+
+def test_a_repaired_run_without_the_split_calendar_ends_and_says_why(tmp_path, monkeypatch, capsys, stub_http):
+    code, out = run_main(tmp_path, monkeypatch, repaired_config())
+    assert code == 1 and not out.exists()
+    assert last_stderr_line(capsys) == ("NoResultError: the split calendar query returned no rows, "
+                                        "so the repaired prices can't be built")
 
 
 def test_a_signals_own_query_is_recorded_and_a_run_with_no_result_ends(tmp_path, stub_http):

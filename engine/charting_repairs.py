@@ -167,6 +167,13 @@ def repair(df: pl.DataFrame, splits: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
     return df, {"events": events, "dropped": dropped, "stitches": stitched}
 
 
+def summary(info: dict) -> dict:
+    """What repair() changed, as counts: a run's provenance records them."""
+    kinds = info["events"]["kind"].to_list()
+    return {"split_events": {"raw": kinds.count("raw"), "double": kinds.count("double")},
+            "dropped_bars": info["dropped"].height, "split_symbols": info["stitches"]["symbol"].n_unique()}
+
+
 NICE_RATIOS = [1 / 2, 1 / 3, 2 / 3, 1 / 4, 3 / 4, 1 / 5, 2 / 5, 3 / 5, 4 / 5, 1 / 6, 5 / 6, 1 / 7, 1 / 8,
                1 / 10, 10 / 11, 1 / 20, 4 / 7, 5 / 7, 1 / 1.1]
 

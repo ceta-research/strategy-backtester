@@ -4,7 +4,7 @@
   "start_epoch": 1320105600,
   "end_epoch": 1773878400,
   "prefetch_days": 304,
-  "data_provider": "nse_charting",
+  "data_provider": "nse_charting_repaired",
   "strategy_type": "eod_breakout"
  },
  "scanner": {
