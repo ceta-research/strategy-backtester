@@ -192,10 +192,12 @@ def test_cases_are_the_seven_defaults_then_the_two_champions():
 
 
 @pytest.mark.parametrize("case", SEVEN)
-def test_a_default_is_the_one_measured_on_3_dec_which_differs_from_todays_in_its_window_alone(case):
+def test_a_default_is_the_one_measured_on_3_dec_which_differs_from_todays_in_its_window_and_provider(case):
     measured, today = arms.base(case), cases.load_base(case)
+    assert today["static"]["data_provider"] == "nse_charting_repaired"
     assert arms.changed_keys(measured, today) == ({"static.start_epoch", "static.prefetch_days"}
-                                                  if case != "low_pe" else set())
+                                                  if case != "low_pe" else set()) | {"static.data_provider"}
+    assert arms.expected_keys(case, "NOW") == arms.changed_keys(measured, today)
     assert measured["static"]["start_epoch"] == (1514764800 if case == "low_pe" else 1262304000)  # 2018, 2010
 
 

@@ -759,21 +759,22 @@ class NseChartingRepairedProvider(NseChartingDataProvider):
         if not raw:
             return pl.DataFrame()
         splits_raw = self.client.query(R.SPLITS_SQL, timeout=600, limit=200000, verbose=False, format="parquet")
-        if not splits_raw:
+        splits = pl.read_parquet(io.BytesIO(splits_raw)) if splits_raw else pl.DataFrame()
+        if splits.is_empty():
             from engine.signals.base import DataFetchError
             raise DataFetchError("the split calendar query returned no rows, so the repaired prices can't be built")
-        window = (pl.col("date_epoch") >= fetch_start) & (pl.col("date_epoch") <= end_epoch)
-        df, self.info = R.repair_window(pl.scan_parquet(io.BytesIO(raw)), pl.read_parquet(io.BytesIO(splits_raw)),
-                                        window)
-        del raw, splits_raw
+        # Each batch keeps only these bars once repaired; the repairs themselves read every bar.
+        keep = (pl.col("date_epoch") >= fetch_start) & (pl.col("date_epoch") <= end_epoch)
+        if symbols:
+            keep &= pl.col("symbol").is_in(list(symbols))
+        df, self.info = R.repair_window(pl.scan_parquet(io.BytesIO(raw)), splits, keep)
+        del raw
         counts = R.summary(self.info)
         provenance.record_repairs(counts)
         events = counts["split_events"]
         print(f"  REPAIR: {events['raw'] + events['double']} split events adjusted ({events['double']} double), "
               f"{counts['dropped_bars']} stray bars dropped, {counts['split_symbols']} symbols split at >1y gaps")
 
-        if symbols:
-            df = df.filter(pl.col("symbol").is_in(list(symbols)))
         df = cast_ohlcv_dtypes(df)
         df = df.with_columns([
             pl.lit("NSE").alias("exchange"),

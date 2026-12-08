@@ -480,7 +480,26 @@ def test_a_hosted_run_on_the_repaired_provider_records_its_repairs(tmp_path, mon
     assert [f["tables"] for f in block["fetches"]][:2] == [["nse.nse_charting_day"], ["fmp.splits_calendar"]]
 
 
-def test_a_repaired_run_without_the_split_calendar_ends_and_says_why(tmp_path, monkeypatch, capsys, stub_http):
+def test_a_symbol_list_keeps_its_symbols_and_the_whole_tables_repairs(stub_http):
+    raw_split_on_sym1(stub_http)
+    provider = pipeline.NseChartingRepairedProvider()
+    whole = provider.fetch_ohlcv(["NSE"], None, 1577836800, 1577836800 + 59 * SECONDS_IN_ONE_DAY, 0)
+    counts = charting_repairs.summary(provider.info)
+    one = provider.fetch_ohlcv(["NSE"], ["SYM2"], 1577836800, 1577836800 + 59 * SECONDS_IN_ONE_DAY, 0)
+    assert one["symbol"].unique().to_list() == ["SYM2"]
+    assert one.equals(whole.filter(pl.col("symbol") == "SYM2"))
+    assert charting_repairs.summary(provider.info) == counts == {
+        "split_events": {"raw": 1, "double": 0}, "dropped_bars": 0, "split_symbols": 0}
+
+
+# No bytes at all, or a table with its columns and no rows: either way no split can be repaired.
+NO_CALENDAR = [None, pl.DataFrame(schema={"symbol": pl.Utf8, "ex_epoch": pl.Int64, "ex_date": pl.Utf8,
+                                          "num": pl.Float64, "den": pl.Float64})]
+
+
+@pytest.mark.parametrize("splits", NO_CALENDAR, ids=["no bytes", "no rows"])
+def test_a_repaired_run_without_the_split_calendar_ends_and_says_why(splits, tmp_path, monkeypatch, capsys, stub_http):
+    stub_http.splits = splits
     code, out = run_main(tmp_path, monkeypatch, synthetic_config(data_provider="nse_charting_repaired"))
     assert code == 1 and not out.exists()
     assert last_stderr_line(capsys) == ("NoResultError: the split calendar query returned no rows, "

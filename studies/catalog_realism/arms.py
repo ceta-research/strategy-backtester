@@ -155,6 +155,8 @@ def expected_keys(case, arm):
             keys.add("static.prefetch_days")
     if arm == "NOW" and _fetches_before_2011(case):  # the form's default moved to a 2011 fetch
         keys |= {"static.start_epoch", "static.prefetch_days"}
+    if arm == "NOW" and load_base(case)["static"]["data_provider"] != base(case)["static"]["data_provider"]:
+        keys.add("static.data_provider")  # the form's default moved to nse_charting_repaired
     return keys
 
 

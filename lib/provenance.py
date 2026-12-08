@@ -172,8 +172,9 @@ def record_fetch(sql, data, limit, task_id, task):
 
 
 def record_repairs(counts):
-    """The current run's data repairs (engine.charting_repairs.summary); nothing when no run is current."""
-    if _current is not None:
+    """The current run's data repairs (engine.charting_repairs.summary), from its first repaired fetch: a later
+    one, such as a benchmark symbol the prices lack, leaves them. Nothing when no run is current."""
+    if _current is not None and _current.repairs is None:
         _current.repairs = counts
 
 

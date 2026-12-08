@@ -365,6 +365,8 @@ def test_repairs_go_to_the_current_run_and_nowhere_without_one():
     run = provenance.Run({}, "NseChartingRepairedProvider")
     counts = {"split_events": {"raw": 1, "double": 2}, "dropped_bars": 3, "split_symbols": 4}
     provenance.record_repairs(counts)
+    # A benchmark symbol the prices lack is fetched again: the run keeps the counts of the prices it traded on.
+    provenance.record_repairs({"split_events": {"raw": 5, "double": 5}, "dropped_bars": 5, "split_symbols": 5})
     run.finish()
     provenance.record_repairs({"split_events": {"raw": 9, "double": 9}, "dropped_bars": 9, "split_symbols": 9})
     assert run.to_dict()["repairs"] == counts
