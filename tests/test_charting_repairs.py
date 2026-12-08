@@ -15,6 +15,7 @@ import polars as pl
 from engine import charting_repairs as R
 from engine.constants import SECONDS_IN_ONE_DAY
 
+KEY = ["symbol", "date_epoch"]
 T0 = 1_600_000_000
 SPLIT_DAY, STRAY_DAY = 70, 75
 
@@ -55,6 +56,10 @@ class TestRepair(unittest.TestCase):
     def setUp(self):
         self.df, self.info = R.repair(_frame(), _splits())
 
+    def test_the_summary_counts_each_repair(self):
+        self.assertEqual(R.summary(self.info), {"split_events": {"raw": 4, "double": 0}, "dropped_bars": 2,
+                                                "split_symbols": 1})
+
     def test_raw_split_is_back_adjusted(self):
         aaa = self.df.filter(pl.col("symbol") == "AAA").sort("date_epoch")
         self.assertEqual(set(aaa["close"].to_list()), {50.0})
@@ -82,12 +87,11 @@ class TestRepair(unittest.TestCase):
 
     def test_row_order_does_not_change_the_result(self):
         """Bit for bit, including DDD's product of three stacked ratios."""
-        key = ["symbol", "date_epoch"]
         for seed in range(5):
             df = _frame().sample(fraction=1.0, shuffle=True, seed=seed)
             splits = _splits().sample(fraction=1.0, shuffle=True, seed=seed)
             shuffled, info = R.repair(df, splits)
-            self.assertTrue(shuffled.sort(key).equals(self.df.sort(key)), seed)
+            self.assertTrue(shuffled.sort(KEY).equals(self.df.sort(KEY)), seed)
             self.assertTrue(info["stitches"].equals(self.info["stitches"]), seed)
             self.assertTrue(info["dropped"].equals(self.info["dropped"]), seed)
 
@@ -104,10 +108,9 @@ class TestRepair(unittest.TestCase):
         in different orders."""
         df = _frame()
         events = R.detect_raw_events(df, _splits())
-        key = ["symbol", "date_epoch"]
-        want = R.back_adjust(df, events).sort(key)
+        want = R.back_adjust(df, events).sort(KEY)
         for seed in range(20):
-            got = R.back_adjust(df, events.sample(fraction=1.0, shuffle=True, seed=seed)).sort(key)
+            got = R.back_adjust(df, events.sample(fraction=1.0, shuffle=True, seed=seed)).sort(KEY)
             self.assertTrue(got.equals(want), seed)
 
 
@@ -124,12 +127,12 @@ class TestRepairWindow(unittest.TestCase):
     """repair_window: repair() in symbol batches, each cut to the window as it is done, from a lazy source."""
 
     def check(self, frame, splits, keep, batches):
-        key = ["symbol", "date_epoch"]
         want, want_info = R.repair(frame, splits)
         got, info = R.repair_window(frame.lazy(), splits, keep, batches=batches)
         self.assertEqual(got.schema, want.schema)
-        self.assertTrue(got.sort(key).equals(want.filter(keep).sort(key)), batches)
-        for name in ("events", "dropped", "stitches"):
+        self.assertTrue(got.sort(KEY).equals(want.filter(keep).sort(KEY)), batches)
+        self.assertEqual(info.keys(), want_info.keys())
+        for name in want_info:
             cols = info[name].columns
             self.assertTrue(info[name].sort(cols).equals(want_info[name].sort(cols)), (name, batches))
 
@@ -146,13 +149,9 @@ class TestRepairWindow(unittest.TestCase):
         for batches in (1, 5):
             self.check(frame, _splits(), pl.lit(True), batches)
 
-    def test_shuffled_rows_give_the_same_frame(self):
-        key = ["symbol", "date_epoch"]
-        want, _ = R.repair_window(_frame().lazy(), _splits(), pl.lit(True), batches=2)
+    def test_shuffled_rows_give_repairs_rows(self):
         for seed in range(3):
-            got, _ = R.repair_window(_frame().sample(fraction=1.0, shuffle=True, seed=seed).lazy(), _splits(),
-                                     pl.lit(True), batches=2)
-            self.assertTrue(got.sort(key).equals(want.sort(key)), seed)
+            self.check(_frame().sample(fraction=1.0, shuffle=True, seed=seed), _splits(), pl.lit(True), 2)
 
     def test_an_empty_table_gives_an_empty_frame(self):
         got, info = R.repair_window(_frame().clear().lazy(), _splits(), pl.lit(True))
@@ -179,13 +178,6 @@ class TestDoubleAdjusted(unittest.TestCase):
         self.assertEqual(R.summary(self.info), {"split_events": {"raw": 0, "double": 1}, "dropped_bars": 0,
                                                 "split_symbols": 0})
 
-
-class TestSummary(unittest.TestCase):
-
-    def test_counts_each_repair(self):
-        _, info = R.repair(_frame(), _splits())
-        self.assertEqual(R.summary(info), {"split_events": {"raw": 4, "double": 0}, "dropped_bars": 2,
-                                           "split_symbols": 1})
 
 
 class TestLooksLikeSplit(unittest.TestCase):

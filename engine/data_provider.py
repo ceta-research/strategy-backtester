@@ -765,6 +765,7 @@ class NseChartingRepairedProvider(NseChartingDataProvider):
         window = (pl.col("date_epoch") >= fetch_start) & (pl.col("date_epoch") <= end_epoch)
         df, self.info = R.repair_window(pl.scan_parquet(io.BytesIO(raw)), pl.read_parquet(io.BytesIO(splits_raw)),
                                         window)
+        del raw, splits_raw
         counts = R.summary(self.info)
         provenance.record_repairs(counts)
         events = counts["split_events"]

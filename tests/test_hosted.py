@@ -19,7 +19,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 import run  # noqa: E402
-from engine import data_provider, hosted, pipeline  # noqa: E402
+from engine import charting_repairs, hosted, pipeline  # noqa: E402
+from engine.constants import SECONDS_IN_ONE_DAY  # noqa: E402
 from engine.config_loader import read_config  # noqa: E402
 from engine.signals import factor_composite, low_pe, trending_value  # noqa: E402
 from engine.signals.base import DataFetchError  # noqa: E402
@@ -101,7 +102,6 @@ CATALOG = ["eod_breakout", "eod_technical", "factor_composite", "low_pe", "momen
 @pytest.mark.parametrize("shape", [form_default, older_form_default])
 def test_form_defaults_pass(strategy, shape):
     hosted.check(as_wrapper_writes(shape(strategy)))
-
 
 
 def test_the_contract_names_the_catalog():
@@ -361,9 +361,8 @@ class StubProvider:
 
 @pytest.fixture
 def stub_data(monkeypatch):
-    for name in ("CRDataProvider", "BhavcopyDataProvider", "NseChartingDataProvider"):
+    for name in ("CRDataProvider", "BhavcopyDataProvider", "NseChartingDataProvider", "NseChartingRepairedProvider"):
         monkeypatch.setattr(pipeline, name, StubProvider)
-    monkeypatch.setattr(data_provider, "NseChartingRepairedProvider", StubProvider)  # run_pipeline imports it there
     StubProvider.frame = make_deterministic_data()
     return StubProvider
 
@@ -371,7 +370,7 @@ def stub_data(monkeypatch):
 def synthetic_config(**static):
     """MINIMAL_CONFIG as a hosted submit for the synthetic data."""
     cfg = yaml.safe_load(MINIMAL_CONFIG)
-    cfg["static"].update(strategy_type="eod_technical", data_provider="nse_charting", **static)
+    cfg["static"].update({"strategy_type": "eod_technical", "data_provider": "nse_charting", **static})
     return cfg
 
 
@@ -438,7 +437,6 @@ def stub_http(monkeypatch):
     nse.nse_charting_day gets stub_http.frame as parquet, every other query no rows."""
     class Stub:
         frame = make_deterministic_data()
-
         splits = None  # fmp.splits_calendar's answer: a frame, or None for no rows
 
     def answer(sql, format):
@@ -457,48 +455,33 @@ def test_a_hosted_result_records_its_image_provider_and_fetch(tmp_path, monkeypa
     block = json.loads(out.read_text())["provenance"]
     assert code == 0 and provenance._current is None
     assert (block["image_digest"], block["provider"]) == (DIGEST, "NseChartingDataProvider")
-    assert block["config"]["static"]["data_provider"] == "nse_charting"
+    assert block["config"]["static"]["data_provider"] == "nse_charting" and block["repairs"] is None
     assert block["fetches"] == [{"tables": ["nse.nse_charting_day"], "rows": 300, "first_date": "2020-01-01",
                                  "last_date": "2020-02-29", "truncated": None, "task_id": "task-1"}]
 
 
-DAY = 86400
-SPLIT_DAY = 30
-
-
 def raw_split_on_sym1(stub):
     """SYM1 printed raw across a 2:1 split on day 30, which the calendar lists."""
-    jan1 = int(stub.frame["date_epoch"].min())
-    ex = jan1 + SPLIT_DAY * DAY
+    ex = int(stub.frame["date_epoch"].min()) + 30 * SECONDS_IN_ONE_DAY
     after = (pl.col("symbol") == "SYM1") & (pl.col("date_epoch") >= ex)
     stub.frame = stub.frame.with_columns(
-        [pl.when(after).then(pl.col(c) / 2).otherwise(pl.col(c)).alias(c)
-         for c in ("open", "high", "low", "close", "average_price")]
+        [pl.when(after).then(pl.col(c) / 2).otherwise(pl.col(c)).alias(c) for c in charting_repairs.PRICE_COLS]
         + [pl.when(after).then(pl.col("volume") * 2).otherwise(pl.col("volume")).alias("volume")])
     stub.splits = pl.DataFrame({"symbol": ["SYM1"], "ex_epoch": [ex], "ex_date": ["2020-01-31"],
                                 "num": [2.0], "den": [1.0]})
 
 
-def repaired_config():
-    return with_value(synthetic_config(), "static.data_provider", "nse_charting_repaired")
-
-
 def test_a_hosted_run_on_the_repaired_provider_records_its_repairs(tmp_path, monkeypatch, stub_http):
     raw_split_on_sym1(stub_http)
-    code, out = run_main(tmp_path, monkeypatch, repaired_config())
+    code, out = run_main(tmp_path, monkeypatch, synthetic_config(data_provider="nse_charting_repaired"))
     block = json.loads(out.read_text())["provenance"]
     assert code == 0 and block["provider"] == "NseChartingRepairedProvider"
     assert block["repairs"] == {"split_events": {"raw": 1, "double": 0}, "dropped_bars": 0, "split_symbols": 0}
     assert [f["tables"] for f in block["fetches"]][:2] == [["nse.nse_charting_day"], ["fmp.splits_calendar"]]
 
 
-def test_a_hosted_run_on_another_provider_records_no_repairs(tmp_path, monkeypatch, stub_http):
-    code, out = run_main(tmp_path, monkeypatch, synthetic_config())
-    assert code == 0 and json.loads(out.read_text())["provenance"]["repairs"] is None
-
-
 def test_a_repaired_run_without_the_split_calendar_ends_and_says_why(tmp_path, monkeypatch, capsys, stub_http):
-    code, out = run_main(tmp_path, monkeypatch, repaired_config())
+    code, out = run_main(tmp_path, monkeypatch, synthetic_config(data_provider="nse_charting_repaired"))
     assert code == 1 and not out.exists()
     assert last_stderr_line(capsys) == ("NoResultError: the split calendar query returned no rows, "
                                         "so the repaired prices can't be built")

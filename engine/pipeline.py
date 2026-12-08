@@ -29,7 +29,8 @@ from engine.config_loader import (
     get_exit_config_iterator,
     get_simulation_config_iterator,
 )
-from engine.data_provider import CRDataProvider, BhavcopyDataProvider, NseChartingDataProvider
+from engine.data_provider import (CRDataProvider, BhavcopyDataProvider, NseChartingDataProvider,
+                                  NseChartingRepairedProvider)
 from engine import simulator
 from engine.benchmark import Benchmark
 from engine.ranking import sort_orders
@@ -117,7 +118,6 @@ def run_pipeline(config_path, data_provider=None):
         elif provider_type == "nse_charting":
             data_provider = NseChartingDataProvider()
         elif provider_type == "nse_charting_repaired":
-            from engine.data_provider import NseChartingRepairedProvider
             data_provider = NseChartingRepairedProvider()
         else:
             provider_type = "cr"

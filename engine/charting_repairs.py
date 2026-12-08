@@ -72,9 +72,8 @@ def detect_raw_events(df: pl.DataFrame, splits: pl.DataFrame) -> pl.DataFrame:
 
 
 def back_adjust(df: pl.DataFrame, events: pl.DataFrame) -> pl.DataFrame:
-    """Scale every bar before each detected jump by its ratio (volume inversely)."""
-    if events.is_empty():
-        return df
+    """Scale every bar before each detected jump by its ratio (volume inversely). Prices and volume come back as
+    floats whether or not there is an event, so a part of a table holds the types the whole would."""
     f = (df.select(["symbol", "date_epoch"])
            .join(events.select(["symbol", "jump_epoch", "raw_ratio"]), on="symbol", how="inner")
            .filter(pl.col("date_epoch") < pl.col("jump_epoch"))
@@ -188,10 +187,7 @@ def repair_window(source: pl.LazyFrame, splits: pl.DataFrame, keep: pl.Expr,
                             splits.filter(pl.col("symbol").is_in(batch)))
         parts.append(part.filter(keep))
         infos.append(info)
-    # A batch with no event keeps whole-number volumes where repair() makes the whole table's floats.
-    info = {key: pl.concat([i[key] for i in infos], how="vertical_relaxed")
-            for key in ("events", "dropped", "stitches")}
-    return pl.concat(parts, how="vertical_relaxed"), info
+    return pl.concat(parts), {key: pl.concat([i[key] for i in infos]) for key in infos[0]}
 
 
 def summary(info: dict) -> dict:
