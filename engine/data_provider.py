@@ -736,9 +736,10 @@ class NseChartingRepairedProvider(NseChartingDataProvider):
 
     Fetches the FULL table plus fmp.splits_calendar on every call: a split just outside the
     window still shifts the bars inside it, and a recycled-ticker gap before the window still
-    splits the instrument. It repairs the table a batch of symbols at a time (repair_window). Opt in with `data_provider: nse_charting_repaired`; the default
-    `nse_charting` is untouched, so no stored result moves. `self.info` holds the detected
-    events, dropped bars and stitch splits for the caller to report.
+    splits the instrument. It repairs the table a batch of symbols at a time (repair_window).
+    Opt in with `data_provider: nse_charting_repaired`; the default `nse_charting` is untouched,
+    so no stored result moves. `self.info` holds the detected events, dropped bars and stitch
+    splits for the caller to report.
     """
 
     def __init__(self, api_key=None):
@@ -762,7 +763,8 @@ class NseChartingRepairedProvider(NseChartingDataProvider):
             from engine.signals.base import DataFetchError
             raise DataFetchError("the split calendar query returned no rows, so the repaired prices can't be built")
         window = (pl.col("date_epoch") >= fetch_start) & (pl.col("date_epoch") <= end_epoch)
-        df, self.info = R.repair_window(pl.scan_parquet(io.BytesIO(raw)), pl.read_parquet(io.BytesIO(splits_raw)), window)
+        df, self.info = R.repair_window(pl.scan_parquet(io.BytesIO(raw)), pl.read_parquet(io.BytesIO(splits_raw)),
+                                        window)
         counts = R.summary(self.info)
         provenance.record_repairs(counts)
         events = counts["split_events"]

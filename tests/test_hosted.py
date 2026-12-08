@@ -475,7 +475,8 @@ def raw_split_on_sym1(stub):
         [pl.when(after).then(pl.col(c) / 2).otherwise(pl.col(c)).alias(c)
          for c in ("open", "high", "low", "close", "average_price")]
         + [pl.when(after).then(pl.col("volume") * 2).otherwise(pl.col("volume")).alias("volume")])
-    stub.splits = pl.DataFrame({"symbol": ["SYM1"], "ex_epoch": [ex], "ex_date": ["2020-01-31"], "num": [2.0], "den": [1.0]})
+    stub.splits = pl.DataFrame({"symbol": ["SYM1"], "ex_epoch": [ex], "ex_date": ["2020-01-31"],
+                                "num": [2.0], "den": [1.0]})
 
 
 def repaired_config():

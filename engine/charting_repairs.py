@@ -189,8 +189,9 @@ def repair_window(source: pl.LazyFrame, splits: pl.DataFrame, keep: pl.Expr,
         parts.append(part.filter(keep))
         infos.append(info)
     # A batch with no event keeps whole-number volumes where repair() makes the whole table's floats.
-    return (pl.concat(parts, how="vertical_relaxed"),
-            {key: pl.concat([i[key] for i in infos], how="vertical_relaxed") for key in ("events", "dropped", "stitches")})
+    info = {key: pl.concat([i[key] for i in infos], how="vertical_relaxed")
+            for key in ("events", "dropped", "stitches")}
+    return pl.concat(parts, how="vertical_relaxed"), info
 
 
 def summary(info: dict) -> dict:
