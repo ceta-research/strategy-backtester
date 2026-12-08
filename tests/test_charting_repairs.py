@@ -120,6 +120,45 @@ class TestGroupByKeepsOrder(unittest.TestCase):
         self.assertEqual(TestGroupByMaintainOrderAudit()._scan_file(R.__file__), [])
 
 
+class TestRepairWindow(unittest.TestCase):
+    """repair_window: repair() in symbol batches, each cut to the window as it is done, from a lazy source."""
+
+    def check(self, frame, splits, keep, batches):
+        key = ["symbol", "date_epoch"]
+        want, want_info = R.repair(frame, splits)
+        got, info = R.repair_window(frame.lazy(), splits, keep, batches=batches)
+        self.assertEqual(got.schema, want.schema)
+        self.assertTrue(got.sort(key).equals(want.filter(keep).sort(key)), batches)
+        for name in ("events", "dropped", "stitches"):
+            cols = info[name].columns
+            self.assertTrue(info[name].sort(cols).equals(want_info[name].sort(cols)), (name, batches))
+
+    def test_every_batch_count_and_window_gives_repairs_rows(self):
+        windows = [pl.lit(True), pl.col("date_epoch") >= T0 + 72 * SECONDS_IN_ONE_DAY,
+                   pl.col("date_epoch").is_between(T0 + 10 * SECONDS_IN_ONE_DAY, T0 + 430 * SECONDS_IN_ONE_DAY)]
+        for keep in windows:
+            for batches in (1, 2, 3, 5, 50):
+                self.check(_frame(), _splits(), keep, batches)
+
+    def test_whole_number_volumes_come_out_as_repair_gives_them(self):
+        """back_adjust turns volume into floats wherever an event is; repair() does it to the whole table."""
+        frame = _frame().with_columns(pl.col("volume").cast(pl.Int64))
+        for batches in (1, 5):
+            self.check(frame, _splits(), pl.lit(True), batches)
+
+    def test_shuffled_rows_give_the_same_frame(self):
+        key = ["symbol", "date_epoch"]
+        want, _ = R.repair_window(_frame().lazy(), _splits(), pl.lit(True), batches=2)
+        for seed in range(3):
+            got, _ = R.repair_window(_frame().sample(fraction=1.0, shuffle=True, seed=seed).lazy(), _splits(),
+                                     pl.lit(True), batches=2)
+            self.assertTrue(got.sort(key).equals(want.sort(key)), seed)
+
+    def test_an_empty_table_gives_an_empty_frame(self):
+        got, info = R.repair_window(_frame().clear().lazy(), _splits(), pl.lit(True))
+        self.assertTrue(got.is_empty() and info["events"].is_empty())
+
+
 class TestDoubleAdjusted(unittest.TestCase):
     """BALKRISIND's 2:1 on 2017-12-21: the feed divided the pre-ex history by the ratio twice, so the ex-date
     close is twice the day before's. The repair must scale the history back up and record a double event."""

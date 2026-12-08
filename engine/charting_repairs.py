@@ -167,6 +167,32 @@ def repair(df: pl.DataFrame, splits: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
     return df, {"events": events, "dropped": dropped, "stitches": stitched}
 
 
+REPAIR_BATCHES = 16
+
+
+def repair_window(source: pl.LazyFrame, splits: pl.DataFrame, keep: pl.Expr,
+                  batches: int = REPAIR_BATCHES) -> tuple[pl.DataFrame, dict]:
+    """repair() on contiguous batches of symbols read from source, each cut by keep as soon as it is done.
+
+    Every repair works within one symbol, so the frame is repair()'s cut by keep, row for row, and info holds
+    repair()'s rows. It holds one batch of the table at a time, never the whole of it."""
+    symbols = source.select(pl.col("symbol").unique()).collect()["symbol"].sort()
+    if symbols.is_empty():
+        out, info = repair(source.collect(), splits)
+        return out.filter(keep), info
+    size = -(-symbols.len() // batches)
+    parts, infos = [], []
+    for k in range(0, symbols.len(), size):
+        batch = symbols.slice(k, size).to_list()
+        part, info = repair(source.filter(pl.col("symbol").is_in(batch)).collect(),
+                            splits.filter(pl.col("symbol").is_in(batch)))
+        parts.append(part.filter(keep))
+        infos.append(info)
+    # A batch with no event keeps whole-number volumes where repair() makes the whole table's floats.
+    return (pl.concat(parts, how="vertical_relaxed"),
+            {key: pl.concat([i[key] for i in infos], how="vertical_relaxed") for key in ("events", "dropped", "stitches")})
+
+
 def summary(info: dict) -> dict:
     """What repair() changed, as counts: a run's provenance records them."""
     kinds = info["events"]["kind"].to_list()
