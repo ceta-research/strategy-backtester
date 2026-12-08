@@ -18,7 +18,7 @@ from engine.config_loader import (EXCHANGE, SWEEP_SECTIONS, SYMBOL, UNREAD_STATI
 
 STRATEGIES = ("eod_breakout", "eod_technical", "factor_composite", "low_pe", "momentum_cascade",
               "quality_dip_tiered", "trending_value")
-PROVIDERS = ("bhavcopy", "cr", "nse_charting")
+PROVIDERS = ("bhavcopy", "cr", "nse_charting", "nse_charting_repaired")
 STATIC = ("benchmark", "data_granularity", "data_provider", "end_epoch", "prefetch_days", "start_epoch",
           "start_margin", "strategy_type")
 MAX_COMBINATIONS = 100  # the platform catalog's default cap

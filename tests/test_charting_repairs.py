@@ -15,6 +15,7 @@ import polars as pl
 from engine import charting_repairs as R
 from engine.constants import SECONDS_IN_ONE_DAY
 
+KEY = ["symbol", "date_epoch"]
 T0 = 1_600_000_000
 SPLIT_DAY, STRAY_DAY = 70, 75
 
@@ -55,6 +56,10 @@ class TestRepair(unittest.TestCase):
     def setUp(self):
         self.df, self.info = R.repair(_frame(), _splits())
 
+    def test_the_summary_counts_each_repair(self):
+        self.assertEqual(R.summary(self.info), {"split_events": {"raw": 4, "double": 0}, "dropped_bars": 2,
+                                                "split_symbols": 1})
+
     def test_raw_split_is_back_adjusted(self):
         aaa = self.df.filter(pl.col("symbol") == "AAA").sort("date_epoch")
         self.assertEqual(set(aaa["close"].to_list()), {50.0})
@@ -82,12 +87,11 @@ class TestRepair(unittest.TestCase):
 
     def test_row_order_does_not_change_the_result(self):
         """Bit for bit, including DDD's product of three stacked ratios."""
-        key = ["symbol", "date_epoch"]
         for seed in range(5):
             df = _frame().sample(fraction=1.0, shuffle=True, seed=seed)
             splits = _splits().sample(fraction=1.0, shuffle=True, seed=seed)
             shuffled, info = R.repair(df, splits)
-            self.assertTrue(shuffled.sort(key).equals(self.df.sort(key)), seed)
+            self.assertTrue(shuffled.sort(KEY).equals(self.df.sort(KEY)), seed)
             self.assertTrue(info["stitches"].equals(self.info["stitches"]), seed)
             self.assertTrue(info["dropped"].equals(self.info["dropped"]), seed)
 
@@ -104,10 +108,9 @@ class TestRepair(unittest.TestCase):
         in different orders."""
         df = _frame()
         events = R.detect_raw_events(df, _splits())
-        key = ["symbol", "date_epoch"]
-        want = R.back_adjust(df, events).sort(key)
+        want = R.back_adjust(df, events).sort(KEY)
         for seed in range(20):
-            got = R.back_adjust(df, events.sample(fraction=1.0, shuffle=True, seed=seed)).sort(key)
+            got = R.back_adjust(df, events.sample(fraction=1.0, shuffle=True, seed=seed)).sort(KEY)
             self.assertTrue(got.equals(want), seed)
 
 
@@ -118,6 +121,63 @@ class TestGroupByKeepsOrder(unittest.TestCase):
         module gets its own check."""
         from tests.test_determinism import TestGroupByMaintainOrderAudit
         self.assertEqual(TestGroupByMaintainOrderAudit()._scan_file(R.__file__), [])
+
+
+class TestRepairWindow(unittest.TestCase):
+    """repair_window: repair() in symbol batches, each cut to the window as it is done, from a lazy source."""
+
+    def check(self, frame, splits, keep, batches):
+        want, want_info = R.repair(frame, splits)
+        got, info = R.repair_window(frame.lazy(), splits, keep, batches=batches)
+        self.assertEqual(got.schema, want.schema)
+        self.assertTrue(got.sort(KEY).equals(want.filter(keep).sort(KEY)), batches)
+        self.assertEqual(info.keys(), want_info.keys())
+        for name in want_info:
+            cols = info[name].columns
+            self.assertTrue(info[name].sort(cols).equals(want_info[name].sort(cols)), (name, batches))
+
+    def test_every_batch_count_and_window_gives_repairs_rows(self):
+        windows = [pl.lit(True), pl.col("date_epoch") >= T0 + 72 * SECONDS_IN_ONE_DAY,
+                   pl.col("date_epoch").is_between(T0 + 10 * SECONDS_IN_ONE_DAY, T0 + 430 * SECONDS_IN_ONE_DAY)]
+        for keep in windows:
+            for batches in (1, 2, 3, 5, 50):
+                self.check(_frame(), _splits(), keep, batches)
+
+    def test_whole_number_volumes_come_out_as_repair_gives_them(self):
+        """back_adjust turns volume into floats wherever an event is; repair() does it to the whole table."""
+        frame = _frame().with_columns(pl.col("volume").cast(pl.Int64))
+        for batches in (1, 5):
+            self.check(frame, _splits(), pl.lit(True), batches)
+
+    def test_shuffled_rows_give_repairs_rows(self):
+        for seed in range(3):
+            self.check(_frame().sample(fraction=1.0, shuffle=True, seed=seed), _splits(), pl.lit(True), 2)
+
+    def test_an_empty_table_gives_an_empty_frame(self):
+        got, info = R.repair_window(_frame().clear().lazy(), _splits(), pl.lit(True))
+        self.assertTrue(got.is_empty() and info["events"].is_empty())
+
+
+class TestDoubleAdjusted(unittest.TestCase):
+    """BALKRISIND's 2:1 on 2017-12-21: the feed divided the pre-ex history by the ratio twice, so the ex-date
+    close is twice the day before's. The repair must scale the history back up and record a double event."""
+
+    def setUp(self):
+        frame = pl.DataFrame(_bars("BKD", range(100), [50.0 if d < SPLIT_DAY else 100.0 for d in range(100)]))
+        splits = pl.DataFrame([{"symbol": "BKD", "ex_epoch": T0 + SPLIT_DAY * SECONDS_IN_ONE_DAY,
+                                "ex_date": "2017-12-21", "num": 2.0, "den": 1.0}])
+        self.df, self.info = R.repair(frame, splits)
+
+    def test_the_history_comes_back_flat(self):
+        self.assertEqual(set(self.df["close"].to_list()), {100.0})
+
+    def test_it_is_recorded_as_a_double_event(self):
+        self.assertEqual(self.info["events"].select(["symbol", "kind"]).rows(), [("BKD", "double")])
+
+    def test_the_summary_counts_it(self):
+        self.assertEqual(R.summary(self.info), {"split_events": {"raw": 0, "double": 1}, "dropped_bars": 0,
+                                                "split_symbols": 0})
+
 
 
 class TestLooksLikeSplit(unittest.TestCase):

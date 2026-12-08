@@ -37,7 +37,7 @@ _STRATEGY_REGISTRY: dict[str, type] = {}
 
 
 class DataFetchError(RuntimeError):
-    """A query a generator needs failed, so the run has no result to give; the message says which."""
+    """A query the run needs failed, so it has no result to give; the message says which."""
 
 
 def register_strategy(name: str, cls: type):

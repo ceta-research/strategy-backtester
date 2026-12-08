@@ -29,7 +29,8 @@ from engine.config_loader import (
     get_exit_config_iterator,
     get_simulation_config_iterator,
 )
-from engine.data_provider import CRDataProvider, BhavcopyDataProvider, NseChartingDataProvider
+from engine.data_provider import (CRDataProvider, BhavcopyDataProvider, NseChartingDataProvider,
+                                  NseChartingRepairedProvider)
 from engine import simulator
 from engine.benchmark import Benchmark
 from engine.ranking import sort_orders
@@ -117,7 +118,6 @@ def run_pipeline(config_path, data_provider=None):
         elif provider_type == "nse_charting":
             data_provider = NseChartingDataProvider()
         elif provider_type == "nse_charting_repaired":
-            from engine.data_provider import NseChartingRepairedProvider
             data_provider = NseChartingRepairedProvider()
         else:
             provider_type = "cr"
@@ -149,13 +149,16 @@ def run_pipeline(config_path, data_provider=None):
                 has_symbol_filter = True
                 all_symbols.update(inst["symbols"])
 
-    df_tick_data = data_provider.fetch_ohlcv(
-        exchanges=list(exchanges),
-        symbols=list(all_symbols) if has_symbol_filter else None,
-        start_epoch=static["start_epoch"],
-        end_epoch=static["end_epoch"],
-        prefetch_days=static["prefetch_days"],
-    )
+    try:
+        df_tick_data = data_provider.fetch_ohlcv(
+            exchanges=list(exchanges),
+            symbols=list(all_symbols) if has_symbol_filter else None,
+            start_epoch=static["start_epoch"],
+            end_epoch=static["end_epoch"],
+            prefetch_days=static["prefetch_days"],
+        )
+    except DataFetchError as e:
+        return _no_result(sweep, str(e))
 
     if df_tick_data.is_empty():
         return _no_result(sweep, "no price data for the config's instruments and dates")

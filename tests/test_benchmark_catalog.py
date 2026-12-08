@@ -45,16 +45,17 @@ def client(tier="big"):
 # --- suite -----------------------------------------------------------------
 
 Y2011 = 1293840000  # nse_charting_day prints most splits raw before 2011
-WINDOW = ("start_epoch", "end_epoch", "prefetch_days", "data_provider")
+WINDOW = ("start_epoch", "end_epoch", "prefetch_days")
 
 
 @pytest.mark.parametrize("name", sorted(cases.load_suite()))
 def test_the_form_default_reads_nothing_before_2011_and_is_its_champions_window(name):
-    """The platform's form takes each strategy's window from its champion YAML; the copy here must match."""
+    """The platform's form takes each strategy's window from its champion YAML; the copy here must match. Its
+    provider is the platform's own default, the repaired one, while the champion keeps nse_charting."""
     form = cases.load_base(name)["static"]
     champion = cases.load_champion(name)["static"]
     assert {k: form[k] for k in WINDOW} == {k: champion[k] for k in WINDOW}
-    assert form["data_provider"] == "nse_charting"
+    assert (form["data_provider"], champion["data_provider"]) == ("nse_charting_repaired", "nse_charting")
     assert form["start_epoch"] - form["prefetch_days"] * 86400 >= Y2011
 
 

@@ -72,9 +72,8 @@ def detect_raw_events(df: pl.DataFrame, splits: pl.DataFrame) -> pl.DataFrame:
 
 
 def back_adjust(df: pl.DataFrame, events: pl.DataFrame) -> pl.DataFrame:
-    """Scale every bar before each detected jump by its ratio (volume inversely)."""
-    if events.is_empty():
-        return df
+    """Scale every bar before each detected jump by its ratio (volume inversely). Prices and volume come back as
+    floats whether or not there is an event, so a part of a table holds the types the whole would."""
     f = (df.select(["symbol", "date_epoch"])
            .join(events.select(["symbol", "jump_epoch", "raw_ratio"]), on="symbol", how="inner")
            .filter(pl.col("date_epoch") < pl.col("jump_epoch"))
@@ -165,6 +164,37 @@ def repair(df: pl.DataFrame, splits: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
     df, dropped = drop_interleaved(df)
     df, stitched = split_stitches(df)
     return df, {"events": events, "dropped": dropped, "stitches": stitched}
+
+
+REPAIR_BATCHES = 16
+
+
+def repair_window(source: pl.LazyFrame, splits: pl.DataFrame, keep: pl.Expr,
+                  batches: int = REPAIR_BATCHES) -> tuple[pl.DataFrame, dict]:
+    """repair() on contiguous batches of symbols read from source, each cut by keep as soon as it is done.
+
+    Every repair works within one symbol, so the frame is repair()'s cut by keep, row for row, and info holds
+    repair()'s rows. It holds one batch of the table at a time, never the whole of it."""
+    symbols = source.select(pl.col("symbol").unique()).collect()["symbol"].sort()
+    if symbols.is_empty():
+        out, info = repair(source.collect(), splits)
+        return out.filter(keep), info
+    size = -(-symbols.len() // batches)
+    parts, infos = [], []
+    for k in range(0, symbols.len(), size):
+        batch = symbols.slice(k, size).to_list()
+        part, info = repair(source.filter(pl.col("symbol").is_in(batch)).collect(),
+                            splits.filter(pl.col("symbol").is_in(batch)))
+        parts.append(part.filter(keep))
+        infos.append(info)
+    return pl.concat(parts), {key: pl.concat([i[key] for i in infos]) for key in infos[0]}
+
+
+def summary(info: dict) -> dict:
+    """What repair() changed, as counts: a run's provenance records them."""
+    kinds = info["events"]["kind"].to_list()
+    return {"split_events": {"raw": kinds.count("raw"), "double": kinds.count("double")},
+            "dropped_bars": info["dropped"].height, "split_symbols": info["stitches"]["symbol"].n_unique()}
 
 
 NICE_RATIOS = [1 / 2, 1 / 3, 2 / 3, 1 / 4, 3 / 4, 1 / 5, 2 / 5, 3 / 5, 4 / 5, 1 / 6, 5 / 6, 1 / 7, 1 / 8,
