@@ -194,6 +194,11 @@ def test_build_inst_data_sorts_and_handles_optional_columns():
     assert out_full["opens"] == [99.0, 109.0]
     assert out_full["lows"] == [98.0, 108.0]
 
+    out_open_only = build_inst_data(df_full.drop("low"))["NSE:A"]
+    assert (out_open_only["opens"], out_open_only["lows"]) == ([99.0, 109.0], None)
+    out_low_only = build_inst_data(df_full.drop("open"))["NSE:A"]
+    assert (out_low_only["opens"], out_low_only["lows"]) == (None, [98.0, 108.0])
+
 
 # --- entry_signal --------------------------------------------------------------------------------
 
@@ -219,8 +224,9 @@ def test_entry_signal_thresholds_and_bounds():
     old_high = [120.0, 128.0, 200.0, 144.0, 130.0, 180.0]
     assert entry_signal(old_high, 5, 5, 2, 0.05, 0.20, 2) == 0.125
 
-    # Needs 2 * fast_lb prior bars for lagged fast momentum.
+    # Needs 2 * fast_lb prior bars for lagged fast momentum (i=3 rejected, i=4 accepted).
     assert entry_signal([100.0, 100.0, 105.0, 140.0], 3, 2, 2, 0.0, 0.1, 2) is None
+    assert entry_signal([128.0, 130.0, 144.0, 130.0, 180.0], 4, 4, 2, 0.05, 0.20, 3) == 0.125
 
 
 @pytest.mark.parametrize("bad_idx", [0, 1, 3, 5])
@@ -304,8 +310,10 @@ def test_walk_exit_max_hold_precedence_fill_and_start_idx():
 
     # Under gtt, max_hold still uses exit_fill when the GTT isn't breached; a breach beats max_hold.
     d_gtt_mh = _walk_data([100.0, 101.0, 102.0, 104.0], opens=[100.0, 100.0, 101.0, 103.0], lows=[99.0, 99.0, 95.0, 102.0])
-    gtt_mh = walk_exit(d_gtt_mh, 0, 100.0, 100.0, 0.10, 2, **_knobs(stop_mode="gtt", exit_fill="next_open"))
-    assert (gtt_mh["exit_epoch"], gtt_mh["exit_price"], gtt_mh["reason"]) == (day(3), 103.0, "max_hold")
+    gtt_mh_open = walk_exit(d_gtt_mh, 0, 100.0, 100.0, 0.10, 2, **_knobs(stop_mode="gtt", exit_fill="next_open"))
+    assert (gtt_mh_open["exit_epoch"], gtt_mh_open["exit_price"], gtt_mh_open["reason"]) == (day(3), 103.0, "max_hold")
+    gtt_mh_close = walk_exit(d_gtt_mh, 0, 100.0, 100.0, 0.10, 2, **_knobs(stop_mode="gtt", exit_fill="close"))
+    assert (gtt_mh_close["exit_epoch"], gtt_mh_close["exit_price"], gtt_mh_close["reason"]) == (day(2), 102.0, "max_hold")
     d_gtt_hit = _walk_data([100.0, 100.0, 102.0, 104.0], opens=[100.0, 100.0, 95.0, 103.0], lows=[99.0, 99.0, 89.0, 102.0])
     gtt_hit = walk_exit(d_gtt_hit, 0, 100.0, 100.0, 0.10, 2, **_knobs(stop_mode="gtt", exit_fill="next_open"))
     assert (gtt_hit["exit_epoch"], gtt_hit["exit_price"], gtt_hit["reason"]) == (day(2), 90.0, "tsl")
@@ -364,10 +372,14 @@ def test_walk_exit_initial_stop_floor_before_arming_only():
     entry_floor = walk_exit(_walk_data([92.0]), 0, 100.0, 120.0, 0.10, 0, **_knobs(exit_fill="close", initial_stop_pct=0.08))
     assert (entry_floor["exit_epoch"], entry_floor["exit_price"], entry_floor["reason"]) == (day(0), 92.0, "floor")
 
-    # Once TSL arms on day 0, a wider TSL (20% -> 80) supersedes a tighter floor (5% -> 95).
-    d_armed = _walk_data([100.0, 90.0])
-    after_arm = walk_exit(d_armed, 0, 100.0, 100.0, 0.20, 0, **_knobs(exit_fill="close", initial_stop_pct=0.05))
-    assert (after_arm["reason"], after_arm["armed"]) == (None, True)
+    # Floor stays anchored to entry_price (100 * 0.95 = 95, not 105 * 0.95 = 99.75) before arming.
+    # Once armed at 110, the wider TSL (110 * 0.80 = 88) supersedes the floor (93 stays open) and fires at 87.
+    d_lifecycle = _walk_data([105.0, 98.0, 110.0, 93.0, 87.0])
+    lifecycle = walk_exit(d_lifecycle, 0, 100.0, 110.0, 0.20, 0, **_knobs(exit_fill="close", initial_stop_pct=0.05))
+    assert lifecycle == {
+        "exit_epoch": day(4), "exit_price": 87.0, "reason": "tsl",
+        "trail_high": 110.0, "armed": True, "level": None,
+    }
 
     # trailing_stop_pct=0 disables the TSL even when armed.
     assert walk_exit(_walk_data([100.0, 50.0]), 0, 100.0, 100.0, 0.0, 0, **_knobs(exit_fill="close"))["reason"] is None
@@ -446,8 +458,15 @@ def test_walk_exit_gtt_ratchet_never_lowers():
         "trail_high": 100.0, "armed": True, "level": 95.0,
     }
 
-    # Unarmed without initial_stop_pct leaves level unset; with initial_stop_pct it sets the floor level.
+    # Unarmed without initial_stop_pct leaves level unset; with initial_stop_pct it stays anchored to entry_price.
     assert walk_exit(_walk_data([98.0, 97.0]), 0, 100.0, 120.0, 0.10, 0, **_knobs(stop_mode="gtt"))["level"] is None
+    gtt_pre_arm = walk_exit(
+        _walk_data([105.0, 100.0], opens=[100.0, 100.0], lows=[99.0, 98.0]),
+        0, 100.0, 110.0, 0.20, 0, **_knobs(stop_mode="gtt", initial_stop_pct=0.05),
+    )
+    assert (gtt_pre_arm["reason"], gtt_pre_arm["armed"], gtt_pre_arm["trail_high"], gtt_pre_arm["level"]) == (
+        None, False, 105.0, 95.0,
+    )
     unarmed_gtt = walk_exit(
         _walk_data([98.0, 96.0], opens=[100.0, 97.0], lows=[96.0, 94.0]),
         0, 100.0, 120.0, 0.20, 0, **_knobs(stop_mode="gtt", initial_stop_pct=0.05),
@@ -555,7 +574,7 @@ def test_generate_orders_skips_pre_start_and_non_positive_entry_open():
     assert orders["instrument"].to_list() == ["NSE:OK"]
 
 
-def test_generate_orders_forwards_exit_knobs_and_fallback():
+def test_generate_orders_forwards_exit_knobs():
     df = _frame({
         "ARMED": {
             14: {"open": 100.0, "close": 125.0},
@@ -597,15 +616,22 @@ def test_generate_orders_forwards_exit_knobs_and_fallback():
     # initial_stop_pct=10 exits UNARMED (100 <= 120 * 0.90) with reason="floor".
     assert row(generate(_short_cfg(14, 18, {"initial_stop_pct": [10]}), df), "UNARMED") == (day(17), 99.0, "floor")
 
-    # When next_open is 0 on the trigger bar, walk_exit returns exit_epoch=None and the generator
-    # falls back to the last kept bar (day 17) while preserving the exit reason.
-    df_zero_next = _frame({
+
+@pytest.mark.parametrize("bad_open", [None, 0.0])
+def test_generate_orders_fallback_on_unusable_next_open(bad_open):
+    # Trigger on day 16 faces an unusable next_open on day 17; walk_exit returns exit_epoch=None
+    # and the generator falls back to the last kept bar (day 18, day 19 dropped) while keeping reason="tsl".
+    df = _frame({
         "ARMED": {
             14: {"open": 100.0, "close": 125.0},
             15: {"open": 126.0, "close": 125.0},
             16: {"open": 124.0, "close": 110.0},
-            17: {"open": 0.0, "close": 109.0},
-            18: {"open": 109.0, "close": 109.0},
+            17: {"open": bad_open, "close": 115.0},
+            18: {"open": 112.0, "close": 113.0},
+            19: {"open": 113.0, "close": 114.0},
         },
-    }, n_days=19)
-    assert row(generate(_short_cfg(14, 18), df_zero_next), "ARMED") == (day(17), 109.0, "tsl")
+    }, n_days=20)
+    rows = generate(_short_cfg(14, 19), df).to_dicts()
+    assert len(rows) == 1
+    r = rows[0]
+    assert (r["exit_epoch"], r["exit_price"], r["exit_reason"]) == (day(18), 113.0, "tsl")
