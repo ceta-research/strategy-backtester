@@ -24,7 +24,8 @@ from engine.constants import SECONDS_IN_ONE_DAY as DAY
 from engine.data_provider import CRDataProvider
 from engine.pipeline import build_context
 from engine.signals.base import get_signal_generator
-from scripts.draw_us_universe import is_stock, select
+from scripts import draw_us_universe
+from scripts.draw_us_universe import is_stock
 from tests.api_stub import parquet_bytes, stub_queries
 from tests.test_hosted import as_wrapper_writes
 
@@ -255,7 +256,9 @@ def test_is_stock_drops_preferreds_notes_warrants_units_and_rights_only():
                ("DTW", "NYSE", "DTE Energy Company Debentures"), ("UNMA", "NYSE", "Unum Group JR NOTE"),
                ("STRF", "NASDAQ", "Strategy Series A Perpetual Preferred Stock"), ("ABCD", "NYSE", "Example Capital Trust PFD"),
                ("HBANZ", "NASDAQ", "Huntington Bancshares Incorporated"), ("XYZ", "NYSE", "Example Inc. Warrants"),
-("MGRB", "NYSE", "Affiliated Managers")]
+               ("MGRB", "NYSE", "Affiliated Managers"), ("RWTQ", "NYSE", "Redwood Trust, Inc."),
+               ("PMTW", "NYSE", "PennyMac Mortgage Investment Trust"),
+               ("PFLA", "NYSE", "PennantPark Floating Rate Capital Ltd.")]
     kept = [("BRK-B", "NYSE", "Berkshire Hathaway Inc."), ("BF-A", "NYSE", None), ("MKC-V", "NYSE", None),
             ("MOG-A", "NYSE", None), ("PBR-A", "NYSE", None), ("UHAL-B", "NYSE", None), ("JPM", "NYSE", None),
             ("PCG", "NYSE", None), ("WTW", "NASDAQ", None), ("U", "NYSE", "Unity Software Inc."),
@@ -267,12 +270,21 @@ def test_is_stock_drops_preferreds_notes_warrants_units_and_rights_only():
     assert [s for s, ex, name in kept if not is_stock(s, ex, name)] == []
 
 
-def test_select_reads_names_floors_the_cap_and_flags_every_issuer_with_another_symbol():
+def test_the_draw_reads_every_us_row_floors_the_cap_and_flags_every_issuer_with_another_symbol(
+        monkeypatch, tmp_path, capsys):
     # NOTE is a note under an issuer-only name; its issuer's common SMOL sits below the floor.
     rows = [("ACME", "NYSE", "Acme Corp.", "1", 5e9),
             ("ACMN", "NYSE", "Acme Corp. 6.50% Senior Notes due 2030", "1", 5e9),
-            ("BETA", "NASDAQ", "Beta Inc.", "3", 2e9), ("GAMA", "NYSE", "Gamma Corp 5.875% due 2079", None, 4e9),
+            ("BETA", "NASDAQ", "Beta Inc.", "3", 1e9), ("GAMA", "NYSE", "Gamma Corp 5.875% due 2079", None, 4e9),
             ("NOTE", "NYSE", "Small Trust", "2", 2.5e9), ("SMOL", "NYSE", "Small Trust", "2", 3e8),
             ("TINY", "NASDAQ", "Tiny Inc.", "4", None)]
     drawn = pl.DataFrame(rows, schema=["symbol", "exchange", "companyName", "cik", "marketCap"], orient="row")
-    assert select(drawn) == (["ACME", "BETA", "NOTE"], ["ACME", "NOTE"])
+    sent = stub_queries(monkeypatch, lambda sql, fmt: parquet_bytes(drawn))
+    config = tmp_path / "config.yaml"
+    config.write_text("scanner:\n  instruments:\n    - [{exchange: US, symbols: [\"OLD\"]}]\n")
+    monkeypatch.setattr("sys.argv", ["draw_us_universe.py", "--config", str(config)])
+    draw_us_universe.main()
+    (sql,) = sent
+    assert "marketCap" not in sql.split("WHERE", 1)[1], "a cap filter in SQL hides a below-floor sibling"
+    assert read_config(str(config))["scanner"]["instruments"] == [[{"exchange": "US", "symbols": ["ACME", "BETA", "NOTE"]}]]
+    assert capsys.readouterr().err.splitlines()[-1] == "share an issuer, check by hand: ACME NOTE"
