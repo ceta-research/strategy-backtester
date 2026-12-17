@@ -19,6 +19,9 @@ YAML configs for the engine, one folder per active strategy, plus each strategy'
 - `retired/`: 20 strategies moved out on 2026-04-29. Run them with `--config strategies/retired/<name>/<file>.yaml`. `orb`, `orb_us` and `vwap_mr` are `strategy_type: intraday`.
 - `ensembles/<name>/config.yaml` (18 of them) combine finished runs through `scripts/run_ensemble.py`. Usage: its docstring (not run here: each leg's `result_path` JSON must exist under `results/`). Schema: `docs/ENSEMBLE_GUIDE.md`.
 
+## Registered rules
+- `low_pe/us_rule/` registers a rule others pin by `{id, revision, commit}`: `rule.json` logs each revision with its config's sha256, and its config holds a dated symbol list. Any change to its `config.yaml` needs a new revision, or `tests/test_us_rule.py` fails; it also fails when a revision `origin/main` already holds is edited. `.gitattributes` keeps the config LF so its sha256 holds on every checkout. Its `README.md` covers the redraw, the universe's limits and the replay fixture.
+
 ## What depends on these files
 - `tests/test_audit_noninvasive.py` (slow, gated) runs `eod_breakout/config_champion.yaml` and `eod_technical/config_champion.yaml`.
 - `eod_breakout/config_champion.yaml` and `config_ir_hyst_best.yaml` hold the same settings; only their comments differ. `config_ir_hyst_live.yaml` differs only in `end_epoch`, a far-future sentinel its header explains. `scripts/eod_breakout_shortlist.py` reads the live file and `scripts/live_daily_runner.py` defaults to the best file. Change all three together.
