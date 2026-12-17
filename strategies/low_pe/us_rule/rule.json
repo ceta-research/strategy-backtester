@@ -1,0 +1,34 @@
+{
+  "id": "us_low_pe",
+  "strategy_type": "low_pe",
+  "config": "strategies/low_pe/us_rule/config.yaml",
+  "revisions": [
+    {
+      "revision": 1,
+      "date": "2026-12-17",
+      "config_sha256": "cf9791761ae58fe37b428edb893b1fb737d25535c6d11db21e357d31610bc7fa",
+      "note": "First registration: config_us.yaml's screen on a universe pinned 2026-12-17."
+    }
+  ],
+  "universe": {
+    "as_of": "2026-12-17",
+    "exchange": "US",
+    "rule": "Actively trading NASDAQ, NYSE and AMEX stocks in fmp.profile with a profile market cap of at least $1B. Exclude ETFs and funds.",
+    "limits": [
+      "The $1B floor on today's profile cap is an extra selection rule. It excludes stocks that fell below $1B even if their lagged fiscal year cap passes the strategy screen.",
+      "US fundamentals join today's fmp.profile. A delisted or reclassified stock can drop out of the screen even if its symbol is pinned.",
+      "A 2018-2026 backtest on the 2026 list has survivorship bias. The list is for forward paper and live trading. Only the fixture reproduces to the cent."
+    ],
+    "drawn_by": "scripts/draw_us_universe.py",
+    "count": 2
+  },
+  "replay": {
+    "bars": "strategies/low_pe/us_rule/replay/bars.csv",
+    "fundamentals": "strategies/low_pe/us_rule/replay/fundamentals.csv",
+    "expected_orders": "strategies/low_pe/us_rule/replay/expected_orders.csv",
+    "start": "2024-01-01",
+    "end": "2024-07-31",
+    "prefetch_days": 100
+  },
+  "engine_commit": "c14ed852c157a8368137b2d77ebb4c2f86957eea"
+}

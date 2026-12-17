@@ -1,0 +1,44 @@
+# Quarterly US Low P/E rule, registered in rule.json.
+# The universe is pinned. See README.md for the selection rule and its limits.
+# No benchmark because engine/benchmark.has_calendar gives cr no US session calendar.
+static:
+  start_margin: 1000000
+  start_epoch: 1514764800       # 2018-01-01
+  end_epoch: 1797465600         # 2026-12-17
+  prefetch_days: 100
+  data_granularity: day
+  strategy_type: low_pe
+  data_provider: cr
+  benchmark: ""
+
+scanner:
+  instruments:
+    - [{exchange: US, symbols: ["AAPL", "MSFT"]}]
+  price_threshold: [5]
+  avg_day_transaction_threshold:
+    - {period: 50, threshold: 10000000}
+  n_day_gain_threshold:
+    - {n: 30, threshold: -999}
+
+entry:
+  pe_max: [15]
+  pe_min: [0]
+  roe_min: [0.10]
+  de_max: [1.0]
+  mktcap_min: [1000000000]
+  max_stocks: [30]
+  min_stocks: [10]
+
+exit:
+  stop_loss_pct: [0]
+  exit_fill: [next_open]
+
+simulation:
+  default_sorting_type: [top_gainer]
+  order_sorting_type: [top_gainer]
+  order_ranking_window_days: [1]
+  max_positions: [30]
+  max_positions_per_instrument: [1]
+  order_value_multiplier: [1]
+  max_order_value:
+    - {type: fixed, value: 33000}
