@@ -23,7 +23,7 @@ file bytes. `tests/test_us_rule.py` checks the hash against the last revision.
 
 The draw selects actively trading NASDAQ, NYSE and AMEX stocks in `fmp.profile`
 with a market cap of at least $1 billion. It excludes ETFs and funds.
-A list of just `AAPL` and `MSFT` is a placeholder. Redraw it before trading.
+The list in `config.yaml` was drawn on 2026-12-17 and holds 2,816 symbols.
 
 Run `.venv/bin/python scripts/draw_us_universe.py` from the repo root with
 `CR_API_KEY` set. The script replaces the US symbol list in `config.yaml`.
