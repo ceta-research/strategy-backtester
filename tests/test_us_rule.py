@@ -24,7 +24,7 @@ from engine.constants import SECONDS_IN_ONE_DAY as DAY
 from engine.data_provider import CRDataProvider
 from engine.pipeline import build_context
 from engine.signals.base import get_signal_generator
-from scripts.draw_us_universe import is_stock
+from scripts.draw_us_universe import is_stock, select
 from tests.api_stub import parquet_bytes, stub_queries
 from tests.test_hosted import as_wrapper_writes
 
@@ -262,6 +262,17 @@ def test_is_stock_drops_preferreds_notes_warrants_units_and_rights_only():
             ("GOOGL", "NASDAQ", "Alphabet Inc."), ("LBTYK", "NASDAQ", "Liberty Global plc"),
             ("RYAAY", "NASDAQ", "Ryanair Holdings plc"), ("WLYB", "NYSE", "John Wiley & Sons, Inc."),
             ("PFBC", "NASDAQ", "Preferred Bank"), ("ARM", "NASDAQ", "Arm Holdings plc American Depositary Shares"),
-            ("WRB", "NYSE", "W. R. Berkley Corporation"),("AMG", "NYSE", "Affiliated Managers Group, Inc.")]
+            ("WRB", "NYSE", "W. R. Berkley Corporation"), ("AMG", "NYSE", "Affiliated Managers Group, Inc.")]
     assert [s for s, ex, name in dropped if is_stock(s, ex, name)] == []
     assert [s for s, ex, name in kept if not is_stock(s, ex, name)] == []
+
+
+def test_select_reads_names_floors_the_cap_and_flags_every_issuer_with_another_symbol():
+    # NOTE is a note under an issuer-only name; its issuer's common SMOL sits below the floor.
+    rows = [("ACME", "NYSE", "Acme Corp.", "1", 5e9),
+            ("ACMN", "NYSE", "Acme Corp. 6.50% Senior Notes due 2030", "1", 5e9),
+            ("BETA", "NASDAQ", "Beta Inc.", "3", 2e9), ("GAMA", "NYSE", "Gamma Corp 5.875% due 2079", None, 4e9),
+            ("NOTE", "NYSE", "Small Trust", "2", 2.5e9), ("SMOL", "NYSE", "Small Trust", "2", 3e8),
+            ("TINY", "NASDAQ", "Tiny Inc.", "4", None)]
+    drawn = pl.DataFrame(rows, schema=["symbol", "exchange", "companyName", "cik", "marketCap"], orient="row")
+    assert select(drawn) == (["ACME", "BETA", "NOTE"], ["ACME", "NOTE"])

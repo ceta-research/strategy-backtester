@@ -27,12 +27,13 @@ from engine.config_loader import SYMBOL
 from lib.cr_client import CetaResearch
 
 SQL = """
-SELECT symbol, exchange, companyName, cik FROM fmp.profile
+SELECT symbol, exchange, companyName, cik, marketCap FROM fmp.profile
 WHERE exchange IN ('NASDAQ', 'NYSE', 'AMEX')
   AND isActivelyTrading AND NOT isEtf AND NOT isFund
-  AND marketCap >= 1e9
 ORDER BY symbol
 """
+
+MIN_CAP = 1e9  # the profile market cap floor
 
 # fmp.profile has no type column, and a preferred, note or warrant carries its issuer's market cap.
 DASH_SUFFIX = re.compile(r"-(P[A-Z]?|WT|WS|U|RI?)$")  # preferreds, warrants, units, rights
@@ -43,9 +44,10 @@ COMMON_FIFTH = {"GOOGL"}
 NOT_STOCK_NAME = re.compile(r"\d\s?%|\bnotes?\b|\bdebentures?\b|\bwarrants?\b|\bpfd\b|preferred stock", re.I)
 # Notes, units and preferreds under a plain symbol, found by hand among issuers with several symbols.
 NOT_STOCK_SYMBOLS = frozenset({
-    "AEFC", "AFGB", "AFGC", "AFGD", "AFGE", "APOS", "AQNB", "ASBA", "BEPI", "BIPI", "BMNP", "BNH", "CCZ",
-    "DCBG", "DTB", "DTG", "DTK", "DUKU", "FGN", "HCXY", "KKRS", "MGR", "MGRB", "MGRD", "MGRE", "PPLC",
-    "PRH", "PRS", "RZC", "SOJC", "SOJD", "SOJE", "SOMN", "SONN", "SREA", "STRC", "STRK", "TRNI",
+    "AEFC", "AFGB", "AFGC", "AFGD", "AFGE", "APOS", "AQNB", "ASBA", "BEPI", "BIPI", "BMNP", "BNH",
+    "CCZ", "DCBG", "DTB", "DTG", "DTK", "DUKU", "FGN", "HCXY", "KKRS", "MGR", "MGRB", "MGRD",
+    "MGRE", "PFLA", "PMTW", "PPLC", "PRH", "PRS", "RWTQ", "RZC", "SOJC", "SOJD", "SOJE", "SOMN",
+    "SONN", "SREA", "STRC", "STRK", "TRNI",
 })
 
 
@@ -86,6 +88,19 @@ def pin_symbols(text: str, symbols: list[str]) -> str:
     return pinned
 
 
+def select(drawn: pl.DataFrame) -> tuple[list[str], list[str]]:
+    """The kept symbols, and those of them whose issuer has another US symbol of any market cap.
+
+    A note can carry an issuer-only name and a cap far above its issuer's, as RWTQ beside RWT does.
+    """
+    shared_cik = pl.col("cik").is_not_null() & (pl.len().over("cik") > 1)
+    drawn = drawn.with_columns(shared=shared_cik, stock=pl.Series(
+        [is_stock(s, ex, name) for s, ex, name in drawn.select("symbol", "exchange", "companyName").iter_rows()],
+        dtype=pl.Boolean))
+    kept = drawn.filter(pl.col("stock") & (pl.col("marketCap") >= MIN_CAP))
+    return kept["symbol"].to_list(), kept.filter("shared")["symbol"].to_list()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default="strategies/low_pe/us_rule/config.yaml")
@@ -93,10 +108,7 @@ def main():
 
     text = config.read_bytes().decode("utf-8")
     data = CetaResearch().query(SQL, format="parquet")
-    drawn = pl.read_parquet(io.BytesIO(data))
-    kept = drawn.filter(pl.Series([is_stock(s, ex, name) for s, ex, name, _ in drawn.iter_rows()]))
-    symbols = kept["symbol"].to_list()
-    shared = kept.filter(pl.col("cik").is_not_null() & (pl.len().over("cik") > 1))["symbol"].to_list()
+    symbols, shared = select(pl.read_parquet(io.BytesIO(data)))
     print(f"share an issuer, check by hand: {' '.join(shared)}", file=sys.stderr)
     updated = pin_symbols(text, symbols).encode("utf-8")
     digest = hashlib.sha256(updated).hexdigest()

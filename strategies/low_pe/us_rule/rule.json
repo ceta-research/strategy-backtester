@@ -6,7 +6,7 @@
     {
       "revision": 1,
       "date": "2026-12-17",
-      "config_sha256": "5cca2146b612b26dbbd908039d6535e4236acb9feed34cb0994ba9c1019ab7ce",
+      "config_sha256": "192ff210110481a4a29b38b5e016bc45417c559a3e00706568af4197ec458728",
       "note": "First registration: config_us.yaml's screen on a universe pinned 2026-12-17."
     }
   ],
@@ -20,7 +20,7 @@
       "A 2018-2026 backtest on the 2026 list has survivorship bias. The list is for forward paper and live trading. Only the fixture reproduces to the cent."
     ],
     "drawn_by": "scripts/draw_us_universe.py",
-    "count": 2427
+    "count": 2424
   },
   "replay": {
     "bars": "strategies/low_pe/us_rule/replay/bars.csv",

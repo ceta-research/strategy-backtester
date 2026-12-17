@@ -30,9 +30,11 @@ units and rights four ways: a dash suffix (`-P`, `-PA` to `-PZ`, `-WT`, `-WS`,
 `T`, `U`, `W`, `Z`, keeping `GOOGL`), a name that reads as a coupon, note,
 debenture, warrant or preferred stock, and `NOT_STOCK_SYMBOLS`, a hand list of
 baby bonds and units under plain symbols such as AMG's `MGRB`. Share classes
-such as `BRK-B` and `LBTYK` stay. The script prints every kept symbol that
-shares an issuer with another: check those by hand on each redraw.
-The list in `config.yaml` was drawn on 2026-12-17 and holds 2,427 symbols.
+such as `BRK-B` and `LBTYK` stay. The script prints every kept symbol whose
+issuer has another US symbol of any market cap: check those by hand on each
+redraw. A note can carry an issuer-only name and a cap above its issuer's, as
+Redwood Trust's `RWTQ` does beside `RWT`, whose cap is under the floor.
+The list in `config.yaml` was drawn on 2026-12-17 and holds 2,424 symbols.
 
 Run `.venv/bin/python scripts/draw_us_universe.py` from the repo root with
 `CR_API_KEY` set. The script replaces the US symbol list in `config.yaml`.
