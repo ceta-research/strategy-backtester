@@ -279,7 +279,11 @@ def test_the_draw_reads_every_us_row_floors_the_cap_and_flags_every_issuer_with_
             ("NOTE", "NYSE", "Small Trust", "2", 2.5e9), ("SMOL", "NYSE", "Small Trust", "2", 3e8),
             ("TINY", "NASDAQ", "Tiny Inc.", "4", None)]
     drawn = pl.DataFrame(rows, schema=["symbol", "exchange", "companyName", "cik", "marketCap"], orient="row")
-    sent = stub_queries(monkeypatch, lambda sql, fmt: parquet_bytes(drawn))
+
+    def profile(sql, fmt):  # serves only the columns the query names, and only as parquet
+        assert fmt == "parquet"
+        return parquet_bytes(drawn.select(re.search(r"SELECT (.+?) FROM", sql)[1].split(", ")))
+    sent = stub_queries(monkeypatch, profile)
     config = tmp_path / "config.yaml"
     config.write_text("scanner:\n  instruments:\n    - [{exchange: US, symbols: [\"OLD\"]}]\n")
     monkeypatch.setattr("sys.argv", ["draw_us_universe.py", "--config", str(config)])
