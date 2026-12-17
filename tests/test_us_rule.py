@@ -24,7 +24,7 @@ from engine.constants import SECONDS_IN_ONE_DAY as DAY
 from engine.data_provider import CRDataProvider
 from engine.pipeline import build_context
 from engine.signals.base import get_signal_generator
-from scripts.draw_us_universe import NOT_A_STOCK
+from scripts.draw_us_universe import is_stock
 from tests.api_stub import parquet_bytes, stub_queries
 from tests.test_hosted import as_wrapper_writes
 
@@ -171,7 +171,8 @@ def test_the_universe_is_dated_and_pinned():
     assert symbols, "an empty list reads today's whole US listing, which no replay can repeat"
     assert symbols == sorted(set(symbols))
     assert all(isinstance(s, str) and re.fullmatch(SYMBOL, s) for s in symbols)
-    assert not [s for s in symbols if re.search(NOT_A_STOCK, s)], "a preferred, warrant, unit or right"
+    # The list has no exchange or name: a plain five-letter symbol is NASDAQ's, and the name was checked at the draw.
+    assert not [s for s in symbols if not is_stock(s, "NASDAQ", None)], "a preferred, note, warrant, unit or right"
     assert len(symbols) == rec["universe"]["count"]
     assert date.fromisoformat(rec["universe"]["as_of"]) <= date.fromisoformat(rec["revisions"][-1]["date"])
     assert repo_path(rec["universe"]["drawn_by"]).is_file()
@@ -245,8 +246,22 @@ def test_pin_symbols_replaces_only_the_symbols_list():
         pin_symbols(text, [])
 
 
-def test_not_a_stock_drops_preferreds_warrants_and_rights_only():
-    dropped = ["JPM-PC", "ETI-P", "OXY-WT", "XYZ-WS", "ABC-U", "CELG-RI", "ABC-R"]
-    kept = ["BRK-B", "BF-A", "MKC-V", "MOG-A", "PBR-A", "UHAL-B", "JPM", "PCG", "WTW", "U"]
-    assert [s for s in dropped if not re.search(NOT_A_STOCK, s)] == []
-    assert [s for s in kept if re.search(NOT_A_STOCK, s)] == []
+def test_is_stock_drops_preferreds_notes_warrants_units_and_rights_only():
+    dropped = [("JPM-PC", "NYSE", "JPMorgan Chase & Co."), ("ETI-P", "NYSE", None), ("OXY-WT", "NYSE", None),
+               ("XYZ-WS", "NYSE", None), ("ABC-U", "NYSE", None), ("CELG-RI", "NYSE", None), ("ABC-R", "NYSE", None),
+               ("WTFCN", "NASDAQ", "Wintrust Financial Corporation"), ("VSECU", "NASDAQ", "VSE Corporation"),
+               ("VFSWW", "NASDAQ", None), ("GENVR", "NASDAQ", "Gen Digital Inc. Contingent Value Rights"),
+               ("TMUSL", "NASDAQ", "T-Mobile US, Inc."), ("SFB", "NYSE", "Stifel Financial Corp. 5.20% Senior Notes"),
+               ("DTW", "NYSE", "DTE Energy Company Debentures"), ("UNMA", "NYSE", "Unum Group JR NOTE"),
+               ("STRF", "NASDAQ", "Strategy Series A Perpetual Preferred Stock"), ("ABCD", "NYSE", "Example Capital Trust PFD"),
+               ("HBANZ", "NASDAQ", "Huntington Bancshares Incorporated"), ("XYZ", "NYSE", "Example Inc. Warrants"),
+("MGRB", "NYSE", "Affiliated Managers")]
+    kept = [("BRK-B", "NYSE", "Berkshire Hathaway Inc."), ("BF-A", "NYSE", None), ("MKC-V", "NYSE", None),
+            ("MOG-A", "NYSE", None), ("PBR-A", "NYSE", None), ("UHAL-B", "NYSE", None), ("JPM", "NYSE", None),
+            ("PCG", "NYSE", None), ("WTW", "NASDAQ", None), ("U", "NYSE", "Unity Software Inc."),
+            ("GOOGL", "NASDAQ", "Alphabet Inc."), ("LBTYK", "NASDAQ", "Liberty Global plc"),
+            ("RYAAY", "NASDAQ", "Ryanair Holdings plc"), ("WLYB", "NYSE", "John Wiley & Sons, Inc."),
+            ("PFBC", "NASDAQ", "Preferred Bank"), ("ARM", "NASDAQ", "Arm Holdings plc American Depositary Shares"),
+            ("WRB", "NYSE", "W. R. Berkley Corporation"),("AMG", "NYSE", "Affiliated Managers Group, Inc.")]
+    assert [s for s, ex, name in dropped if is_stock(s, ex, name)] == []
+    assert [s for s, ex, name in kept if not is_stock(s, ex, name)] == []

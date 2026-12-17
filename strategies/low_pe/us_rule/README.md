@@ -22,11 +22,17 @@ file bytes. `tests/test_us_rule.py` checks the hash against the last revision.
 ## Redrawing the universe
 
 The draw selects actively trading NASDAQ, NYSE and AMEX stocks in `fmp.profile`
-with a market cap of at least $1 billion. It excludes ETFs and funds. It also
-drops preferreds, warrants, units and rights by symbol suffix (`-P`, `-PA` to
-`-PZ`, `-WT`, `-WS`, `-U`, `-R`, `-RI`), since `fmp.profile` has no type column
-and gives a preferred its parent's market cap. Share classes such as `BRK-B` stay.
-The list in `config.yaml` was drawn on 2026-12-17 and holds 2,584 symbols.
+with a market cap of at least $1 billion. It excludes ETFs and funds.
+`fmp.profile` has no type column and gives a preferred or a note its issuer's
+market cap, so `is_stock` in the script also drops preferreds, notes, warrants,
+units and rights four ways: a dash suffix (`-P`, `-PA` to `-PZ`, `-WT`, `-WS`,
+`-U`, `-R`, `-RI`), NASDAQ's fifth letter (`G`, `H`, `I`, `L`, `M` to `P`, `R`,
+`T`, `U`, `W`, `Z`, keeping `GOOGL`), a name that reads as a coupon, note,
+debenture, warrant or preferred stock, and `NOT_STOCK_SYMBOLS`, a hand list of
+baby bonds and units under plain symbols such as AMG's `MGRB`. Share classes
+such as `BRK-B` and `LBTYK` stay. The script prints every kept symbol that
+shares an issuer with another: check those by hand on each redraw.
+The list in `config.yaml` was drawn on 2026-12-17 and holds 2,427 symbols.
 
 Run `.venv/bin/python scripts/draw_us_universe.py` from the repo root with
 `CR_API_KEY` set. The script replaces the US symbol list in `config.yaml`.

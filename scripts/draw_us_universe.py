@@ -1,7 +1,8 @@
 """Pin the current US Low P/E universe in the rule config. Requires CR_API_KEY.
 
-Run from the repo root. Update universe.count and universe.as_of in rule.json,
-then append a revision with the printed config_sha256, date and a note.
+Run from the repo root. Check the printed symbols that share an issuer: a note, unit or preferred
+under a plain symbol goes in NOT_STOCK_SYMBOLS, then run it again. Update universe.count and
+universe.as_of in rule.json, then append a revision with the printed config_sha256, date and a note.
 """
 
 import argparse
@@ -25,18 +26,37 @@ if __name__ == "__main__":
 from engine.config_loader import SYMBOL
 from lib.cr_client import CetaResearch
 
-# Preferreds, warrants, units and rights by suffix: fmp.profile has no type column, and a preferred
-# carries its parent's market cap. Share classes such as BRK-B don't match.
-NOT_A_STOCK = r"-(P[A-Z]?|WT|WS|U|RI?)$"
-
-SQL = f"""
-SELECT symbol FROM fmp.profile
+SQL = """
+SELECT symbol, exchange, companyName, cik FROM fmp.profile
 WHERE exchange IN ('NASDAQ', 'NYSE', 'AMEX')
   AND isActivelyTrading AND NOT isEtf AND NOT isFund
   AND marketCap >= 1e9
-  AND NOT regexp_matches(symbol, '{NOT_A_STOCK}')
 ORDER BY symbol
 """
+
+# fmp.profile has no type column, and a preferred, note or warrant carries its issuer's market cap.
+DASH_SUFFIX = re.compile(r"-(P[A-Z]?|WT|WS|U|RI?)$")  # preferreds, warrants, units, rights
+# NASDAQ's fifth letter: G-I convertible notes, L mostly notes, M-P preferreds, R rights,
+# T with warrants, U units, W warrants, Z other. A, B, K and Y (share classes, ADRs) stay.
+NASDAQ_FIFTH = re.compile(r"^[A-Z]{4}[GHILMNOPRTUWZ]$")
+COMMON_FIFTH = {"GOOGL"}
+NOT_STOCK_NAME = re.compile(r"\d\s?%|\bnotes?\b|\bdebentures?\b|\bwarrants?\b|\bpfd\b|preferred stock", re.I)
+# Notes, units and preferreds under a plain symbol, found by hand among issuers with several symbols.
+NOT_STOCK_SYMBOLS = frozenset({
+    "AEFC", "AFGB", "AFGC", "AFGD", "AFGE", "APOS", "AQNB", "ASBA", "BEPI", "BIPI", "BMNP", "BNH", "CCZ",
+    "DCBG", "DTB", "DTG", "DTK", "DUKU", "FGN", "HCXY", "KKRS", "MGR", "MGRB", "MGRD", "MGRE", "PPLC",
+    "PRH", "PRS", "RZC", "SOJC", "SOJD", "SOJE", "SOMN", "SONN", "SREA", "STRC", "STRK", "TRNI",
+})
+
+
+def is_stock(symbol: str, exchange: str, name: str | None) -> bool:
+    """False for a preferred, note, warrant, unit or right, by its symbol or its name."""
+    if DASH_SUFFIX.search(symbol) or symbol in NOT_STOCK_SYMBOLS:
+        return False
+    if exchange == "NASDAQ" and NASDAQ_FIFTH.match(symbol) and symbol not in COMMON_FIFTH:
+        return False
+    return not NOT_STOCK_NAME.search(name or "")
+
 
 US_GROUP = re.compile(
     r"^( *)- \[\{exchange: US, symbols: \[[^\]\r\n]*\]\}\](?=[ \t]*(?:#.*)?\r?$)",
@@ -73,7 +93,11 @@ def main():
 
     text = config.read_bytes().decode("utf-8")
     data = CetaResearch().query(SQL, format="parquet")
-    symbols = pl.read_parquet(io.BytesIO(data))["symbol"].to_list()
+    drawn = pl.read_parquet(io.BytesIO(data))
+    kept = drawn.filter(pl.Series([is_stock(s, ex, name) for s, ex, name, _ in drawn.iter_rows()]))
+    symbols = kept["symbol"].to_list()
+    shared = kept.filter(pl.col("cik").is_not_null() & (pl.len().over("cik") > 1))["symbol"].to_list()
+    print(f"share an issuer, check by hand: {' '.join(shared)}", file=sys.stderr)
     updated = pin_symbols(text, symbols).encode("utf-8")
     digest = hashlib.sha256(updated).hexdigest()
     today = datetime.now(timezone.utc).date().isoformat()
