@@ -1,0 +1,2 @@
+# rule.json pins this config by the sha256 of its bytes, so every checkout must write LF.
+strategies/low_pe/us_rule/config.yaml text eol=lf

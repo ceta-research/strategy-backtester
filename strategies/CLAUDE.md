@@ -20,7 +20,7 @@ YAML configs for the engine, one folder per active strategy, plus each strategy'
 - `ensembles/<name>/config.yaml` (18 of them) combine finished runs through `scripts/run_ensemble.py`. Usage: its docstring (not run here: each leg's `result_path` JSON must exist under `results/`). Schema: `docs/ENSEMBLE_GUIDE.md`.
 
 ## Registered rules
-- `low_pe/us_rule/` registers a rule others pin by `{id, revision, commit}`: `rule.json` logs each revision with its config's sha256, and its config holds a dated symbol list. Any change to its `config.yaml` needs a new revision, or `tests/test_us_rule.py` fails. Its `README.md` covers the redraw, the universe's limits and the replay fixture.
+- `low_pe/us_rule/` registers a rule others pin by `{id, revision, commit}`: `rule.json` logs each revision with its config's sha256, and its config holds a dated symbol list. Any change to its `config.yaml` needs a new revision, or `tests/test_us_rule.py` fails; it also fails when a revision `origin/main` already holds is edited. `.gitattributes` keeps the config LF so its sha256 holds on every checkout. Its `README.md` covers the redraw, the universe's limits and the replay fixture.
 
 ## What depends on these files
 - `tests/test_audit_noninvasive.py` (slow, gated) runs `eod_breakout/config_champion.yaml` and `eod_technical/config_champion.yaml`.

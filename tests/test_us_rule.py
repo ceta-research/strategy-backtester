@@ -10,6 +10,7 @@ import csv
 import hashlib
 import json
 import re
+import subprocess
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from engine.constants import SECONDS_IN_ONE_DAY as DAY
 from engine.data_provider import CRDataProvider
 from engine.pipeline import build_context
 from engine.signals.base import get_signal_generator
+from scripts.draw_us_universe import NOT_A_STOCK
 from tests.api_stub import parquet_bytes, stub_queries
 from tests.test_hosted import as_wrapper_writes
 
@@ -132,6 +134,23 @@ def test_the_config_is_the_last_revision():
     assert re.fullmatch(r"[0-9a-f]{40}", rec["engine_commit"])
 
 
+def test_the_config_is_checked_out_with_lf():
+    attrs = subprocess.run(["git", "-C", str(ROOT), "check-attr", "eol", "--", record()["config"]],
+                           capture_output=True, text=True)
+    if attrs.returncode:
+        pytest.skip("not a git checkout")
+    assert attrs.stdout.strip().endswith("eol: lf"), "a CRLF checkout changes the pinned sha256"
+
+
+def test_published_revisions_are_never_rewritten():
+    published = subprocess.run(["git", "-C", str(ROOT), "show", f"origin/main:{RECORD.relative_to(ROOT)}"],
+                               capture_output=True, text=True)
+    if published.returncode:
+        pytest.skip("origin/main has no rule.json to compare with")
+    before = json.loads(published.stdout)["revisions"]
+    assert record()["revisions"][:len(before)] == before, "add a revision; never edit a published one"
+
+
 def test_the_config_is_one_hosted_low_pe_run():
     raw = read_config(str(repo_path(record()["config"])))
     hosted.check(as_wrapper_writes(raw))
@@ -152,6 +171,7 @@ def test_the_universe_is_dated_and_pinned():
     assert symbols, "an empty list reads today's whole US listing, which no replay can repeat"
     assert symbols == sorted(set(symbols))
     assert all(isinstance(s, str) and re.fullmatch(SYMBOL, s) for s in symbols)
+    assert not [s for s in symbols if re.search(NOT_A_STOCK, s)], "a preferred, warrant, unit or right"
     assert len(symbols) == rec["universe"]["count"]
     assert date.fromisoformat(rec["universe"]["as_of"]) <= date.fromisoformat(rec["revisions"][-1]["date"])
     assert repo_path(rec["universe"]["drawn_by"]).is_file()
@@ -202,8 +222,9 @@ def test_the_fixture_holds_only_made_up_tickers():
         assert {r["symbol"] for r in rows(repo_path(replay_cfg[key]))} <= {f"T{i:02d}" for i in range(1, 100)}
     assert all(FIXTURE_TICKER.fullmatch(r["instrument"].removeprefix("US:"))
                for r in rows(repo_path(replay_cfg["expected_orders"])))
-    first = min(r["date"] for r in rows(repo_path(replay_cfg["bars"])))
-    assert epoch(first) >= epoch(replay_cfg["start"]) - replay_cfg["prefetch_days"] * DAY
+    dates = [r["date"] for r in rows(repo_path(replay_cfg["bars"]))]
+    assert epoch(min(dates)) >= epoch(replay_cfg["start"]) - replay_cfg["prefetch_days"] * DAY
+    assert epoch(max(dates)) <= epoch(replay_cfg["end"]), "the stub serves every bar, so none may pass the end"
 
 
 def test_pin_symbols_replaces_only_the_symbols_list():
@@ -222,3 +243,10 @@ def test_pin_symbols_replaces_only_the_symbols_list():
         pin_symbols("static:\n  strategy_type: low_pe\n", ["AAPL"])
     with pytest.raises(ValueError):
         pin_symbols(text, [])
+
+
+def test_not_a_stock_drops_preferreds_warrants_and_rights_only():
+    dropped = ["JPM-PC", "ETI-P", "OXY-WT", "XYZ-WS", "ABC-U", "CELG-RI", "ABC-R"]
+    kept = ["BRK-B", "BF-A", "MKC-V", "MOG-A", "PBR-A", "UHAL-B", "JPM", "PCG", "WTW", "U"]
+    assert [s for s in dropped if not re.search(NOT_A_STOCK, s)] == []
+    assert [s for s in kept if re.search(NOT_A_STOCK, s)] == []

@@ -25,11 +25,16 @@ if __name__ == "__main__":
 from engine.config_loader import SYMBOL
 from lib.cr_client import CetaResearch
 
-SQL = """
+# Preferreds, warrants, units and rights by suffix: fmp.profile has no type column, and a preferred
+# carries its parent's market cap. Share classes such as BRK-B don't match.
+NOT_A_STOCK = r"-(P[A-Z]?|WT|WS|U|RI?)$"
+
+SQL = f"""
 SELECT symbol FROM fmp.profile
 WHERE exchange IN ('NASDAQ', 'NYSE', 'AMEX')
   AND isActivelyTrading AND NOT isEtf AND NOT isFund
   AND marketCap >= 1e9
+  AND NOT regexp_matches(symbol, '{NOT_A_STOCK}')
 ORDER BY symbol
 """
 

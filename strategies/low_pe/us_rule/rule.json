@@ -6,21 +6,21 @@
     {
       "revision": 1,
       "date": "2026-12-17",
-      "config_sha256": "ba423306f4a5a0b9a56778448211cb13b201c151f1bdc037aea391ebf6fabf2a",
+      "config_sha256": "410f0689dfe793890f5bc0ac3ebf9ddda2f3f29e82bf5521aa035e856e838148",
       "note": "First registration: config_us.yaml's screen on a universe pinned 2026-12-17."
     }
   ],
   "universe": {
     "as_of": "2026-12-17",
     "exchange": "US",
-    "rule": "Actively trading NASDAQ, NYSE and AMEX stocks in fmp.profile with a profile market cap of at least $1B. Exclude ETFs and funds.",
+    "rule": "Actively trading NASDAQ, NYSE and AMEX stocks in fmp.profile with a profile market cap of at least $1B. Exclude ETFs and funds, and by symbol suffix (fmp.profile has no type column) preferreds (-P, -PA..-PZ), warrants (-WT, -WS), units (-U) and rights (-R, -RI). Share classes such as BRK-B stay.",
     "limits": [
       "The $1B floor on today's profile cap is an extra selection rule. It excludes stocks that fell below $1B even if their lagged fiscal year cap passes the strategy screen.",
       "US fundamentals join today's fmp.profile. A delisted or reclassified stock can drop out of the screen even if its symbol is pinned.",
       "A 2018-2026 backtest on the 2026 list has survivorship bias. The list is for forward paper and live trading. Only the fixture reproduces to the cent."
     ],
     "drawn_by": "scripts/draw_us_universe.py",
-    "count": 2816
+    "count": 2584
   },
   "replay": {
     "bars": "strategies/low_pe/us_rule/replay/bars.csv",
