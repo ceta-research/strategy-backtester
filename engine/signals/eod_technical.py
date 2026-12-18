@@ -306,9 +306,12 @@ class EodTechnicalSignalGenerator:
                         flip_exit_at_close = True
                 break
 
-            if (flip_exit_epoch is not None
-                    and (existing_exit_epoch is None
-                         or flip_exit_epoch < existing_exit_epoch)):
+            existing_exit_at_close = bool(row.get("exit_at_close") or False)
+            flip_is_earlier = (
+                existing_exit_epoch is None
+                or (flip_exit_epoch, flip_exit_at_close) < (existing_exit_epoch, existing_exit_at_close)
+            )
+            if flip_exit_epoch is not None and flip_is_earlier:
                 row = copy.copy(row)
                 row["exit_epoch"] = flip_exit_epoch
                 row["exit_price"] = flip_exit_price

@@ -442,3 +442,60 @@ def test_eod_technical_force_exit_on_flip_updates_exit_at_close():
     # NSE:B flips off on day 1 with missing day 2 open -> falls back to day 1 close -> exit_at_close=True.
     assert (rows["NSE:B"]["exit_epoch"], rows["NSE:B"]["exit_price"],
             rows["NSE:B"]["exit_reason"], rows["NSE:B"]["exit_at_close"]) == (D(1), 101.0, "regime_flip", True)
+
+
+def test_eod_technical_regime_flip_open_supersedes_same_day_close_exit():
+    """When a regime flip on day 2 fills at day 4 open (no day 3 bar for A), it happens before
+    an existing day 4 close fallback (exit_at_close=True) and must supersede it so the slot
+    opens at day 4 morning."""
+    from engine.signals.eod_technical import EodTechnicalSignalGenerator
+
+    # A has bars on days 0, 1, 2, 4, 5 (gap on day 3). Day 2 is off-regime -> fills at day 4 open (88.0).
+    df_tick = pl.DataFrame({
+        "instrument": ["NSE:A"] * 5,
+        "date_epoch": [D(0), D(1), D(2), D(4), D(5)],
+        "open": [100.0, 100.0, 100.0, 88.0, 0.0],
+        "close": [100.0, 100.0, 99.0, 80.0, 82.0],
+        "volume": [1000.0] * 5,
+    })
+    df_orders = pl.DataFrame({
+        "instrument": ["NSE:A"],
+        "entry_epoch": [D(0)],
+        "exit_epoch": [D(4)],
+        "entry_price": [100.0],
+        "exit_price": [80.0],
+        "entry_volume": [1000.0],
+        "exit_volume": [0.0],
+        "scanner_config_ids": ["1"],
+        "entry_config_ids": ["1"],
+        "exit_config_ids": ["1"],
+        "exit_reason": ["trailing_stop"],
+        "exit_at_close": [True],
+    })
+    ctx = {"exit_config_input": {"min_hold_time_days": [0], "trailing_stop_pct": [15]}}
+    out = EodTechnicalSignalGenerator._apply_force_exit_on_flip(df_orders, df_tick, {D(0), D(1)}, ctx)
+    r = out.to_dicts()[0]
+    assert (r["exit_epoch"], r["exit_price"], r["exit_reason"], r["exit_at_close"]) == (
+        D(4), 88.0, "regime_flip", False,
+    )
+
+    # In a 1-position exits-first simulator, the superseded day 4 open exit frees the slot for B.
+    cand_b = pl.DataFrame([{
+        "instrument": "NSE:B",
+        "entry_epoch": D(4), "exit_epoch": D(5),
+        "entry_price": 100.0, "exit_price": 105.0,
+        "entry_volume": 1000.0, "exit_volume": 1000.0,
+        "scanner_config_ids": "1", "entry_config_ids": "1", "exit_config_ids": "1",
+        "exit_reason": "trailing_stop", "exit_at_close": False,
+    }]).cast(out.schema)
+    stats = {D(d): {"NSE:A": {"close": 90.0, "avg_txn": 1e9}, "NSE:B": {"close": 100.0, "avg_txn": 1e9}}
+             for d in range(6)}
+    sim_ctx = {"start_margin": 1_000_000.0, "start_epoch": D(0), "end_epoch": D(5), "slippage_rate": 0.0}
+    sim_cfg = {
+        "max_positions": 1, "max_positions_per_instrument": 1,
+        "exit_before_entry": True, "order_value": {"type": "fixed", "value": 100_000.0},
+    }
+    *_, trade_log = sim_process(sim_ctx, pl.concat([out, cand_b]), stats, {}, sim_cfg, "flip_open_vs_close")
+    assert [t["instrument"] for t in trade_log] == ["NSE:A", "NSE:B"]
+    assert trade_log[0]["exit_price"] == 88.0
+    assert trade_log[0]["exit_reason"] == "regime_flip"

@@ -254,6 +254,87 @@ class TestExitVolumeColumn(unittest.TestCase):
         self.assertEqual(orders["exit_epoch"][0], 1577836800 + 2 * DAY)
         self.assertTrue(orders["exit_at_close"][0])
 
+    def test_exit_config_sweep_keeps_open_and_close_rows_separate_on_same_epoch(self):
+        """Sweeping two TSL configs that land on the same exit_epoch with different settlement
+        timing (5% stop at day 3 close -> day 4 open 88.0; 15% stop at day 4 close with unusable
+        day 5 open -> day 4 close 80.0) must emit separate rows and match independent runs in a
+        1-position exits-first simulator."""
+        from engine.simulator import process as sim_process
+        from engine.utils import create_config_df_loc_lookup
+
+        start = 1577836800
+        day = lambda d: start + d * DAY
+        for bad_day5_open in (0.0, float("nan"), float("inf")):
+            df = _build_tick_data(
+                closes=[100.0, 100.0, 100.0, 92.0, 80.0, 82.0],
+                opens=[100.0, 100.0, 100.0, 99.0, 88.0, bad_day5_open],
+            )
+            base_entry = {
+                start: {
+                    "entry_price": 100.0, "entry_volume": 5.0,
+                    "scanner_config_ids": "1", "entry_config_ids": "1",
+                }
+            }
+            sweep_ctx = _build_context([
+                {"id": "1", "min_hold_time_days": 0, "trailing_stop_pct": 5},
+                {"id": "2", "min_hold_time_days": 0, "trailing_stop_pct": 15},
+            ])
+            _, out_sweep = generate_exit_attributes_for_instrument(
+                "NSE:A", {start: dict(base_entry[start])}, df, sweep_ctx, drop_threshold=50
+            )
+            util = OrderGenerationUtil(df)
+            util.order_config_mapping = {"NSE:A": out_sweep}
+            sweep_orders = util.generate_order_df()
+            self.assertEqual(sweep_orders.height, 2)
+
+            _, _, exit_idx_map = create_config_df_loc_lookup(sweep_orders)
+            row_5 = sweep_orders[sorted(exit_idx_map[1])]
+            row_15 = sweep_orders[sorted(exit_idx_map[2])]
+            self.assertEqual(
+                (row_5["exit_epoch"][0], row_5["exit_price"][0], row_5["exit_at_close"][0]),
+                (day(4), 88.0, False),
+            )
+            self.assertEqual(
+                (row_15["exit_epoch"][0], row_15["exit_price"][0], row_15["exit_at_close"][0]),
+                (day(4), 80.0, True),
+            )
+
+            # Compare against independent runs in a 1-slot exits-first simulator with B on day 4 open.
+            cand_b = pl.DataFrame([{
+                "instrument": "NSE:B", "entry_epoch": day(4), "exit_epoch": day(5),
+                "entry_price": 100.0, "exit_price": 105.0,
+                "entry_volume": 5.0, "exit_volume": 5.0,
+                "scanner_config_ids": "1", "entry_config_ids": "1", "exit_config_ids": "1",
+                "exit_reason": "trailing_stop", "exit_at_close": False,
+            }]).cast(sweep_orders.schema)
+            stats = {day(d): {"NSE:A": {"close": 90.0, "avg_txn": 1e9}, "NSE:B": {"close": 100.0, "avg_txn": 1e9}}
+                     for d in range(6)}
+            sim_ctx = {"start_margin": 1_000_000.0, "start_epoch": start, "end_epoch": day(5), "slippage_rate": 0.0}
+            sim_cfg = {
+                "max_positions": 1, "max_positions_per_instrument": 1,
+                "exit_before_entry": True, "order_value": {"type": "fixed", "value": 100_000.0},
+            }
+
+            # 5% stop exits at day 4 open -> frees slot for B on day 4.
+            *_, trades_5 = sim_process(sim_ctx, pl.concat([row_5, cand_b]), stats, {}, sim_cfg, "tsl5")
+            self.assertEqual([t["instrument"] for t in trades_5], ["NSE:A", "NSE:B"])
+
+            # 15% stop falls back to day 4 close -> blocks B on day 4, matching a solo run.
+            *_, trades_15_sweep = sim_process(sim_ctx, pl.concat([row_15, cand_b]), stats, {}, sim_cfg, "tsl15_sweep")
+            self.assertEqual([t["instrument"] for t in trades_15_sweep], ["NSE:A"])
+            self.assertEqual(trades_15_sweep[0]["exit_price"], 80.0)
+
+            solo_ctx = _build_context([{"id": "1", "min_hold_time_days": 0, "trailing_stop_pct": 15}])
+            _, out_solo = generate_exit_attributes_for_instrument(
+                "NSE:A", {start: dict(base_entry[start])}, df, solo_ctx, drop_threshold=50
+            )
+            util_solo = OrderGenerationUtil(df)
+            util_solo.order_config_mapping = {"NSE:A": out_solo}
+            solo_orders = util_solo.generate_order_df()
+            *_, trades_15_solo = sim_process(sim_ctx, pl.concat([solo_orders, cand_b]), stats, {}, sim_cfg, "tsl15_solo")
+            self.assertEqual([t["instrument"] for t in trades_15_solo], ["NSE:A"])
+            self.assertEqual(trades_15_solo[0]["exit_price"], 80.0)
+
 
 if __name__ == "__main__":
     unittest.main()
