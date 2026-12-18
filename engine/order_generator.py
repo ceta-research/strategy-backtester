@@ -197,13 +197,15 @@ class OrderGenerationUtil:
             "instrument", "entry_epoch", "exit_epoch",
             "entry_price", "exit_price", "entry_volume", "exit_volume",
             "scanner_config_ids", "entry_config_ids", "exit_config_ids",
-            "exit_reason",
+            "exit_reason", "exit_at_close",
         ]
         utf8_cols = {"instrument", "scanner_config_ids", "entry_config_ids",
                      "exit_config_ids", "exit_reason"}
         if not rows:
             return pl.DataFrame(schema={
-                c: pl.Utf8 if c in utf8_cols else pl.Float64
+                c: (pl.Boolean if c == "exit_at_close"
+                    else pl.Utf8 if c in utf8_cols
+                    else pl.Float64)
                 for c in column_order
             })
         df = pl.DataFrame(rows, schema_overrides={"exit_volume": pl.Float64})  # null on a last-bar exit
@@ -214,6 +216,10 @@ class OrderGenerationUtil:
             df = df.with_columns(pl.lit("natural").alias("exit_reason"))
         else:
             df = df.with_columns(pl.col("exit_reason").fill_null("natural"))
+        if "exit_at_close" not in df.columns:
+            df = df.with_columns(pl.lit(False).alias("exit_at_close"))
+        else:
+            df = df.with_columns(pl.col("exit_at_close").cast(pl.Boolean).fill_null(False))
         df = df.select(column_order)
         df = df.sort(["instrument", "entry_epoch", "exit_epoch"])
         return df
@@ -384,6 +390,7 @@ def _record_exit(instrument_order_config, entry_epoch, order_attributes,
     attrs["exit_volume"] = next_volume
     attrs["exit_config_ids"] = f"{exit_config_id}"
     attrs["exit_reason"] = decision.reason
+    attrs["exit_at_close"] = bool(decision.exit_at_close)
     instrument_order_config[entry_epoch][decision.exit_epoch] = attrs
 
 

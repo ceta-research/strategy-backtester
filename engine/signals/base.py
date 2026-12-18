@@ -4,6 +4,7 @@ Each strategy implements SignalGenerator to produce orders from OHLCV data.
 The pipeline dispatches to the correct generator based on strategy_type in config.
 """
 
+import math
 from typing import Protocol
 
 import polars as pl
@@ -326,22 +327,40 @@ def fill_opens(exit_config: dict, opens: list):
     return opens if exit_config["exit_fill"] == NEXT_OPEN else None
 
 
+def fill_at_with_close_flag(epochs, closes, opens, j, keep_close_on=None):
+    """(epoch, price, exit_at_close) of an exit decided at bar j's close.
+
+    Fills at the next bar's open (exit_at_close=False) when opens are given, that bar exists with
+    a finite open above 0 and bar j isn't keep_close_on (the order's planned exit day, whose close
+    is its exit either way); else bar j's close (exit_at_close=True).
+    """
+    if opens is not None and epochs[j] != keep_close_on and j + 1 < len(epochs):
+        nxt = opens[j + 1]
+        if nxt is not None and math.isfinite(nxt) and nxt > 0:
+            return epochs[j + 1], nxt, False
+    return epochs[j], closes[j], True
+
+
 def fill_at(epochs, closes, opens, j, keep_close_on=None):
     """(epoch, price) of an exit decided at bar j's close.
 
-    The next bar's open when opens are given, that bar exists with an open above 0 and bar j isn't
-    keep_close_on (the order's planned exit day, whose close is its exit either way); else bar j's close.
+    The next bar's open when opens are given, that bar exists with a finite open above 0 and bar j
+    isn't keep_close_on (the order's planned exit day, whose close is its exit either way); else
+    bar j's close.
     """
-    if opens is not None and epochs[j] != keep_close_on and j + 1 < len(epochs) and (opens[j + 1] or 0) > 0:
-        return epochs[j + 1], opens[j + 1]
-    return epochs[j], closes[j]
+    ep, px, _ = fill_at_with_close_flag(epochs, closes, opens, j, keep_close_on=keep_close_on)
+    return ep, px
 
 
-def hold_to_rebalance(epochs, closes, opens, first_idx, exit_date, entry_price, stop_loss_pct):
+def hold_to_rebalance(epochs, closes, opens, first_idx, exit_date, entry_price, stop_loss_pct,
+                      *, return_at_close=False):
     """(epoch, price) a position held from bar first_idx exits at: its stop, or the close of exit_date, the
     next rebalance. A close at or below entry_price * (1 - stop_loss_pct) stops it when stop_loss_pct > 0,
     filled through fill_at. A missing exit_date bar exits at the last close before it; (None, None) when
-    there is none."""
+    there is none.
+
+    When return_at_close is True, returns (epoch, price, exit_at_close).
+    """
     stop_price = entry_price * (1 - stop_loss_pct) if stop_loss_pct > 0 else 0
     for j in range(first_idx, len(epochs)):
         if epochs[j] > exit_date:
@@ -350,13 +369,14 @@ def hold_to_rebalance(epochs, closes, opens, first_idx, exit_date, entry_price, 
         if c is None:
             continue
         if stop_price > 0 and c <= stop_price:
-            return fill_at(epochs, closes, opens, j, keep_close_on=exit_date)
+            ep, px, at_close = fill_at_with_close_flag(epochs, closes, opens, j, keep_close_on=exit_date)
+            return (ep, px, at_close) if return_at_close else (ep, px)
         if epochs[j] == exit_date:
-            return exit_date, c
+            return (exit_date, c, True) if return_at_close else (exit_date, c)
     for j in range(len(epochs) - 1, -1, -1):
         if epochs[j] <= exit_date and closes[j] is not None:
-            return epochs[j], closes[j]
-    return None, None
+            return (epochs[j], closes[j], True) if return_at_close else (epochs[j], closes[j])
+    return (None, None, False) if return_at_close else (None, None)
 
 
 def walk_forward_exit(
@@ -367,6 +387,7 @@ def walk_forward_exit(
     require_peak_recovery: bool,
     opens: list = None,
     bull_epochs: set = None,
+    return_at_close: bool = False,
 ) -> tuple:
     """Walk forward from entry to find exit via TSL (with optional peak recovery gate).
 
@@ -412,7 +433,8 @@ def walk_forward_exit(
         )
 
     def _exit_at(j):
-        return fill_at(epochs, closes, opens, j)
+        ep, px, at_close = fill_at_with_close_flag(epochs, closes, opens, j)
+        return (ep, px, at_close) if return_at_close else (ep, px)
 
     trail_high = entry_price
 
@@ -448,9 +470,9 @@ def walk_forward_exit(
 
     # No exit trigger found - exit at last available bar
     if len(epochs) > start_idx:
-        return epochs[-1], closes[-1]
+        return (epochs[-1], closes[-1], True) if return_at_close else (epochs[-1], closes[-1])
 
-    return None, None
+    return (None, None, False) if return_at_close else (None, None)
 
 
 def compute_direction_score(df_tick_data: pl.DataFrame, n_day_ma: int = 3) -> dict:

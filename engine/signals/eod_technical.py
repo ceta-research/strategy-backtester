@@ -25,6 +25,7 @@ sweep (~2-3 min/run × 8 ≈ 20 min); not for sweeps with hundreds of configs.
 """
 
 import copy
+import math
 import time
 
 import polars as pl
@@ -272,6 +273,7 @@ class EodTechnicalSignalGenerator:
             flip_exit_epoch = None
             flip_exit_price = None
             flip_exit_volume = 0
+            flip_exit_at_close = False
 
             for j in range(start_idx, len(ed["epochs"])):
                 ep = ed["epochs"][j]
@@ -289,17 +291,19 @@ class EodTechnicalSignalGenerator:
                 # available, else current close (last bar).
                 no = ed["next_opens"][j]
                 ne = ed["next_epochs"][j]
-                if (j + 1 < len(ed["epochs"]) and no is not None and no > 0
+                if (j + 1 < len(ed["epochs"]) and no is not None and math.isfinite(no) and no > 0
                         and ne is not None):
                     flip_exit_epoch = ne
                     flip_exit_price = no
                     flip_exit_volume = ed["next_volumes"][j] or 0
+                    flip_exit_at_close = False
                 else:
                     c = ed["closes"][j]
                     if c is not None:
                         flip_exit_epoch = ep
                         flip_exit_price = c
                         flip_exit_volume = 0
+                        flip_exit_at_close = True
                 break
 
             if (flip_exit_epoch is not None
@@ -310,6 +314,8 @@ class EodTechnicalSignalGenerator:
                 row["exit_price"] = flip_exit_price
                 row["exit_volume"] = flip_exit_volume
                 row["exit_reason"] = "regime_flip"
+                if "exit_at_close" in row or "exit_at_close" in df_orders.columns:
+                    row["exit_at_close"] = flip_exit_at_close
                 flip_count += 1
 
             new_rows.append(row)

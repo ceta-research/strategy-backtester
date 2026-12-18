@@ -289,9 +289,9 @@ class LowPeSignalGenerator:
                         if entry_price is None or entry_price <= 0:
                             continue
 
-                        actual_exit_epoch, actual_exit_price = hold_to_rebalance(
+                        actual_exit_epoch, actual_exit_price, exit_at_close = hold_to_rebalance(
                             epochs, closes, fill_opens(exit_config, opens), entry_idx + 1, exit_date,
-                            entry_price, stop_loss_pct)
+                            entry_price, stop_loss_pct, return_at_close=True)
                         if actual_exit_price is None:
                             continue
 
@@ -308,6 +308,7 @@ class LowPeSignalGenerator:
                             "scanner_config_ids": scanner_ids or "0",
                             "entry_config_ids": str(entry_config["id"]),
                             "exit_config_ids": str(exit_config["id"]),
+                            "exit_at_close": exit_at_close,
                         })
 
         elapsed = round(time.time() - t2, 2)
@@ -321,6 +322,7 @@ class LowPeSignalGenerator:
             "instrument", "entry_epoch", "exit_epoch",
             "entry_price", "exit_price", "entry_volume", "exit_volume",
             "scanner_config_ids", "entry_config_ids", "exit_config_ids",
+            "exit_at_close",
         ]).sort(["instrument", "entry_epoch", "exit_epoch"])
 
         print(f"  Signal gen: {elapsed}s, {df_orders.height} orders")

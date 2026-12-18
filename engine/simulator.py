@@ -44,9 +44,15 @@ def _base_order_value(sim_config, current_account_value, margin_available, max_p
 
 
 def _process_exits(orders, current_positions, current_positions_count, margin_available, trade_log,
-                    slippage_rate=0.0005):
-    """Process all exit orders for a given epoch. Returns updated state."""
+                    slippage_rate=0.0005, skip_close_exits=False):
+    """Process exit orders for a given epoch. Returns updated state.
+
+    When skip_close_exits is True, exits flagged with exit_at_close=True stay open
+    so they don't free position slots or capital before same-day morning entries.
+    """
     for exit_order in orders["exits"]:
+        if skip_close_exits and exit_order.get("exit_at_close"):
+            continue
         order_id = OrderKey.from_order(exit_order)
         if (
             exit_order["instrument"] in current_positions
@@ -220,6 +226,9 @@ def _process_entries(orders, current_positions, current_positions_count, margin_
                 # Propagate exit_reason from order_generator's exit decision
                 # so _process_exits can tag the trade_log row.
                 "exit_reason": entry_order.get("exit_reason", "natural"),
+                # Propagate exit_at_close so close-filled exits settle after
+                # same-day morning entries even under exit_before_entry=True.
+                "exit_at_close": bool(entry_order.get("exit_at_close") or False),
             }
 
             current_positions.setdefault(entry_order["instrument"], {})[order_id] = this_order
@@ -384,10 +393,12 @@ def process(context, df_orders, epoch_wise_instrument_stats, current_snapshot, s
             # sim_config["exit_before_entry"] chooses; config_loader derives its default from the strategy's
             # exit fill (exits first where every exit fills at the next open).
             if exit_before_entry:
-                # Exits first: frees capital + position slots before entries
+                # Exits first: settle open-filled exits to free capital + position slots
+                # before entries. Close-filled exits (exit_at_close=True) stay open until
+                # the post-entry pass so they can't free slots or cash at the morning open.
                 current_positions_count, margin_available = _process_exits(
                     orders, current_positions, current_positions_count, margin_available, trade_log,
-                    slippage_rate=slippage_rate)
+                    slippage_rate=slippage_rate, skip_close_exits=True)
 
                 # Recompute order value with freed capital
                 current_position_value = sum(
@@ -409,7 +420,8 @@ def process(context, df_orders, epoch_wise_instrument_stats, current_snapshot, s
                 config_order_ids, date_orders, slippage_rate=slippage_rate,
                 missing_avg_txn_policy=missing_avg_txn_policy,
                 missing_avg_txn_log=missing_avg_txn_log)
-            # Under exits first, this settles the orders that entered today and exit today.
+            # Settle remaining exits for this epoch (under exit_before_entry=True,
+            # this settles close-filled exits skipped above and same-day entry+exit orders).
             current_positions_count, margin_available = _process_exits(
                 orders, current_positions, current_positions_count, margin_available, trade_log,
                 slippage_rate=slippage_rate)

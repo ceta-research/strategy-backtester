@@ -99,13 +99,14 @@ def walk_exit(d, start_idx, entry_price, peak_price, trailing_stop_pct, max_hold
     """Walk bars from start_idx (the entry bar) and find the exit.
 
     Returns {"exit_epoch", "exit_price", "reason", "trigger_epoch", "trigger_close",
-    "trail_high", "armed", "level"}.
+    "exit_at_close", "trail_high", "armed", "level"}.
     reason is "tsl" | "floor" | "max_hold" | None. When a close-triggered exit fires,
     trigger_epoch and trigger_close record the trigger bar and its close. If it wants the next
     open and there is no usable next bar (live caller on the latest close, or a missing,
     non-finite, or non-positive next_open), exit_epoch and exit_price stay None while reason
-    is set: the sell is pending for tomorrow's open. `level` is the GTT level that would apply
-    to the next session under stop_mode="gtt".
+    is set: the sell is pending for tomorrow's open. `exit_at_close` is True when the exit
+    filled at the trigger bar's close. `level` is the GTT level that would apply to the next
+    session under stop_mode="gtt".
     """
     epochs, closes = d["epochs"], d["closes"]
     opens, lows = d.get("opens"), d.get("lows")
@@ -115,7 +116,7 @@ def walk_exit(d, start_idx, entry_price, peak_price, trailing_stop_pct, max_hold
     level = None
     res = {
         "exit_epoch": None, "exit_price": None, "reason": None,
-        "trigger_epoch": None, "trigger_close": None,
+        "trigger_epoch": None, "trigger_close": None, "exit_at_close": False,
     }
     for j in range(start_idx, len(epochs)):
         c = closes[j]
@@ -126,7 +127,7 @@ def walk_exit(d, start_idx, entry_price, peak_price, trailing_stop_pct, max_hold
             if lo is not None and lo <= level:
                 op = opens[j] if opens is not None else None
                 px = min(op, level) if op is not None and op > 0 else level
-                res.update(exit_epoch=epochs[j], exit_price=px, reason="tsl")
+                res.update(exit_epoch=epochs[j], exit_price=px, reason="tsl", exit_at_close=False)
                 break
         if c > trail_high:
             trail_high = c
@@ -147,9 +148,9 @@ def walk_exit(d, start_idx, entry_price, peak_price, trailing_stop_pct, max_hold
             if exit_fill == "next_open":
                 nep, nop = d["next_epochs"][j], d["next_opens"][j]
                 if nep is not None and nop is not None and math.isfinite(nop) and nop > 0:
-                    res.update(exit_epoch=nep, exit_price=nop)
+                    res.update(exit_epoch=nep, exit_price=nop, exit_at_close=False)
             else:
-                res.update(exit_epoch=epochs[j], exit_price=c)
+                res.update(exit_epoch=epochs[j], exit_price=c, exit_at_close=True)
             break
         if stop_mode == "gtt":
             if armed and trailing_stop_pct > 0:
@@ -289,6 +290,7 @@ class MomentumCascadeSignalGenerator:
                     w = walk_exit(d, start_idx, entry_price, peak_price, trailing_stop_pct,
                                   max_hold_days, **knobs)
                     exit_epoch, exit_price = w["exit_epoch"], w["exit_price"]
+                    exit_at_close = bool(w.get("exit_at_close", False))
 
                     if exit_epoch is None:
                         if w.get("trigger_epoch") is not None:
@@ -296,10 +298,12 @@ class MomentumCascadeSignalGenerator:
                             if tc is not None and math.isfinite(tc) and tc > 0:
                                 exit_epoch = w["trigger_epoch"]
                                 exit_price = tc
+                                exit_at_close = True
                         elif len(d["epochs"]) > start_idx:
                             last_idx = len(d["epochs"]) - 1
                             exit_epoch = d["epochs"][last_idx]
                             exit_price = d["closes"][last_idx]
+                            exit_at_close = True
 
                     if exit_epoch is None or exit_price is None:
                         continue
@@ -318,6 +322,7 @@ class MomentumCascadeSignalGenerator:
                         # Propagated by the simulator into the trade log; "end_of_data" marks
                         # a position still open at the last bar (the live runner's book).
                         "exit_reason": w["reason"] or "end_of_data",
+                        "exit_at_close": exit_at_close,
                     })
 
         entry_elapsed = round(time.time() - t1, 2)
@@ -328,11 +333,14 @@ class MomentumCascadeSignalGenerator:
                 "instrument", "entry_epoch", "exit_epoch",
                 "entry_price", "exit_price", "entry_volume", "exit_volume",
                 "scanner_config_ids", "entry_config_ids", "exit_config_ids", "exit_reason",
+                "exit_at_close",
             ]
             return pl.DataFrame(schema={
-                c: pl.Utf8 if c in ("instrument", "scanner_config_ids",
-                                     "entry_config_ids", "exit_config_ids", "exit_reason")
-                else pl.Float64 for c in column_order
+                c: (pl.Boolean if c == "exit_at_close"
+                    else pl.Utf8 if c in ("instrument", "scanner_config_ids",
+                                          "entry_config_ids", "exit_config_ids", "exit_reason")
+                    else pl.Float64)
+                for c in column_order
             })
 
         df_orders = pl.DataFrame(all_order_rows)
@@ -340,6 +348,7 @@ class MomentumCascadeSignalGenerator:
             "instrument", "entry_epoch", "exit_epoch",
             "entry_price", "exit_price", "entry_volume", "exit_volume",
             "scanner_config_ids", "entry_config_ids", "exit_config_ids", "exit_reason",
+            "exit_at_close",
         ]).sort(["instrument", "entry_epoch", "exit_epoch"])
 
         print(f"  Signal gen: {entry_elapsed}s, {df_orders.height} orders")

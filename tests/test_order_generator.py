@@ -238,6 +238,21 @@ class TestExitVolumeColumn(unittest.TestCase):
         self.assertEqual(orders.height, 1)
         self.assertEqual(orders["exit_volume"].dtype, pl.Float64)
         self.assertIsNone(orders["exit_volume"][0])
+        self.assertEqual(orders["exit_at_close"].dtype, pl.Boolean)
+        self.assertTrue(orders["exit_at_close"][0])
+
+    def test_trailing_stop_open_vs_close_fallback_flag(self):
+        df = _build_tick_data(closes=[100.0, 125.0, 100.0, 98.0], opens=[100.0, 125.0, 100.0, None])
+        util = OrderGenerationUtil(df)
+        _, out = generate_exit_attributes_for_instrument(
+            "NSE:A", {1577836800: {"entry_price": 100.0, "entry_volume": 5.0, "scanner_config_ids": "1",
+                                   "entry_config_ids": "1"}},
+            df, _build_context([{"id": "1", "min_hold_time_days": 0, "trailing_stop_pct": 15}]))
+        util.order_config_mapping = {"NSE:A": out}
+        orders = util.generate_order_df()
+        self.assertEqual(orders.height, 1)
+        self.assertEqual(orders["exit_epoch"][0], 1577836800 + 2 * DAY)
+        self.assertTrue(orders["exit_at_close"][0])
 
 
 if __name__ == "__main__":

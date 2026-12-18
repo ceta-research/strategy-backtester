@@ -248,7 +248,7 @@ class QualityDipTieredSignalGenerator:
                         except ValueError:
                             continue
 
-                        exit_epoch, exit_price = walk_forward_exit(
+                        exit_epoch, exit_price, exit_at_close = walk_forward_exit(
                             ed["epochs"], ed["closes"], start_idx,
                             entry_epoch, entry_price, peak_price,
                             trailing_stop_pct, max_hold_days,
@@ -258,6 +258,7 @@ class QualityDipTieredSignalGenerator:
                             bull_epochs=bull_epochs if (
                                 use_regime and force_exit_on_regime_flip
                             ) else None,
+                            return_at_close=True,
                         )
 
                         if exit_epoch is None or exit_price is None:
@@ -274,6 +275,7 @@ class QualityDipTieredSignalGenerator:
                             "scanner_config_ids": entry["scanner_config_ids"],
                             "entry_config_ids": f"{entry_config['id']}_t{tier_num}",
                             "exit_config_ids": str(exit_config["id"]),
+                            "exit_at_close": exit_at_close,
                         })
 
         entry_elapsed = round(time.time() - t1, 2)
