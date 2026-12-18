@@ -457,7 +457,7 @@ class EnhancedBreakoutSignalGenerator:
                     except ValueError:
                         continue
 
-                    exit_epoch, exit_price = walk_forward_exit(
+                    exit_epoch, exit_price, exit_at_close = walk_forward_exit(
                         ed["epochs"],
                         ed["closes"],
                         start_idx,
@@ -470,6 +470,7 @@ class EnhancedBreakoutSignalGenerator:
                         # so TSL must activate immediately. Audit P0 #10 fix.
                         require_peak_recovery=False,
                         opens=fill_opens(exit_config, ed["opens"]),
+                        return_at_close=True,
                     )
 
                     if exit_epoch is None or exit_price is None:
@@ -488,6 +489,7 @@ class EnhancedBreakoutSignalGenerator:
                         ],
                         "entry_config_ids": str(entry_config["id"]),
                         "exit_config_ids": str(exit_config["id"]),
+                        "exit_at_close": exit_at_close,
                     })
                     orders_this_config += 1
 

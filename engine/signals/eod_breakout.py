@@ -481,6 +481,7 @@ class EodBreakoutSignalGenerator:
                     # When regime is active AND force_exit_on_regime_flip is
                     # set, also exit on the first bar where the regime turns
                     # bearish (epoch not in bull_epochs).
+                    exit_meta = {}
                     exit_epoch, exit_price, exit_reason = _walk_forward_tsl(
                         ed["epochs"], ed["closes"], ed["opens"],
                         ed["next_opens"], ed["next_epochs"],
@@ -493,6 +494,7 @@ class EodBreakoutSignalGenerator:
                         tsl_tighten_after_pct=exit_config.get(
                             "tsl_tighten_after_pct", 999.0),
                         tsl_tight_pct=exit_config.get("tsl_tight_pct", 0.0),
+                        exit_meta=exit_meta,
                     )
 
                     if exit_epoch is None or exit_price is None:
@@ -515,6 +517,7 @@ class EodBreakoutSignalGenerator:
                         # (2026-04-28) — the audit's exit_reason was already
                         # informative; this just plumbs it through.
                         "exit_reason": exit_reason,
+                        "exit_at_close": bool(exit_meta.get("exit_at_close", False)),
                     })
                     orders_this_config += 1
 
@@ -618,7 +621,8 @@ def _walk_forward_tsl(epochs, closes, opens, next_opens, next_epochs,
                       bull_epochs=None,
                       entry_price=0.0,
                       tsl_tighten_after_pct=999.0,
-                      tsl_tight_pct=0.0):
+                      tsl_tight_pct=0.0,
+                      exit_meta=None):
     """Walk forward from entry to find TSL exit, matching ATO_Simulator logic.
 
     TSL: exit at next-day open when drawdown from max price > trailing_stop_pct.
@@ -655,6 +659,8 @@ def _walk_forward_tsl(epochs, closes, opens, next_opens, next_epochs,
         # triggered on positive gaps, booking losses on days the stock rallied).
         decision = anomalous_drop(c, last_close, PRICE_DROP_THRESHOLD, epochs[j])
         if decision is not None:
+            if exit_meta is not None:
+                exit_meta["exit_at_close"] = True
             return decision.exit_epoch, decision.exit_price, "anomalous_drop"
 
         max_price = max(max_price, c)
@@ -662,6 +668,8 @@ def _walk_forward_tsl(epochs, closes, opens, next_opens, next_epochs,
 
         # Last bar: exit at close
         if epochs[j] == last_epoch:
+            if exit_meta is not None:
+                exit_meta["exit_at_close"] = True
             return epochs[j], c, "end_of_data"
 
         # Min hold time check
@@ -674,8 +682,12 @@ def _walk_forward_tsl(epochs, closes, opens, next_opens, next_epochs,
             if j + 1 < len(epochs):
                 next_open = next_opens[j]
                 next_ep = next_epochs[j]
-                if next_open is not None and next_open > 0 and next_ep is not None:
+                if next_open is not None and math.isfinite(next_open) and next_open > 0 and next_ep is not None:
+                    if exit_meta is not None:
+                        exit_meta["exit_at_close"] = False
                     return next_ep, next_open, "regime_flip"
+            if exit_meta is not None:
+                exit_meta["exit_at_close"] = True
             return epochs[j], c, "regime_flip"
 
         # TSL check — adaptive: tighten once MFE exceeds threshold.
@@ -692,14 +704,20 @@ def _walk_forward_tsl(epochs, closes, opens, next_opens, next_epochs,
                 if j + 1 < len(epochs):
                     next_open = next_opens[j]
                     next_ep = next_epochs[j]
-                    if next_open is not None and next_open > 0 and next_ep is not None:
+                    if next_open is not None and math.isfinite(next_open) and next_open > 0 and next_ep is not None:
+                        if exit_meta is not None:
+                            exit_meta["exit_at_close"] = False
                         return next_ep, next_open, "trailing_stop"
+                if exit_meta is not None:
+                    exit_meta["exit_at_close"] = True
                 return epochs[j], c, "trailing_stop"
 
         last_close = c
 
     # No exit trigger - exit at last bar close
     if len(epochs) > start_idx:
+        if exit_meta is not None:
+            exit_meta["exit_at_close"] = True
         return epochs[-1], closes[-1], "end_of_data"
     return None, None, None
 

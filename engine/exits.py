@@ -28,6 +28,7 @@ on these for simpler call sites, but is not required by the P0 fixes.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Optional
 
@@ -49,6 +50,7 @@ class ExitDecision:
     reason: str
     exit_price: float
     exit_epoch: int
+    exit_at_close: bool = False
 
 
 # ── Anomalous gap (signed) ───────────────────────────────────────────────
@@ -77,6 +79,7 @@ def anomalous_drop(close_price: float, last_close: float,
             reason="anomalous_drop",
             exit_price=last_close * ANOMALOUS_DROP_EXIT_PRICE_HAIRCUT,
             exit_epoch=this_epoch,
+            exit_at_close=True,
         )
     return None
 
@@ -88,7 +91,7 @@ def end_of_data(this_epoch: int, last_epoch: int,
     """Final bar: force-close at the close price."""
     if this_epoch == last_epoch:
         return ExitDecision(reason="end_of_data", exit_price=close_price,
-                            exit_epoch=this_epoch)
+                            exit_epoch=this_epoch, exit_at_close=True)
     return None
 
 
@@ -117,7 +120,7 @@ def max_hold_reached(this_epoch: int, entry_epoch: int,
     hold_days = (this_epoch - entry_epoch) / 86400
     if hold_days >= max_hold_days:
         return ExitDecision(reason="max_hold", exit_price=close_price,
-                            exit_epoch=this_epoch)
+                            exit_epoch=this_epoch, exit_at_close=True)
     return None
 
 
@@ -160,11 +163,11 @@ def trailing_stop(close_price: float, max_price_since_entry: float,
     drawdown_pct = (max_price_since_entry - close_price) * 100.0 / max_price_since_entry
     if drawdown_pct <= effective_tsl:
         return None
-    if next_open is not None and next_open > 0:
+    if next_epoch is not None and next_open is not None and math.isfinite(next_open) and next_open > 0:
         return ExitDecision(reason="trailing_stop", exit_price=next_open,
-                            exit_epoch=next_epoch)
+                            exit_epoch=next_epoch, exit_at_close=False)
     return ExitDecision(reason="trailing_stop", exit_price=close_price,
-                        exit_epoch=this_epoch)
+                        exit_epoch=this_epoch, exit_at_close=True)
 
 
 # NOTE: A `PeakRecoveryGate` class was drafted here during the Layer 4

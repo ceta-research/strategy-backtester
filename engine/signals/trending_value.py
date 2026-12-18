@@ -22,7 +22,7 @@ from engine.config_loader import (
     get_exit_config_iterator,
 )
 from engine.signals.base import (
-    exit_fill_param, fill_at, fill_opens, fundamentals_lag, register_strategy, run_scanner,
+    exit_fill_param, fill_at_with_close_flag, fill_opens, fundamentals_lag, register_strategy, run_scanner,
 )
 from engine.signals.factor_composite import (
     fetch_fundamentals,
@@ -377,12 +377,12 @@ class TrendingValueSignalGenerator:
                             if hold_days >= min_hold_days:
                                 stop = pos["highest_close"] * (1 - trailing_stop_pct)
                                 if c <= stop:
-                                    stopped_out.append((inst, *fill_at(
+                                    stopped_out.append((inst, *fill_at_with_close_flag(
                                         daily["epochs"], daily["closes"], fill_opens(exit_config, daily["opens"]), j,
                                         keep_close_on=reb_epoch)))
                                     break
 
-                    for inst, exit_ep, exit_px in stopped_out:
+                    for inst, exit_ep, exit_px, exit_at_close in stopped_out:
                         pos = held.pop(inst)
                         scanner_ids = uid_to_signals.get(f"{inst}:{pos['reb_epoch']}") or "0"
                         orders_this_config.append({
@@ -396,6 +396,7 @@ class TrendingValueSignalGenerator:
                             "scanner_config_ids": scanner_ids,
                             "entry_config_ids": str(entry_config["id"]),
                             "exit_config_ids": str(exit_config["id"]),
+                            "exit_at_close": exit_at_close,
                         })
 
                     # --- Rebalance exit: stocks out of top-N and past min hold ---
@@ -425,6 +426,7 @@ class TrendingValueSignalGenerator:
                             "scanner_config_ids": scanner_ids,
                             "entry_config_ids": str(entry_config["id"]),
                             "exit_config_ids": str(exit_config["id"]),
+                            "exit_at_close": True,
                         })
 
                     # --- Entry: new positions only ---
@@ -456,6 +458,7 @@ class TrendingValueSignalGenerator:
                     last_reb = rebalance_epochs[-1] if rebalance_epochs else start_epoch
                     exit_ep = None
                     exit_px = None
+                    exit_at_close = True
 
                     for j, ep in enumerate(daily["epochs"]):
                         if ep <= last_reb:
@@ -473,12 +476,14 @@ class TrendingValueSignalGenerator:
                         if hold_days >= min_hold_days:
                             stop = pos["highest_close"] * (1 - trailing_stop_pct)
                             if c <= stop:
-                                exit_ep, exit_px = fill_at(daily["epochs"], daily["closes"],
-                                                           fill_opens(exit_config, daily["opens"]), j)
+                                exit_ep, exit_px, exit_at_close = fill_at_with_close_flag(
+                                    daily["epochs"], daily["closes"],
+                                    fill_opens(exit_config, daily["opens"]), j)
                                 break
 
                         exit_ep = ep
                         exit_px = c  # update to latest
+                        exit_at_close = True
 
                     if exit_ep is None or exit_px is None:
                         # Use last available price
@@ -486,6 +491,7 @@ class TrendingValueSignalGenerator:
                             if daily["closes"][j] is not None:
                                 exit_ep = daily["epochs"][j]
                                 exit_px = daily["closes"][j]
+                                exit_at_close = True
                                 break
 
                     if exit_ep and exit_px:
@@ -501,6 +507,7 @@ class TrendingValueSignalGenerator:
                             "scanner_config_ids": scanner_ids,
                             "entry_config_ids": str(entry_config["id"]),
                             "exit_config_ids": str(exit_config["id"]),
+                            "exit_at_close": exit_at_close,
                         })
 
                 all_order_rows.extend(orders_this_config)
@@ -518,6 +525,7 @@ class TrendingValueSignalGenerator:
             "instrument", "entry_epoch", "exit_epoch",
             "entry_price", "exit_price", "entry_volume", "exit_volume",
             "scanner_config_ids", "entry_config_ids", "exit_config_ids",
+            "exit_at_close",
         ]).sort(["instrument", "entry_epoch", "exit_epoch"])
 
         print(f"  Signal gen: {elapsed}s, {df_orders.height} orders total")

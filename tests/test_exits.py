@@ -33,6 +33,7 @@ class TestAnomalousDropSigned(unittest.TestCase):
         self.assertIsNotNone(d)
         self.assertEqual(d.reason, "anomalous_drop")
         self.assertAlmostEqual(d.exit_price, 80.0)  # 80% of 100
+        self.assertTrue(d.exit_at_close)
 
     def test_positive_gap_does_not_fire(self):
         """THE P0 #8 lock-in: +25% gap-up must NOT book a loss."""
@@ -168,14 +169,23 @@ class TestTrailingStop(unittest.TestCase):
         self.assertIsNotNone(d)
         self.assertEqual(d.exit_epoch, 2000)
         self.assertEqual(d.exit_price, 95.0)
+        self.assertFalse(d.exit_at_close)
 
     def test_falls_back_to_close_when_no_next_open(self):
+        for bad_open in (None, 0.0, -1.0, float("nan"), float("inf")):
+            d = trailing_stop(close_price=94.0, max_price_since_entry=100.0,
+                              trailing_stop_pct=5.0, next_epoch=2000,
+                              next_open=bad_open, this_epoch=1000)
+            self.assertIsNotNone(d)
+            self.assertEqual(d.exit_epoch, 1000)
+            self.assertEqual(d.exit_price, 94.0)
+            self.assertTrue(d.exit_at_close)
+        # Missing next_epoch also falls back to close.
         d = trailing_stop(close_price=94.0, max_price_since_entry=100.0,
-                          trailing_stop_pct=5.0, next_epoch=2000,
-                          next_open=None, this_epoch=1000)
+                          trailing_stop_pct=5.0, next_epoch=None,
+                          next_open=95.0, this_epoch=1000)
         self.assertIsNotNone(d)
-        self.assertEqual(d.exit_epoch, 1000)
-        self.assertEqual(d.exit_price, 94.0)
+        self.assertEqual((d.exit_epoch, d.exit_price, d.exit_at_close), (1000, 94.0, True))
 
     def test_zero_threshold_disabled(self):
         d = trailing_stop(close_price=50.0, max_price_since_entry=100.0,

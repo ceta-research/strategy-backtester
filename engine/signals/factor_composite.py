@@ -562,9 +562,9 @@ class FactorCompositeSignalGenerator:
                             continue
 
                         # The stop is checked from the entry bar's close on.
-                        actual_exit_epoch, actual_exit_price = hold_to_rebalance(
+                        actual_exit_epoch, actual_exit_price, exit_at_close = hold_to_rebalance(
                             epochs, closes, fill_opens(exit_config, daily["opens"]), entry_idx, exit_date,
-                            entry_price, stop_loss_pct)
+                            entry_price, stop_loss_pct, return_at_close=True)
                         if actual_exit_price is None:
                             continue
 
@@ -581,6 +581,7 @@ class FactorCompositeSignalGenerator:
                             "scanner_config_ids": scanner_ids or "0",
                             "entry_config_ids": str(entry_config["id"]),
                             "exit_config_ids": str(exit_config["id"]),
+                            "exit_at_close": exit_at_close,
                         })
 
         elapsed = round(time.time() - t2, 2)
@@ -594,6 +595,7 @@ class FactorCompositeSignalGenerator:
             "instrument", "entry_epoch", "exit_epoch",
             "entry_price", "exit_price", "entry_volume", "exit_volume",
             "scanner_config_ids", "entry_config_ids", "exit_config_ids",
+            "exit_at_close",
         ]).sort(["instrument", "entry_epoch", "exit_epoch"])
 
         print(f"  Signal gen: {elapsed}s, {df_orders.height} orders")
@@ -628,10 +630,13 @@ def _empty_orders() -> pl.DataFrame:
         "instrument", "entry_epoch", "exit_epoch",
         "entry_price", "exit_price", "entry_volume", "exit_volume",
         "scanner_config_ids", "entry_config_ids", "exit_config_ids",
+        "exit_at_close",
     ]
     return pl.DataFrame(schema={
-        c: pl.Utf8 if c in ("instrument", "scanner_config_ids", "entry_config_ids", "exit_config_ids")
-        else pl.Float64 for c in column_order
+        c: (pl.Boolean if c == "exit_at_close"
+            else pl.Utf8 if c in ("instrument", "scanner_config_ids", "entry_config_ids", "exit_config_ids")
+            else pl.Float64)
+        for c in column_order
     })
 
 

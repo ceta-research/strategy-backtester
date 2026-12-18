@@ -180,9 +180,10 @@ class OrderGenerationUtil:
             for entry_epoch, exit_data in entry_data.items():
                 if not isinstance(exit_data, dict):
                     continue
-                for exit_epoch, config in exit_data.items():
+                for exit_key, config in exit_data.items():
                     if not isinstance(config, dict):
                         continue
+                    exit_epoch = exit_key[0] if isinstance(exit_key, tuple) else exit_key
                     rows.append({
                         "instrument": instrument,
                         "entry_epoch": entry_epoch,
@@ -197,13 +198,15 @@ class OrderGenerationUtil:
             "instrument", "entry_epoch", "exit_epoch",
             "entry_price", "exit_price", "entry_volume", "exit_volume",
             "scanner_config_ids", "entry_config_ids", "exit_config_ids",
-            "exit_reason",
+            "exit_reason", "exit_at_close",
         ]
         utf8_cols = {"instrument", "scanner_config_ids", "entry_config_ids",
                      "exit_config_ids", "exit_reason"}
         if not rows:
             return pl.DataFrame(schema={
-                c: pl.Utf8 if c in utf8_cols else pl.Float64
+                c: (pl.Boolean if c == "exit_at_close"
+                    else pl.Utf8 if c in utf8_cols
+                    else pl.Float64)
                 for c in column_order
             })
         df = pl.DataFrame(rows, schema_overrides={"exit_volume": pl.Float64})  # null on a last-bar exit
@@ -214,8 +217,12 @@ class OrderGenerationUtil:
             df = df.with_columns(pl.lit("natural").alias("exit_reason"))
         else:
             df = df.with_columns(pl.col("exit_reason").fill_null("natural"))
+        if "exit_at_close" not in df.columns:
+            df = df.with_columns(pl.lit(False).alias("exit_at_close"))
+        else:
+            df = df.with_columns(pl.col("exit_at_close").cast(pl.Boolean).fill_null(False))
         df = df.select(column_order)
-        df = df.sort(["instrument", "entry_epoch", "exit_epoch"])
+        df = df.sort(["instrument", "entry_epoch", "exit_epoch", "exit_at_close"])
         return df
 
     def generate_exit_attributes(self, context: dict):
@@ -360,31 +367,34 @@ def _record_exit(instrument_order_config, entry_epoch, order_attributes,
                  decision, exit_config_id, next_volume=None):
     """Merge an exit decision into instrument_order_config[entry_epoch].
 
-    If an exit row already exists at this decision's epoch, append the
-    exit_config_id to its comma-separated list. Otherwise clone
-    order_attributes and populate with the decision's exit price/volume.
+    If an exit row already exists at this decision's epoch with the same
+    settlement timing (`exit_at_close`), append the exit_config_id to its
+    comma-separated list. When another config exits on the same epoch with
+    different settlement timing (e.g. an open fill from day j-1 vs a close
+    fallback on day j), keep a separate row under `(exit_epoch, exit_at_close)`
+    so neither config inherits the other's price or settlement flag.
     """
-    existing = instrument_order_config[entry_epoch].get(decision.exit_epoch)
+    at_close = bool(decision.exit_at_close)
+    key = decision.exit_epoch
+    existing = instrument_order_config[entry_epoch].get(key)
+    if existing is not None and bool(existing.get("exit_at_close", False)) != at_close:
+        key = (decision.exit_epoch, at_close)
+        existing = instrument_order_config[entry_epoch].get(key)
     if existing is not None:
         existing["exit_config_ids"] = (
             f"{existing['exit_config_ids']},{exit_config_id}"
         )
-        # First-decision-wins on exit_price / exit_reason; later-arriving
-        # exit_configs at the same epoch only append their id.
-        # NOTE (Decision 3 nuance, code review 2026-04-21): within a single
-        # exit_config's per-bar iteration, anomalous_drop is checked before
-        # end_of_data before trailing_stop, so the more authoritative
-        # decision wins. ACROSS exit_configs at the same epoch, however, the
-        # winner is whichever config's iteration happened first in
-        # `get_exit_config_iterator(context)` order — not a priority order.
-        # A future change may want to sort decisions by reason priority.
+        # First-decision-wins on exit_price / exit_reason within the same
+        # settlement timing; later-arriving exit_configs at the same epoch and
+        # timing only append their id.
         return
     attrs = copy.deepcopy(order_attributes)
     attrs["exit_price"] = decision.exit_price
     attrs["exit_volume"] = next_volume
     attrs["exit_config_ids"] = f"{exit_config_id}"
     attrs["exit_reason"] = decision.reason
-    instrument_order_config[entry_epoch][decision.exit_epoch] = attrs
+    attrs["exit_at_close"] = at_close
+    instrument_order_config[entry_epoch][key] = attrs
 
 
 def process(context: dict, df_tick_data_original: pl.DataFrame) -> pl.DataFrame:
@@ -453,9 +463,10 @@ def process(context: dict, df_tick_data_original: pl.DataFrame) -> pl.DataFrame:
             for entry_epoch, exits in entries.items():
                 if not isinstance(exits, dict):
                     continue
-                for exit_epoch, attrs in exits.items():
+                for exit_key, attrs in exits.items():
                     if not isinstance(attrs, dict):
                         continue
+                    exit_epoch = exit_key[0] if isinstance(exit_key, tuple) else exit_key
                     entry_config_ids = attrs.get("entry_config_ids", "")
                     # entry_config_ids may be a comma-separated list. Take
                     # the first id for at-entry-context lookup; the same

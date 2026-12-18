@@ -16,6 +16,7 @@ from engine.signals.momentum_cascade import (  # noqa: E402
     exit_knobs,
     walk_exit,
 )
+from engine.simulator import process as sim_process  # noqa: E402
 from tests.synth import day, generate  # noqa: E402
 
 DEFAULT_KNOBS = {
@@ -29,6 +30,7 @@ ORDER_COLUMNS = [
     "instrument", "entry_epoch", "exit_epoch",
     "entry_price", "exit_price", "entry_volume", "exit_volume",
     "scanner_config_ids", "entry_config_ids", "exit_config_ids", "exit_reason",
+    "exit_at_close",
 ]
 
 SHORT_ENTRY = {
@@ -249,13 +251,13 @@ def test_walk_exit_fill_close_vs_next_open():
     at_close = walk_exit(d, 0, 100.0, 100.0, 0.10, 0, **_knobs(exit_fill="close"))
     assert at_close == {
         "exit_epoch": day(2), "exit_price": 99.0, "reason": "tsl",
-        "trigger_epoch": day(2), "trigger_close": 99.0,
+        "trigger_epoch": day(2), "trigger_close": 99.0, "exit_at_close": True,
         "trail_high": 110.0, "armed": True, "level": None,
     }
     at_open = walk_exit(d, 0, 100.0, 100.0, 0.10, 0, **_knobs(exit_fill="next_open"))
     assert at_open == {
         "exit_epoch": day(3), "exit_price": 97.0, "reason": "tsl",
-        "trigger_epoch": day(2), "trigger_close": 99.0,
+        "trigger_epoch": day(2), "trigger_close": 99.0, "exit_at_close": False,
         "trail_high": 110.0, "armed": True, "level": None,
     }
     # Just above the 10% threshold stays open.
@@ -297,7 +299,7 @@ def test_walk_exit_max_hold_precedence_fill_and_start_idx():
     at_open = walk_exit(d, 2, 100.0, 100.0, 0.10, 2, **_knobs(exit_fill="next_open"))
     assert at_open == {
         "exit_epoch": day(5), "exit_price": 79.0, "reason": "max_hold",
-        "trigger_epoch": day(4), "trigger_close": 80.0,
+        "trigger_epoch": day(4), "trigger_close": 80.0, "exit_at_close": False,
         "trail_high": 101.0, "armed": True, "level": None,
     }
     at_close = walk_exit(d, 2, 100.0, 100.0, 0.10, 2, **_knobs(exit_fill="close"))
@@ -339,7 +341,7 @@ def test_walk_exit_trail_from_entry_false_waits_for_peak_price():
     res = walk_exit(d, 0, 100.0, 120.0, 0.10, 0, **_knobs(exit_fill="close", trail_from_entry=False))
     assert res == {
         "exit_epoch": day(3), "exit_price": 108.0, "reason": "tsl",
-        "trigger_epoch": day(3), "trigger_close": 108.0,
+        "trigger_epoch": day(3), "trigger_close": 108.0, "exit_at_close": True,
         "trail_high": 120.0, "armed": True, "level": None,
     }
     d_unarmed = _walk_data([110.0, 85.0, 70.0])
@@ -353,7 +355,7 @@ def test_walk_exit_trail_from_entry_true_arms_immediately_and_trails_up():
     res_entry = walk_exit(d_entry, 0, 100.0, 120.0, 0.10, 0, **_knobs(exit_fill="next_open", trail_from_entry=True))
     assert res_entry == {
         "exit_epoch": day(1), "exit_price": 91.0, "reason": "tsl",
-        "trigger_epoch": day(0), "trigger_close": 90.0,
+        "trigger_epoch": day(0), "trigger_close": 90.0, "exit_at_close": False,
         "trail_high": 100.0, "armed": True, "level": None,
     }
     # Rises to 110 (still below peak_price=120) then pulls back 10% to 99 (above entry's 90).
@@ -373,7 +375,7 @@ def test_walk_exit_initial_stop_floor_before_arming_only():
     at_close = walk_exit(d_hit, 0, 100.0, 120.0, 0.10, 0, **_knobs(exit_fill="close", initial_stop_pct=0.08))
     assert at_close == {
         "exit_epoch": day(1), "exit_price": 92.0, "reason": "floor",
-        "trigger_epoch": day(1), "trigger_close": 92.0,
+        "trigger_epoch": day(1), "trigger_close": 92.0, "exit_at_close": True,
         "trail_high": 100.0, "armed": False, "level": None,
     }
     at_open = walk_exit(d_hit, 0, 100.0, 120.0, 0.10, 0, **_knobs(exit_fill="next_open", initial_stop_pct=0.08))
@@ -392,7 +394,7 @@ def test_walk_exit_initial_stop_floor_before_arming_only():
     lifecycle = walk_exit(d_lifecycle, 0, 100.0, 110.0, 0.20, 0, **_knobs(exit_fill="close", initial_stop_pct=0.05))
     assert lifecycle == {
         "exit_epoch": day(4), "exit_price": 87.0, "reason": "tsl",
-        "trigger_epoch": day(4), "trigger_close": 87.0,
+        "trigger_epoch": day(4), "trigger_close": 87.0, "exit_at_close": True,
         "trail_high": 110.0, "armed": True, "level": None,
     }
 
@@ -414,7 +416,7 @@ def test_walk_exit_gtt_intraday_breach_and_entry_bar_guard():
     res = walk_exit(d, 0, 100.0, 100.0, 0.10, 0, **_knobs(stop_mode="gtt", exit_fill="next_open"))
     assert res == {
         "exit_epoch": day(2), "exit_price": 90.0, "reason": "tsl",
-        "trigger_epoch": None, "trigger_close": None,
+        "trigger_epoch": None, "trigger_close": None, "exit_at_close": False,
         "trail_high": 100.0, "armed": True, "level": 90.0,
     }
     # Close mode does not trigger on the intraday breach.
@@ -471,7 +473,7 @@ def test_walk_exit_gtt_ratchet_never_lowers():
     )
     assert res_floor == {
         "exit_epoch": day(2), "exit_price": 95.0, "reason": "tsl",
-        "trigger_epoch": None, "trigger_close": None,
+        "trigger_epoch": None, "trigger_close": None, "exit_at_close": False,
         "trail_high": 100.0, "armed": True, "level": 95.0,
     }
 
@@ -543,7 +545,7 @@ def test_generate_orders_default_config_pinned():
             "entry_price": 126.0, "exit_price": 108.0,
             "entry_volume": 1_500_000.0, "exit_volume": 0,
             "scanner_config_ids": "1", "entry_config_ids": "1", "exit_config_ids": "1",
-            "exit_reason": "tsl",
+            "exit_reason": "tsl", "exit_at_close": False,
         },
         {
             "instrument": "NSE:INTRADAY",
@@ -551,7 +553,7 @@ def test_generate_orders_default_config_pinned():
             "entry_price": 126.0, "exit_price": 121.0,
             "entry_volume": 1_100_000.0, "exit_volume": 0,
             "scanner_config_ids": "1", "entry_config_ids": "1", "exit_config_ids": "1",
-            "exit_reason": "end_of_data",
+            "exit_reason": "end_of_data", "exit_at_close": True,
         },
         {
             "instrument": "NSE:UNARMED",
@@ -559,7 +561,7 @@ def test_generate_orders_default_config_pinned():
             "entry_price": 120.0, "exit_price": 92.0,
             "entry_volume": 1_200_000.0, "exit_volume": 0,
             "scanner_config_ids": "1", "entry_config_ids": "1", "exit_config_ids": "1",
-            "exit_reason": "end_of_data",
+            "exit_reason": "end_of_data", "exit_at_close": True,
         },
     ]
 
@@ -571,7 +573,8 @@ def test_generate_orders_empty_schema():
         assert orders.height == 0
         assert orders.columns == ORDER_COLUMNS
         for col in ORDER_COLUMNS:
-            assert orders.schema[col] == (pl.Utf8 if col in str_cols else pl.Float64)
+            expected = pl.Boolean if col == "exit_at_close" else (pl.Utf8 if col in str_cols else pl.Float64)
+            assert orders.schema[col] == expected
 
 
 def test_generate_orders_skips_pre_start_and_non_positive_entry_open():
@@ -656,7 +659,9 @@ def test_generate_orders_fallback_on_unusable_next_open(bad_open, reason, exit_c
     rows = generate(_short_cfg(14, 19, exit_cfg), df).to_dicts()
     assert len(rows) == 1
     r = rows[0]
-    assert (r["exit_epoch"], r["exit_price"], r["exit_reason"]) == (day(16), expected_close, reason)
+    assert (r["exit_epoch"], r["exit_price"], r["exit_reason"], r["exit_at_close"]) == (
+        day(16), expected_close, reason, True,
+    )
 
 
 def test_generate_orders_mid_series_valid_next_open_and_untriggered_end_of_data():
@@ -681,9 +686,13 @@ def test_generate_orders_mid_series_valid_next_open_and_untriggered_end_of_data(
     rows = {r["instrument"]: r for r in generate(_short_cfg(14, 19), df).to_dicts()}
     assert set(rows) == {"NSE:TRIGGERED", "NSE:HELD"}
     trig = rows["NSE:TRIGGERED"]
-    assert (trig["exit_epoch"], trig["exit_price"], trig["exit_reason"]) == (day(17), 108.0, "tsl")
+    assert (trig["exit_epoch"], trig["exit_price"], trig["exit_reason"], trig["exit_at_close"]) == (
+        day(17), 108.0, "tsl", False,
+    )
     held = rows["NSE:HELD"]
-    assert (held["exit_epoch"], held["exit_price"], held["exit_reason"]) == (day(18), 121.0, "end_of_data")
+    assert (held["exit_epoch"], held["exit_price"], held["exit_reason"], held["exit_at_close"]) == (
+        day(18), 121.0, "end_of_data", True,
+    )
 
 
 @pytest.mark.parametrize("bad_close", [float("nan"), float("inf"), 0.0, -10.0])
@@ -702,3 +711,76 @@ def test_generate_orders_drops_unusable_trigger_close_on_next_open_fallback(bad_
     }, n_days=20)
     orders = generate(_short_cfg(14, 19, {"max_hold_days": [1]}), df)
     assert orders.height == 0
+
+
+@pytest.mark.parametrize("day17_open,expect_at_close,expect_exit_day,expect_exit_px", [
+    (108.0, False, 17, 108.0),
+    (None, True, 16, 110.0),
+    (0.0, True, 16, 110.0),
+    (float("nan"), True, 16, 110.0),
+])
+def test_close_fallback_does_not_free_slot_for_same_day_entry_in_simulator(
+    day17_open, expect_at_close, expect_exit_day, expect_exit_px
+):
+    # Constrained 1-position portfolio with exit_before_entry=True (the momentum_cascade default).
+    # A enters on day 15 open and triggers a close TSL exit on day 16 (close=110 <= 126*0.88).
+    # B generates an entry signal on day 15 close -> enters on day 16 open.
+    # C generates an entry signal on day 16 close -> enters on day 17 open.
+    # Changing A's day 17 open from 108.0 to None/0/NaN moves A's fill back to day 16 close
+    # (exit_at_close=True), and must NOT allow B to take the slot at day 16 open.
+    df = _frame({
+        "A": {
+            14: {"open": 100.0, "close": 125.0},
+            15: {"open": 126.0, "close": 125.0},
+            16: {"open": 124.0, "close": 110.0},
+            17: {"open": day17_open, "close": 112.0},
+            18: {"open": 112.0, "close": 113.0},
+            19: {"open": 113.0, "close": 114.0},
+        },
+        "B": {
+            15: {"open": 100.0, "close": 125.0},
+            16: {"open": 126.0, "close": 125.0},
+            17: {"open": 126.0, "close": 126.0},
+            18: {"open": 126.0, "close": 126.0},
+            19: {"open": 126.0, "close": 126.0},
+        },
+        "C": {
+            16: {"open": 100.0, "close": 125.0},
+            17: {"open": 126.0, "close": 125.0},
+            18: {"open": 126.0, "close": 126.0},
+            19: {"open": 126.0, "close": 126.0},
+        },
+    }, n_days=20)
+    orders = generate(_short_cfg(14, 19), df)
+    by_inst = {r["instrument"]: r for r in orders.to_dicts()}
+    assert set(by_inst) == {"NSE:A", "NSE:B", "NSE:C"}
+    assert (by_inst["NSE:A"]["exit_epoch"], by_inst["NSE:A"]["exit_price"],
+            by_inst["NSE:A"]["exit_at_close"]) == (day(expect_exit_day), expect_exit_px, expect_at_close)
+    assert by_inst["NSE:B"]["entry_epoch"] == day(16)
+    assert by_inst["NSE:C"]["entry_epoch"] == day(17)
+
+    stats = {}
+    for row in df.to_dicts():
+        stats.setdefault(row["date_epoch"], {})[row["instrument"]] = {
+            "close": row["close"], "avg_txn": 1_000_000_000.0,
+        }
+    context = {
+        "start_margin": 1_000_000.0,
+        "start_epoch": day(14),
+        "end_epoch": day(19),
+        "slippage_rate": 0.0,
+    }
+    sim_cfg = {
+        "max_positions": 1,
+        "max_positions_per_instrument": 1,
+        "exit_before_entry": True,
+        "order_value": {"type": "fixed", "value": 100_000.0},
+    }
+    *_, trade_log = sim_process(context, orders, stats, {}, sim_cfg, "constrained_mc")
+    traded = [t["instrument"] for t in trade_log]
+    assert "NSE:B" not in traded, f"B must not enter on day 16 open (got {traded})"
+    # A always enters on day 15 and exits as expected; C enters on day 17 open in both cases
+    # (either after A's day 16 close fallback or after A's day 17 open exit under exit_before_entry=True).
+    assert traded == ["NSE:A", "NSE:C"]
+    assert (trade_log[0]["exit_epoch"], trade_log[0]["exit_price"]) == (day(expect_exit_day), expect_exit_px)
+    assert trade_log[1]["entry_epoch"] == day(17)
