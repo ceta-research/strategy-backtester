@@ -102,10 +102,10 @@ def walk_exit(d, start_idx, entry_price, peak_price, trailing_stop_pct, max_hold
     "trail_high", "armed", "level"}.
     reason is "tsl" | "floor" | "max_hold" | None. When a close-triggered exit fires,
     trigger_epoch and trigger_close record the trigger bar and its close. If it wants the next
-    open and there is no usable next bar (live caller on the latest close, or a missing or
-    non-positive next_open), exit_epoch and exit_price stay None while reason is set: the sell
-    is pending for tomorrow's open. `level` is the GTT level that would apply to the next
-    session under stop_mode="gtt".
+    open and there is no usable next bar (live caller on the latest close, or a missing,
+    non-finite, or non-positive next_open), exit_epoch and exit_price stay None while reason
+    is set: the sell is pending for tomorrow's open. `level` is the GTT level that would apply
+    to the next session under stop_mode="gtt".
     """
     epochs, closes = d["epochs"], d["closes"]
     opens, lows = d.get("opens"), d.get("lows")
