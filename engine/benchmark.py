@@ -43,6 +43,7 @@ TABLE = {"nse_charting": "nse.nse_charting_day", "nse_charting_repaired": "nse.n
          "bhavcopy": "nse.nse_bhavcopy_historical", "cr": "fmp.stock_eod"}
 INDEX_TABLE = "fmp.index_prices_daily"
 EXCHANGE_CURRENCY = {"NSE": "INR", "BSE": "INR", "NASDAQ": "USD", "NYSE": "USD", "AMEX": "USD", "US": "USD"}
+US_PROFILE_EXCHANGES = ("AMEX", "NASDAQ", "NYSE")
 _CURRENCY = re.compile(r"[A-Z]{3}")
 
 DIVIDENDS = {
@@ -80,6 +81,11 @@ WHERE symbol LIKE '%{suffix}' AND dateEpoch >= {lo} AND dateEpoch <= {hi} GROUP 
 }
 CALENDAR_SQL["nse_charting_repaired"] = CALENDAR_SQL["nse_charting"]
 
+CR_US_CALENDAR_SQL = """SELECT CAST(e.dateEpoch AS BIGINT) AS epoch, COUNT(*) AS n
+FROM fmp.stock_eod e JOIN fmp.profile p ON e.symbol = p.symbol
+WHERE p.exchange IN ({exchanges}) AND e.dateEpoch >= {lo} AND e.dateEpoch <= {hi}
+GROUP BY 1"""
+
 
 def _priced(df):
     """Bars with a positive close: a value is a ratio of closes."""
@@ -101,15 +107,28 @@ def sessions(counts):
                   .filter(pl.col("n") >= SESSION_SHARE * pl.col("usual"))["epoch"].to_list())
 
 
+def _us_profile_exchanges(exchange):
+    return US_PROFILE_EXCHANGES if exchange == "US" else (exchange,)
+
+
 def has_calendar(provider, exchange):
-    return provider in CLOCK and (provider != "cr" or bool(CRDataProvider.EXCHANGE_SUFFIX.get(exchange)))
+    return provider in CLOCK and (
+        provider != "cr"
+        or bool(CRDataProvider.EXCHANGE_SUFFIX.get(exchange))
+        or exchange in CRDataProvider.US_EXCHANGES
+    )
 
 
 def fetch_sessions(provider, exchange, lo, hi):
     """The provider's session epochs from lo to hi, in its clock. fmp stamps some cr days a few minutes before
     their midnight; they count on their own day."""
-    suffix = CRDataProvider.EXCHANGE_SUFFIX.get(exchange, "")
-    counts = _query(CALENDAR_SQL[provider].format(lo=lo - DAY, hi=hi + DAY, suffix=suffix))
+    if provider == "cr" and exchange in CRDataProvider.US_EXCHANGES:
+        exchanges = ", ".join(f"'{e}'" for e in _us_profile_exchanges(exchange))
+        sql = CR_US_CALENDAR_SQL.format(exchanges=exchanges, lo=lo - DAY, hi=hi + DAY)
+    else:
+        suffix = CRDataProvider.EXCHANGE_SUFFIX.get(exchange, "")
+        sql = CALENDAR_SQL[provider].format(lo=lo - DAY, hi=hi + DAY, suffix=suffix)
+    counts = _query(sql)
     if provider == "cr" and not counts.is_empty():
         counts = (counts.with_columns(midnight(pl.col("epoch")).alias("epoch"))
                         .group_by("epoch", maintain_order=True).agg(pl.col("n").sum()))
@@ -154,7 +173,10 @@ def symbol_bars(df_tick_data, data_provider, exchange, symbol, start_epoch, end_
     """A symbol's bars (epoch, close) as the run's legs read them: from the run's own fetch when it holds the
     symbol, else fetched the same way; raw splits back-adjusted."""
     held = "instrument" in df_tick_data.columns
-    df = df_tick_data.filter(pl.col("instrument") == f"{exchange}:{symbol}") if held else pl.DataFrame()
+    instruments = [f"{exchange}:{symbol}"]
+    if exchange in CRDataProvider.US_EXCHANGES and exchange != "US":
+        instruments.append(f"US:{symbol}")
+    df = df_tick_data.filter(pl.col("instrument").is_in(instruments)) if held else pl.DataFrame()
     if df.is_empty():
         df = data_provider.fetch_ohlcv(exchanges=[exchange], symbols=[symbol], start_epoch=start_epoch,
                                        end_epoch=end_epoch, prefetch_days=LOOKBACK_DAYS)
