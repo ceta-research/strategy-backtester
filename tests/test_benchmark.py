@@ -568,10 +568,17 @@ def test_has_calendar_supports_cr_us_exchanges(provider, exchange, want):
 
 def test_cr_us_calendar_joins_profile_and_normalizes_stamps(monkeypatch):
     floored = [d - 400 for d in weekdays(0, 10)]
-    sent = stub_queries(monkeypatch, answering(calendar=calendar_frame(floored)))
+    bounds = re.compile(r"e\.dateEpoch >= (-?\d+) AND e\.dateEpoch <= (-?\d+)")
+
+    def bounded_calendar(sql, fmt):
+        lo, hi = map(int, bounds.search(sql).groups())
+        return parquet_bytes(calendar_frame(floored).filter(pl.col("epoch").is_between(lo, hi)))
+
+    sent = stub_queries(monkeypatch, bounded_calendar)
     assert B.fetch_sessions("cr", "US", day(0), day(10)) == weekdays(0, 10)
     assert len(sent) == 1
     assert "p.exchange IN ('AMEX', 'NASDAQ', 'NYSE')" in sent[0]
+    assert f"e.dateEpoch >= {day(0) - DAY} AND e.dateEpoch <= {day(10) + DAY}" in sent[0]
     assert "symbol LIKE '%'" not in sent[0]
     assert set(provenance.tables(sent[0])) == {"fmp.stock_eod", "fmp.profile"}
     assert set(provenance.tables(sent[0])) <= ALLOWED
@@ -622,9 +629,13 @@ def _us_stub(calendar, eod_by_symbol=None, index=None):
 ])
 def test_cr_us_symbol_benchmark_fetches_via_provider(monkeypatch, exchange, ref, sym):
     sessions = weekdays(0, 30)
+    other_ticks = _us_eod_rows("OTHER", sessions, start=500.0).with_columns(
+        pl.lit("US").alias("exchange"),
+        pl.lit("US:OTHER").alias("instrument"),
+    )
     sent = stub_queries(monkeypatch, _us_stub(calendar_frame(sessions), {sym: _us_eod_rows(sym, sessions)}))
     provider = CRDataProvider(format="parquet")
-    values, meta = fetch_read(ref, provider="cr", exchanges=(exchange,), data_provider=provider)
+    values, meta = fetch_read(ref, provider="cr", exchanges=(exchange,), data_provider=provider, ticks=other_ticks)
     assert values is not None
     assert values[0] == CAPITAL
     assert values[-1] == pytest.approx(CAPITAL * (100.0 + len(sessions) - 1) / 100.0)
@@ -640,10 +651,16 @@ def test_cr_us_symbol_benchmark_fetches_via_provider(monkeypatch, exchange, ref,
 def test_cr_us_symbol_benchmark_reuses_tick_data_without_refetch(monkeypatch, exchange, ref, sym):
     """CRDataProvider stamps all US symbols as US:<symbol>, including on NASDAQ/NYSE/AMEX runs."""
     sessions = weekdays(0, 30)
-    ticks = _us_eod_rows(sym, sessions).with_columns(
+    target = _us_eod_rows(sym, sessions, start=100.0).with_columns(
         pl.lit("US").alias("exchange"),
         pl.lit(f"US:{sym}").alias("instrument"),
     )
+    distractor = _us_eod_rows("OTHER", sessions, start=500.0).with_columns(
+        pl.lit(500.0).alias("close"),
+        pl.lit("US").alias("exchange"),
+        pl.lit("US:OTHER").alias("instrument"),
+    )
+    ticks = pl.concat([distractor, target])
 
     class MustNotFetch:
         def fetch_ohlcv(self, **kw):
@@ -652,6 +669,7 @@ def test_cr_us_symbol_benchmark_reuses_tick_data_without_refetch(monkeypatch, ex
     sent = stub_queries(monkeypatch, answering(calendar=calendar_frame(sessions)))
     values, meta = fetch_read(ref, provider="cr", exchanges=(exchange,), data_provider=MustNotFetch(), ticks=ticks)
     assert values is not None and values[0] == CAPITAL
+    assert values[-1] == pytest.approx(CAPITAL * (100.0 + len(sessions) - 1) / 100.0)
     assert meta["currency"] == "USD" and meta["filled_sessions"] == 0 and meta["reason"] is None
     assert {t for sql in sent for t in provenance.tables(sql)} <= ALLOWED
 
@@ -723,6 +741,8 @@ def test_us_cr_pipeline_run_produces_benchmark_and_comparison(monkeypatch):
     top = out["detailed"][0]
     assert top["benchmark"] is not None and top["comparison"]["beta"] is not None
     assert all("benchmark" in p for p in top["equity_curve"])
+    assert top["equity_curve"][0]["benchmark"] == pytest.approx(CAPITAL)
+    assert top["equity_curve"][-1]["benchmark"] == pytest.approx(CAPITAL * (400.0 + len(epochs) - 1) / 400.0)
     assert any("p.exchange IN ('AMEX', 'NASDAQ', 'NYSE')" in sql for sql in sent)
     assert {t for sql in sent for t in provenance.tables(sql)} <= ALLOWED
 
