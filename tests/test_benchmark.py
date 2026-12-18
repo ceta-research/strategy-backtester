@@ -348,9 +348,9 @@ def index_frame(rows, name="NIFTY 50", currency="INR"):
 
 
 INDEX_WINDOW = re.compile(r"dateEpoch >= (-?\d+) AND p\.dateEpoch <= (-?\d+)")
-# Every table a benchmark may read: fmp's indices and splits, and the three providers' price tables.
-ALLOWED = {"fmp.index_prices_daily", "fmp.index_list", "fmp.splits_calendar", "nse.nse_charting_day",
-           "nse.nse_bhavcopy_historical", "fmp.stock_eod"}
+# Every table a benchmark may read: fmp's indices, splits and profile, and the providers' price tables.
+ALLOWED = {"fmp.index_prices_daily", "fmp.index_list", "fmp.splits_calendar", "fmp.profile",
+           "nse.nse_charting_day", "nse.nse_bhavcopy_historical", "fmp.stock_eod"}
 
 
 def answering(index=None, calendar=None, splits=None, fail=False):
@@ -548,6 +548,183 @@ def test_the_cr_provider_puts_each_bar_at_its_days_midnight_once(monkeypatch):
                                                        prefetch_days=0)
     assert df["date_epoch"].to_list() == [day(0), day(1), day(2)]
     assert df["close"].to_list() == [1.0, 2.0, 3.0]
+
+
+# ── US runs on the cr provider ───────────────────────────────────────────
+
+
+@pytest.mark.parametrize("provider, exchange, want", [
+    ("cr", "US", True),
+    ("cr", "NASDAQ", True),
+    ("cr", "NYSE", True),
+    ("cr", "AMEX", True),
+    ("cr", "NSE", True),
+    ("cr", "UNKNOWN", False),
+    ("parquet", "US", False),
+])
+def test_has_calendar_supports_cr_us_exchanges(provider, exchange, want):
+    assert B.has_calendar(provider, exchange) is want
+
+
+def test_cr_us_calendar_joins_profile_and_normalizes_stamps(monkeypatch):
+    floored = [d - 400 for d in weekdays(0, 10)]
+    sent = stub_queries(monkeypatch, answering(calendar=calendar_frame(floored)))
+    assert B.fetch_sessions("cr", "US", day(0), day(10)) == weekdays(0, 10)
+    assert len(sent) == 1
+    assert "p.exchange IN ('AMEX', 'NASDAQ', 'NYSE')" in sent[0]
+    assert "symbol LIKE '%'" not in sent[0]
+    assert set(provenance.tables(sent[0])) == {"fmp.stock_eod", "fmp.profile"}
+    assert set(provenance.tables(sent[0])) <= ALLOWED
+
+
+@pytest.mark.parametrize("exchange", ["NASDAQ", "NYSE", "AMEX"])
+def test_cr_single_us_exchange_calendar_filters_only_that_exchange(monkeypatch, exchange):
+    sessions = weekdays(0, 10)
+    sent = stub_queries(monkeypatch, answering(calendar=calendar_frame(sessions)))
+    assert B.fetch_sessions("cr", exchange, day(0), day(10)) == sessions
+    assert len(sent) == 1
+    assert f"p.exchange IN ('{exchange}')" in sent[0]
+    assert "symbol LIKE '%'" not in sent[0]
+    assert set(provenance.tables(sent[0])) <= ALLOWED
+
+
+def _us_eod_rows(symbol, epochs, start=100.0):
+    return pl.DataFrame({
+        "date_epoch": epochs,
+        "open": [start + i for i in range(len(epochs))],
+        "high": [start + i for i in range(len(epochs))],
+        "low": [start + i for i in range(len(epochs))],
+        "close": [start + i for i in range(len(epochs))],
+        "average_price": [start + i for i in range(len(epochs))],
+        "volume": [1000.0] * len(epochs),
+        "symbol": [symbol] * len(epochs),
+    })
+
+
+def _us_stub(calendar, eod_by_symbol=None, index=None):
+    base = answering(index=index, calendar=calendar)
+
+    def answer(sql, fmt):
+        tables = provenance.tables(sql)
+        if eod_by_symbol and tables == ["fmp.stock_eod"] and "GROUP BY" not in sql:
+            for sym, frame in eod_by_symbol.items():
+                if f"'{sym}'" in sql:
+                    return parquet_bytes(frame)
+            return parquet_bytes(pl.DataFrame())
+        return base(sql, fmt)
+
+    return answer
+
+
+@pytest.mark.parametrize("exchange, ref, sym", [
+    ("US", "US:SPY", "SPY"),
+    ("NASDAQ", "NASDAQ:QQQ", "QQQ"),
+])
+def test_cr_us_symbol_benchmark_fetches_via_provider(monkeypatch, exchange, ref, sym):
+    sessions = weekdays(0, 30)
+    sent = stub_queries(monkeypatch, _us_stub(calendar_frame(sessions), {sym: _us_eod_rows(sym, sessions)}))
+    provider = CRDataProvider(format="parquet")
+    values, meta = fetch_read(ref, provider="cr", exchanges=(exchange,), data_provider=provider)
+    assert values is not None
+    assert values[0] == CAPITAL
+    assert values[-1] == pytest.approx(CAPITAL * (100.0 + len(sessions) - 1) / 100.0)
+    assert meta["ref"] == ref and meta["kind"] == "symbol" and meta["table"] == "fmp.stock_eod"
+    assert meta["currency"] == "USD" and meta["filled_sessions"] == 0 and meta["reason"] is None
+    assert {t for sql in sent for t in provenance.tables(sql)} <= ALLOWED
+
+
+@pytest.mark.parametrize("exchange, ref, sym", [
+    ("US", "US:SPY", "SPY"),
+    ("NASDAQ", "NASDAQ:QQQ", "QQQ"),
+])
+def test_cr_us_symbol_benchmark_reuses_tick_data_without_refetch(monkeypatch, exchange, ref, sym):
+    """CRDataProvider stamps all US symbols as US:<symbol>, including on NASDAQ/NYSE/AMEX runs."""
+    sessions = weekdays(0, 30)
+    ticks = _us_eod_rows(sym, sessions).with_columns(
+        pl.lit("US").alias("exchange"),
+        pl.lit(f"US:{sym}").alias("instrument"),
+    )
+
+    class MustNotFetch:
+        def fetch_ohlcv(self, **kw):
+            raise AssertionError("benchmark symbol was already in tick data")
+
+    sent = stub_queries(monkeypatch, answering(calendar=calendar_frame(sessions)))
+    values, meta = fetch_read(ref, provider="cr", exchanges=(exchange,), data_provider=MustNotFetch(), ticks=ticks)
+    assert values is not None and values[0] == CAPITAL
+    assert meta["currency"] == "USD" and meta["filled_sessions"] == 0 and meta["reason"] is None
+    assert {t for sql in sent for t in provenance.tables(sql)} <= ALLOWED
+
+
+@pytest.mark.parametrize("exchange", ["US", "NASDAQ"])
+def test_cr_us_usd_index_benchmark_aligns_to_us_sessions(monkeypatch, exchange):
+    holiday = day(10)
+    all_days = weekdays(0, 30)
+    sessions = [d for d in all_days if d != holiday]
+    rows = [(d, 999.0 if d == holiday else 100.0 + i) for i, d in enumerate(all_days)]
+    sent = stub_queries(monkeypatch, answering(
+        index=index_frame(rows, name="NASDAQ Composite", currency="USD"),
+        calendar=calendar_frame(sessions),
+    ))
+    values, meta = fetch_read("INDEX:IXIC", provider="cr", exchanges=(exchange,))
+    assert values is not None
+    assert values[0] == CAPITAL
+    assert values[10] == values[9]  # US holiday bar from index is dropped
+    assert meta["ref"] == "INDEX:IXIC" and meta["name"] == "NASDAQ Composite"
+    assert meta["currency"] == "USD" and meta["filled_sessions"] == 0 and meta["reason"] is None
+    read = {t for sql in sent for t in provenance.tables(sql)}
+    assert read <= ALLOWED and "fmp.profile" in read
+
+
+def test_cr_us_rejects_non_usd_index(monkeypatch):
+    sessions = weekdays(0, 30)
+    stub_queries(monkeypatch, answering(
+        index=index_frame(closes(sessions), name="NIFTY 50", currency="INR"),
+        calendar=calendar_frame(sessions),
+    ))
+    values, meta = fetch_read("INDEX:NSEI", provider="cr", exchanges=("US",))
+    assert values is None
+    assert meta["reason"] == B.CURRENCY.format(benchmark="INR", run="USD")
+
+
+def test_us_cr_pipeline_run_produces_benchmark_and_comparison(monkeypatch):
+    cfg = yaml.safe_load(MINIMAL_CONFIG)
+    cfg["static"]["data_provider"] = "cr"
+    cfg["static"]["benchmark"] = "US:SPY"
+    cfg["scanner"]["instruments"] = [[{"exchange": "US", "symbols": []}]]
+
+    us_ticks = make_deterministic_data().with_columns(
+        pl.lit("US").alias("exchange"),
+        (pl.lit("US:") + pl.col("symbol")).alias("instrument"),
+    )
+    epochs = us_ticks["date_epoch"].unique().sort().to_list()
+    spy_ticks = _us_eod_rows("SPY", epochs, start=400.0).with_columns(
+        pl.lit("US").alias("exchange"),
+        pl.lit("US:SPY").alias("instrument"),
+    )
+
+    class FakeUSProvider:
+        def fetch_ohlcv(self, exchanges, symbols=None, **kw):
+            if symbols == ["SPY"]:
+                return spy_ticks
+            return us_ticks
+
+    sent = stub_queries(monkeypatch, answering(calendar=calendar_frame(epochs)))
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as f:
+        yaml.safe_dump(cfg, f)
+    try:
+        out = run_pipeline(f.name, data_provider=FakeUSProvider())._to_dict()
+    finally:
+        os.unlink(f.name)
+
+    meta = out["meta"]["benchmark"]
+    assert meta["ref"] == "US:SPY" and meta["currency"] == "USD"
+    assert meta["table"] == "fmp.stock_eod" and meta["reason"] is None
+    top = out["detailed"][0]
+    assert top["benchmark"] is not None and top["comparison"]["beta"] is not None
+    assert all("benchmark" in p for p in top["equity_curve"])
+    assert any("p.exchange IN ('AMEX', 'NASDAQ', 'NYSE')" in sql for sql in sent)
+    assert {t for sql in sent for t in provenance.tables(sql)} <= ALLOWED
 
 
 # ── A pipeline run ───────────────────────────────────────────────────────
