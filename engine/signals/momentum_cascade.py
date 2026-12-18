@@ -25,6 +25,7 @@ which defaults to next_open since 2026-12 (with exits first, config_loader._exit
   initial_stop_pct  float               fixed floor below entry until the TSL arms (arm S2)
 """
 
+import math
 import time
 
 import polars as pl
@@ -145,7 +146,7 @@ def walk_exit(d, start_idx, entry_price, peak_price, trailing_stop_pct, max_hold
             res.update(reason=hit, trigger_epoch=epochs[j], trigger_close=c)
             if exit_fill == "next_open":
                 nep, nop = d["next_epochs"][j], d["next_opens"][j]
-                if nep is not None and nop is not None and nop > 0:
+                if nep is not None and nop is not None and math.isfinite(nop) and nop > 0:
                     res.update(exit_epoch=nep, exit_price=nop)
             else:
                 res.update(exit_epoch=epochs[j], exit_price=c)
@@ -290,9 +291,11 @@ class MomentumCascadeSignalGenerator:
                     exit_epoch, exit_price = w["exit_epoch"], w["exit_price"]
 
                     if exit_epoch is None:
-                        if w.get("trigger_epoch") is not None and w.get("trigger_close") is not None:
-                            exit_epoch = w["trigger_epoch"]
-                            exit_price = w["trigger_close"]
+                        if w.get("trigger_epoch") is not None:
+                            tc = w.get("trigger_close")
+                            if tc is not None and math.isfinite(tc) and tc > 0:
+                                exit_epoch = w["trigger_epoch"]
+                                exit_price = tc
                         elif len(d["epochs"]) > start_idx:
                             last_idx = len(d["epochs"]) - 1
                             exit_epoch = d["epochs"][last_idx]

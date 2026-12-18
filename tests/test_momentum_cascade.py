@@ -270,6 +270,7 @@ def test_walk_exit_fill_close_vs_next_open():
     (day(3), 0.0),
     (day(3), -2.0),
     (day(3), float("nan")),
+    (day(3), float("inf")),
     (None, 97.0),
 ])
 def test_walk_exit_next_open_without_usable_next_bar_sets_reason_only(next_ep, next_op):
@@ -633,7 +634,7 @@ def test_generate_orders_forwards_exit_knobs():
     assert row(generate(_short_cfg(14, 18, {"initial_stop_pct": [10]}), df), "UNARMED") == (day(17), 99.0, "floor")
 
 
-@pytest.mark.parametrize("bad_open", [None, 0.0, -5.0, float("nan")])
+@pytest.mark.parametrize("bad_open", [None, 0.0, -5.0, float("nan"), float("inf")])
 @pytest.mark.parametrize("reason,exit_cfg,day15,day16,expected_close", [
     ("tsl", None, {"open": 126.0, "close": 125.0}, {"open": 124.0, "close": 110.0}, 110.0),
     ("floor", {"initial_stop_pct": [10]}, {"open": 120.0, "close": 118.0}, {"open": 115.0, "close": 100.0}, 100.0),
@@ -683,3 +684,21 @@ def test_generate_orders_mid_series_valid_next_open_and_untriggered_end_of_data(
     assert (trig["exit_epoch"], trig["exit_price"], trig["exit_reason"]) == (day(17), 108.0, "tsl")
     held = rows["NSE:HELD"]
     assert (held["exit_epoch"], held["exit_price"], held["exit_reason"]) == (day(18), 121.0, "end_of_data")
+
+
+@pytest.mark.parametrize("bad_close", [float("nan"), float("inf"), 0.0, -10.0])
+def test_generate_orders_drops_unusable_trigger_close_on_next_open_fallback(bad_close):
+    # A max_hold trigger on day 16 with a non-finite or non-positive close followed by an
+    # unusable next_open must neither emit the bad price nor jump to day 18.
+    df = _frame({
+        "BAD_CLOSE": {
+            14: {"open": 100.0, "close": 125.0},
+            15: {"open": 126.0, "close": 125.0},
+            16: {"open": 125.0, "close": bad_close},
+            17: {"open": None, "close": 115.0},
+            18: {"open": 112.0, "close": 113.0},
+            19: {"open": 113.0, "close": 114.0},
+        },
+    }, n_days=20)
+    orders = generate(_short_cfg(14, 19, {"max_hold_days": [1]}), df)
+    assert orders.height == 0
