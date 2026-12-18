@@ -249,16 +249,19 @@ def test_walk_exit_fill_close_vs_next_open():
     at_close = walk_exit(d, 0, 100.0, 100.0, 0.10, 0, **_knobs(exit_fill="close"))
     assert at_close == {
         "exit_epoch": day(2), "exit_price": 99.0, "reason": "tsl",
+        "trigger_epoch": day(2), "trigger_close": 99.0,
         "trail_high": 110.0, "armed": True, "level": None,
     }
     at_open = walk_exit(d, 0, 100.0, 100.0, 0.10, 0, **_knobs(exit_fill="next_open"))
     assert at_open == {
         "exit_epoch": day(3), "exit_price": 97.0, "reason": "tsl",
+        "trigger_epoch": day(2), "trigger_close": 99.0,
         "trail_high": 110.0, "armed": True, "level": None,
     }
     # Just above the 10% threshold stays open.
     d_above = _walk_data([100.0, 110.0, 99.01])
-    assert walk_exit(d_above, 0, 100.0, 100.0, 0.10, 0, **_knobs(exit_fill="close"))["reason"] is None
+    res_above = walk_exit(d_above, 0, 100.0, 100.0, 0.10, 0, **_knobs(exit_fill="close"))
+    assert (res_above["reason"], res_above["trigger_epoch"], res_above["trigger_close"]) == (None, None, None)
 
 
 @pytest.mark.parametrize("next_ep,next_op", [
@@ -266,6 +269,8 @@ def test_walk_exit_fill_close_vs_next_open():
     (day(3), None),
     (day(3), 0.0),
     (day(3), -2.0),
+    (day(3), float("nan")),
+    (day(3), float("inf")),
     (None, 97.0),
 ])
 def test_walk_exit_next_open_without_usable_next_bar_sets_reason_only(next_ep, next_op):
@@ -278,6 +283,8 @@ def test_walk_exit_next_open_without_usable_next_bar_sets_reason_only(next_ep, n
     assert res["reason"] == "tsl"
     assert res["exit_epoch"] is None
     assert res["exit_price"] is None
+    assert res["trigger_epoch"] == day(2)
+    assert res["trigger_close"] == 95.0
 
 
 def test_walk_exit_max_hold_precedence_fill_and_start_idx():
@@ -290,15 +297,19 @@ def test_walk_exit_max_hold_precedence_fill_and_start_idx():
     at_open = walk_exit(d, 2, 100.0, 100.0, 0.10, 2, **_knobs(exit_fill="next_open"))
     assert at_open == {
         "exit_epoch": day(5), "exit_price": 79.0, "reason": "max_hold",
+        "trigger_epoch": day(4), "trigger_close": 80.0,
         "trail_high": 101.0, "armed": True, "level": None,
     }
     at_close = walk_exit(d, 2, 100.0, 100.0, 0.10, 2, **_knobs(exit_fill="close"))
     assert (at_close["exit_epoch"], at_close["exit_price"], at_close["reason"]) == (day(4), 80.0, "max_hold")
 
-    # On the last bar, max_hold under next_open leaves exit_epoch None with reason set.
+    # On the last bar, max_hold under next_open leaves exit_epoch None with reason and trigger set.
     d_last = _walk_data([100.0, 101.0, 102.0])
     pending = walk_exit(d_last, 0, 100.0, 100.0, 0.10, 2, **_knobs(exit_fill="next_open"))
-    assert (pending["exit_epoch"], pending["exit_price"], pending["reason"]) == (None, None, "max_hold")
+    assert (
+        pending["exit_epoch"], pending["exit_price"], pending["reason"],
+        pending["trigger_epoch"], pending["trigger_close"],
+    ) == (None, None, "max_hold", day(2), 102.0)
 
     # max_hold_days=0 disables the time stop.
     assert walk_exit(d_last, 0, 100.0, 100.0, 0.10, 0, **_knobs())["reason"] is None
@@ -328,6 +339,7 @@ def test_walk_exit_trail_from_entry_false_waits_for_peak_price():
     res = walk_exit(d, 0, 100.0, 120.0, 0.10, 0, **_knobs(exit_fill="close", trail_from_entry=False))
     assert res == {
         "exit_epoch": day(3), "exit_price": 108.0, "reason": "tsl",
+        "trigger_epoch": day(3), "trigger_close": 108.0,
         "trail_high": 120.0, "armed": True, "level": None,
     }
     d_unarmed = _walk_data([110.0, 85.0, 70.0])
@@ -341,6 +353,7 @@ def test_walk_exit_trail_from_entry_true_arms_immediately_and_trails_up():
     res_entry = walk_exit(d_entry, 0, 100.0, 120.0, 0.10, 0, **_knobs(exit_fill="next_open", trail_from_entry=True))
     assert res_entry == {
         "exit_epoch": day(1), "exit_price": 91.0, "reason": "tsl",
+        "trigger_epoch": day(0), "trigger_close": 90.0,
         "trail_high": 100.0, "armed": True, "level": None,
     }
     # Rises to 110 (still below peak_price=120) then pulls back 10% to 99 (above entry's 90).
@@ -360,6 +373,7 @@ def test_walk_exit_initial_stop_floor_before_arming_only():
     at_close = walk_exit(d_hit, 0, 100.0, 120.0, 0.10, 0, **_knobs(exit_fill="close", initial_stop_pct=0.08))
     assert at_close == {
         "exit_epoch": day(1), "exit_price": 92.0, "reason": "floor",
+        "trigger_epoch": day(1), "trigger_close": 92.0,
         "trail_high": 100.0, "armed": False, "level": None,
     }
     at_open = walk_exit(d_hit, 0, 100.0, 120.0, 0.10, 0, **_knobs(exit_fill="next_open", initial_stop_pct=0.08))
@@ -378,6 +392,7 @@ def test_walk_exit_initial_stop_floor_before_arming_only():
     lifecycle = walk_exit(d_lifecycle, 0, 100.0, 110.0, 0.20, 0, **_knobs(exit_fill="close", initial_stop_pct=0.05))
     assert lifecycle == {
         "exit_epoch": day(4), "exit_price": 87.0, "reason": "tsl",
+        "trigger_epoch": day(4), "trigger_close": 87.0,
         "trail_high": 110.0, "armed": True, "level": None,
     }
 
@@ -399,6 +414,7 @@ def test_walk_exit_gtt_intraday_breach_and_entry_bar_guard():
     res = walk_exit(d, 0, 100.0, 100.0, 0.10, 0, **_knobs(stop_mode="gtt", exit_fill="next_open"))
     assert res == {
         "exit_epoch": day(2), "exit_price": 90.0, "reason": "tsl",
+        "trigger_epoch": None, "trigger_close": None,
         "trail_high": 100.0, "armed": True, "level": 90.0,
     }
     # Close mode does not trigger on the intraday breach.
@@ -455,6 +471,7 @@ def test_walk_exit_gtt_ratchet_never_lowers():
     )
     assert res_floor == {
         "exit_epoch": day(2), "exit_price": 95.0, "reason": "tsl",
+        "trigger_epoch": None, "trigger_close": None,
         "trail_high": 100.0, "armed": True, "level": 95.0,
     }
 
@@ -617,21 +634,71 @@ def test_generate_orders_forwards_exit_knobs():
     assert row(generate(_short_cfg(14, 18, {"initial_stop_pct": [10]}), df), "UNARMED") == (day(17), 99.0, "floor")
 
 
-@pytest.mark.parametrize("bad_open", [None, 0.0])
-def test_generate_orders_fallback_on_unusable_next_open(bad_open):
-    # Trigger on day 16 faces an unusable next_open on day 17; walk_exit returns exit_epoch=None
-    # and the generator falls back to the last kept bar (day 18, day 19 dropped) while keeping reason="tsl".
+@pytest.mark.parametrize("bad_open", [None, 0.0, -5.0, float("nan"), float("inf")])
+@pytest.mark.parametrize("reason,exit_cfg,day15,day16,expected_close", [
+    ("tsl", None, {"open": 126.0, "close": 125.0}, {"open": 124.0, "close": 110.0}, 110.0),
+    ("floor", {"initial_stop_pct": [10]}, {"open": 120.0, "close": 118.0}, {"open": 115.0, "close": 100.0}, 100.0),
+    ("max_hold", {"max_hold_days": [1]}, {"open": 126.0, "close": 125.0}, {"open": 125.0, "close": 124.0}, 124.0),
+])
+def test_generate_orders_fallback_on_unusable_next_open(bad_open, reason, exit_cfg, day15, day16, expected_close):
+    # Mid-series trigger on day 16 faces an unusable next_open on day 17; generate_orders falls
+    # back to the trigger bar's epoch and close instead of jumping to the final kept bar (day 18).
     df = _frame({
-        "ARMED": {
+        "SYM": {
             14: {"open": 100.0, "close": 125.0},
-            15: {"open": 126.0, "close": 125.0},
-            16: {"open": 124.0, "close": 110.0},
+            15: day15,
+            16: day16,
             17: {"open": bad_open, "close": 115.0},
             18: {"open": 112.0, "close": 113.0},
             19: {"open": 113.0, "close": 114.0},
         },
     }, n_days=20)
-    rows = generate(_short_cfg(14, 19), df).to_dicts()
+    rows = generate(_short_cfg(14, 19, exit_cfg), df).to_dicts()
     assert len(rows) == 1
     r = rows[0]
-    assert (r["exit_epoch"], r["exit_price"], r["exit_reason"]) == (day(18), 113.0, "tsl")
+    assert (r["exit_epoch"], r["exit_price"], r["exit_reason"]) == (day(16), expected_close, reason)
+
+
+def test_generate_orders_mid_series_valid_next_open_and_untriggered_end_of_data():
+    df = _frame({
+        "TRIGGERED": {
+            14: {"open": 100.0, "close": 125.0},
+            15: {"open": 126.0, "close": 125.0},
+            16: {"open": 124.0, "close": 110.0},  # triggers TSL mid-series
+            17: {"open": 108.0, "close": 115.0},  # valid next_open > 0
+            18: {"open": 112.0, "close": 113.0},  # last kept bar
+            19: {"open": 113.0, "close": 114.0},
+        },
+        "HELD": {
+            14: {"open": 100.0, "close": 125.0},
+            15: {"open": 126.0, "close": 125.0},
+            16: {"open": 125.0, "close": 124.0},  # no exit triggered
+            17: {"open": 0.0, "close": 123.0},    # unusable open without a trigger stays open
+            18: {"open": 122.0, "close": 121.0},  # last kept bar -> end_of_data
+            19: {"open": 121.0, "close": 120.0},
+        },
+    }, n_days=20)
+    rows = {r["instrument"]: r for r in generate(_short_cfg(14, 19), df).to_dicts()}
+    assert set(rows) == {"NSE:TRIGGERED", "NSE:HELD"}
+    trig = rows["NSE:TRIGGERED"]
+    assert (trig["exit_epoch"], trig["exit_price"], trig["exit_reason"]) == (day(17), 108.0, "tsl")
+    held = rows["NSE:HELD"]
+    assert (held["exit_epoch"], held["exit_price"], held["exit_reason"]) == (day(18), 121.0, "end_of_data")
+
+
+@pytest.mark.parametrize("bad_close", [float("nan"), float("inf"), 0.0, -10.0])
+def test_generate_orders_drops_unusable_trigger_close_on_next_open_fallback(bad_close):
+    # A max_hold trigger on day 16 with a non-finite or non-positive close followed by an
+    # unusable next_open must neither emit the bad price nor jump to day 18.
+    df = _frame({
+        "BAD_CLOSE": {
+            14: {"open": 100.0, "close": 125.0},
+            15: {"open": 126.0, "close": 125.0},
+            16: {"open": 125.0, "close": bad_close},
+            17: {"open": None, "close": 115.0},
+            18: {"open": 112.0, "close": 113.0},
+            19: {"open": 113.0, "close": 114.0},
+        },
+    }, n_days=20)
+    orders = generate(_short_cfg(14, 19, {"max_hold_days": [1]}), df)
+    assert orders.height == 0

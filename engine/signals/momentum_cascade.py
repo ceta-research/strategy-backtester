@@ -25,6 +25,7 @@ which defaults to next_open since 2026-12 (with exits first, config_loader._exit
   initial_stop_pct  float               fixed floor below entry until the TSL arms (arm S2)
 """
 
+import math
 import time
 
 import polars as pl
@@ -97,11 +98,14 @@ def walk_exit(d, start_idx, entry_price, peak_price, trailing_stop_pct, max_hold
               exit_fill, stop_mode, trail_from_entry, initial_stop_pct):
     """Walk bars from start_idx (the entry bar) and find the exit.
 
-    Returns {"exit_epoch", "exit_price", "reason", "trail_high", "armed", "level"}.
-    reason is "tsl" | "floor" | "max_hold" | None. If a close-triggered exit wants the next
-    open and there is no next bar (live caller on the latest close), exit_epoch is None and
-    reason is set: the sell is pending for tomorrow's open. `level` is the GTT level that
-    would apply to the next session under stop_mode="gtt".
+    Returns {"exit_epoch", "exit_price", "reason", "trigger_epoch", "trigger_close",
+    "trail_high", "armed", "level"}.
+    reason is "tsl" | "floor" | "max_hold" | None. When a close-triggered exit fires,
+    trigger_epoch and trigger_close record the trigger bar and its close. If it wants the next
+    open and there is no usable next bar (live caller on the latest close, or a missing,
+    non-finite, or non-positive next_open), exit_epoch and exit_price stay None while reason
+    is set: the sell is pending for tomorrow's open. `level` is the GTT level that would apply
+    to the next session under stop_mode="gtt".
     """
     epochs, closes = d["epochs"], d["closes"]
     opens, lows = d.get("opens"), d.get("lows")
@@ -109,7 +113,10 @@ def walk_exit(d, start_idx, entry_price, peak_price, trailing_stop_pct, max_hold
     trail_high = entry_price
     armed = bool(trail_from_entry)
     level = None
-    res = {"exit_epoch": None, "exit_price": None, "reason": None}
+    res = {
+        "exit_epoch": None, "exit_price": None, "reason": None,
+        "trigger_epoch": None, "trigger_close": None,
+    }
     for j in range(start_idx, len(epochs)):
         c = closes[j]
         if c is None:
@@ -136,13 +143,13 @@ def walk_exit(d, start_idx, entry_price, peak_price, trailing_stop_pct, max_hold
                 elif not armed and initial_stop_pct > 0 and c <= entry_price * (1 - initial_stop_pct):
                     hit = "floor"
         if hit:
+            res.update(reason=hit, trigger_epoch=epochs[j], trigger_close=c)
             if exit_fill == "next_open":
                 nep, nop = d["next_epochs"][j], d["next_opens"][j]
-                res["reason"] = hit
-                if nep is not None and nop is not None and nop > 0:
+                if nep is not None and nop is not None and math.isfinite(nop) and nop > 0:
                     res.update(exit_epoch=nep, exit_price=nop)
             else:
-                res.update(exit_epoch=epochs[j], exit_price=c, reason=hit)
+                res.update(exit_epoch=epochs[j], exit_price=c)
             break
         if stop_mode == "gtt":
             if armed and trailing_stop_pct > 0:
@@ -283,10 +290,16 @@ class MomentumCascadeSignalGenerator:
                                   max_hold_days, **knobs)
                     exit_epoch, exit_price = w["exit_epoch"], w["exit_price"]
 
-                    if exit_epoch is None and len(d["epochs"]) > start_idx:
-                        last_idx = len(d["epochs"]) - 1
-                        exit_epoch = d["epochs"][last_idx]
-                        exit_price = d["closes"][last_idx]
+                    if exit_epoch is None:
+                        if w.get("trigger_epoch") is not None:
+                            tc = w.get("trigger_close")
+                            if tc is not None and math.isfinite(tc) and tc > 0:
+                                exit_epoch = w["trigger_epoch"]
+                                exit_price = tc
+                        elif len(d["epochs"]) > start_idx:
+                            last_idx = len(d["epochs"]) - 1
+                            exit_epoch = d["epochs"][last_idx]
+                            exit_price = d["closes"][last_idx]
 
                     if exit_epoch is None or exit_price is None:
                         continue
