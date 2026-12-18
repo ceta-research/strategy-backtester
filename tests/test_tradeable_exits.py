@@ -443,6 +443,11 @@ def test_eod_technical_force_exit_on_flip_updates_exit_at_close():
     assert (rows["NSE:B"]["exit_epoch"], rows["NSE:B"]["exit_price"],
             rows["NSE:B"]["exit_reason"], rows["NSE:B"]["exit_at_close"]) == (D(1), 101.0, "regime_flip", True)
 
+    # When regime stays bullish through the existing exit, no flip fires and rows stay unchanged.
+    all_bull = {D(0), D(1), D(2), D(3)}
+    unchanged = EodTechnicalSignalGenerator._apply_force_exit_on_flip(df_orders, df_tick, all_bull, ctx)
+    assert unchanged.to_dicts() == df_orders.to_dicts()
+
 
 def test_eod_technical_regime_flip_open_supersedes_same_day_close_exit():
     """When a regime flip on day 2 fills at day 4 open (no day 3 bar for A), it happens before

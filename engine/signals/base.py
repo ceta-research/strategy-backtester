@@ -419,7 +419,9 @@ def walk_forward_exit(
         opens: optional list of open prices; if provided, exit at next-day open
 
     Returns:
-        (exit_epoch, exit_price) or (None, None) if no exit found and no data remains
+        (exit_epoch, exit_price) or (None, None) if no exit found and no data remains.
+        When return_at_close is True, returns (exit_epoch, exit_price, exit_at_close)
+        or (None, None, False).
     """
     # Runtime guard: trailing_stop_fraction MUST be a fraction (0 <= f <= 1).
     # Historical WFE-1 footgun: passing 5.0 ("5 percent") computes
