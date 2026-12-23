@@ -10,10 +10,25 @@ Strategies:
 """
 
 
+from engine.calendar import try_get_calendar
+
+
+def _session_minute_filter(cfg: dict) -> str:
+    """Optional SQL bar-minute filter sourced from the shared exchange calendar."""
+    if not cfg.get("filter_session_hours"):
+        return ""
+    cal = try_get_calendar(cfg.get("exchange", "NSE"))
+    if cal is None:
+        return ""
+    open_min, close_min = cal.minute_range_for_dates(cfg["start_date"], cfg["end_date"])
+    return f"\n      AND CAST((m.dateEpoch % 86400) / 60 AS INTEGER) BETWEEN {open_min} AND {close_min}"
+
+
 def _orb_shared_ctes(cfg: dict) -> str:
     """Shared CTEs for ORB queries: EOD filtering, bars, opening range, entry detection."""
     symbol_filter = cfg.get("symbol_filter", "symbol LIKE '%.NS'")
     exchange_filter = cfg.get("exchange_filter", "m.exchange = 'NSE'")
+    session_filter = _session_minute_filter(cfg)
 
     return f"""
 -- Step 1a: All EOD data with lagged volume/range (avoids look-ahead bias)
@@ -59,7 +74,7 @@ bars AS (
     INNER JOIN filtered_eod f
         ON m.symbol = f.symbol
         AND to_timestamp(m.dateEpoch)::DATE = f.trade_date
-    WHERE {exchange_filter}
+    WHERE {exchange_filter}{session_filter}
 ),
 
 -- Opening range: high/low of first N bars
@@ -227,6 +242,7 @@ def _vwap_shared_ctes(cfg: dict) -> str:
     """Shared CTEs for VWAP MR queries: EOD filtering, bars with running VWAP."""
     symbol_filter = cfg.get("symbol_filter", "symbol LIKE '%.NS'")
     exchange_filter = cfg.get("exchange_filter", "m.exchange = 'NSE'")
+    session_filter = _session_minute_filter(cfg)
 
     return f"""
 -- Step 1a: All EOD data with lagged volume/range (avoids look-ahead bias)
@@ -279,7 +295,7 @@ bars AS (
     INNER JOIN filtered_eod f
         ON m.symbol = f.symbol
         AND to_timestamp(m.dateEpoch)::DATE = f.trade_date
-    WHERE {exchange_filter}
+    WHERE {exchange_filter}{session_filter}
 )"""
 
 

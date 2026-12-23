@@ -58,14 +58,15 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from lib import provenance
 from lib.cr_client import CetaResearch
 
+from engine.calendar import session_date_str
 from engine.constants import SECONDS_IN_ONE_DAY
 
 _logger = logging.getLogger(__name__)
 
 
-def _epoch_to_date_str(epoch):
-    """Convert epoch to YYYY-MM-DD string for display."""
-    return datetime.fromtimestamp(epoch, tz=timezone.utc).strftime("%Y-%m-%d")
+def _epoch_to_date_str(epoch, exchange=None):
+    """Convert epoch to YYYY-MM-DD in exchange's local time zone (UTC when exchange is omitted)."""
+    return session_date_str(epoch, exchange)
 
 
 def remove_price_oscillations(df: pl.DataFrame, price_col: str = "close",

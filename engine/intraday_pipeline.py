@@ -49,9 +49,12 @@ SIM_KEYS_V2 = {"max_positions", "order_value", "target_pct", "stop_pct", "max_ho
 # Exchange-specific SQL defaults for symbol/exchange filtering
 EXCHANGE_SQL_DEFAULTS = {
     "NSE":    {"symbol_filter": "symbol LIKE '%.NS'",    "exchange_filter": "m.exchange = 'NSE'"},
+    "BSE":    {"symbol_filter": "symbol LIKE '%.BO'",    "exchange_filter": "m.exchange = 'BSE'"},
+    "LSE":    {"symbol_filter": "symbol LIKE '%.L'",     "exchange_filter": "m.exchange = 'LSE'"},
     "NASDAQ": {"symbol_filter": "symbol NOT LIKE '%.%'", "exchange_filter": "m.exchange = 'NASDAQ'"},
     "NYSE":   {"symbol_filter": "symbol NOT LIKE '%.%'", "exchange_filter": "m.exchange = 'NYSE'"},
     "AMEX":   {"symbol_filter": "symbol NOT LIKE '%.%'", "exchange_filter": "m.exchange = 'AMEX'"},
+    "US":     {"symbol_filter": "symbol NOT LIKE '%.%'", "exchange_filter": "m.exchange IN ('NASDAQ', 'NYSE', 'AMEX')"},
 }
 
 
@@ -121,6 +124,7 @@ def run_intraday_pipeline(config_path: str) -> SweepResult:
         full_sql_cfg = {
             "start_date": static["start_date"],
             "end_date": static["end_date"],
+            "exchange": exchange,
             **exchange_defaults,
             **sql_cfg,
         }

@@ -420,7 +420,7 @@ def test_a_failed_read_gives_no_benchmark_and_no_error_text(monkeypatch):
     ("BSE:TCS", ["NSE"], "nse_charting", B.OTHER_EXCHANGE),
     ("INDEX:NSEI", ["NSE", "BSE"], "nse_charting", B.ONE_EXCHANGE),
     ("INDEX:NSEI", ["NSE"], "parquet", B.NO_CLOCK),
-    ("INDEX:NSEI", ["LSE"], "cr", B.NO_CURRENCY),
+    ("INDEX:NSEI", ["JPX"], "cr", B.NO_CURRENCY),
 ])
 def test_a_benchmark_the_run_cant_compare_gives_no_benchmark(monkeypatch, ref, exchanges, provider, reason):
     sent = stub_queries(monkeypatch, answering(index=index_frame(closes(weekdays(0, 30))),

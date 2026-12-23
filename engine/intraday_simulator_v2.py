@@ -13,20 +13,42 @@ from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timedelta, timezone
 
+from engine.calendar import get_calendar, try_get_calendar
 from engine.charges import nse_intraday_charges, us_intraday_charges
 
 
 def _get_charges_fn(exchange: str):
     """Return the charge calculator for the given exchange."""
-    if exchange in ("NASDAQ", "NYSE", "AMEX"):
+    if exchange in ("NASDAQ", "NYSE", "AMEX", "US"):
         return us_intraday_charges
     return nse_intraday_charges
 
 
-def _date_to_epoch(date_str: str) -> int:
-    """Convert YYYY-MM-DD string to Unix epoch (midnight UTC)."""
-    dt = datetime.strptime(date_str[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
-    return int(dt.timestamp())
+def _date_to_epoch(date_str: str, exchange: str | None = None, *, event: str = "midnight") -> int:
+    """Convert YYYY-MM-DD string to Unix epoch.
+
+    With default `event="midnight"` (or `exchange=None`), returns 00:00 UTC on that date.
+    When `exchange` is given and `event` is `"open"`, `"close"`, or `"square_off"`, returns
+    the exchange's DST-aware session timestamp from `engine.calendar`.
+    """
+    day_str = date_str[:10]
+    if exchange is None or event == "midnight":
+        dt = datetime.strptime(day_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        return int(dt.timestamp())
+    cal = get_calendar(exchange)
+    sess = cal.session_for_date(day_str)
+    if not sess.is_trading_day:
+        raise ValueError(f"{day_str} is not a trading day for {cal.code} ({sess.reason})")
+    if event == "open" and sess.open_epoch is not None:
+        return sess.open_epoch
+    if event == "close" and sess.close_epoch is not None:
+        return sess.close_epoch
+    if event == "square_off":
+        if sess.intraday_square_off_at is not None:
+            return int(sess.intraday_square_off_at.timestamp())
+        if sess.close_epoch is not None:
+            return sess.close_epoch
+    raise ValueError(f"unsupported session event: {event!r}")
 
 
 def simulate_intraday_v2(signal_matrix: list, config: dict) -> dict:
@@ -112,9 +134,23 @@ def simulate_intraday_v2(signal_matrix: list, config: dict) -> dict:
     trade_count = 0
     win_count = 0
     symbol_pnl_history = defaultdict(list)  # symbol -> [(date_str, pnl_pct)]
+    cal = try_get_calendar(exchange)
 
     for d in sorted(entries_by_date.keys()):
+        day_exit_config = exit_config
+        day_session_bars = None
+        if cal is not None:
+            sess = cal.session_for_date(d[:10])
+            if not sess.is_trading_day:
+                continue
+            if sess.is_half_day or sess.is_special:
+                day_session_bars = sess.duration_minutes
+                day_exit_config = {**exit_config, "session_bars": day_session_bars}
         day_entries = entries_by_date[d]
+        if day_session_bars is not None:
+            day_entries = [e for e in day_entries if (e.get("entry_bar") or 0) <= day_session_bars]
+            if not day_entries:
+                continue
 
         # Rank entries based on ranking mode
         symbol_scores = {}
@@ -160,7 +196,7 @@ def simulate_intraday_v2(signal_matrix: list, config: dict) -> dict:
 
             margin_used += ov
 
-            exit_result = _resolve_exit(entry, exit_config)
+            exit_result = _resolve_exit(entry, day_exit_config)
             exit_price = exit_result["exit_price"]
 
             pnl = (exit_price - entry_price) / entry_price * ov - charges
@@ -365,6 +401,12 @@ def _resolve_exit(entry: dict, config: dict) -> dict:
         {"exit_bar": int, "exit_price": float, "exit_type": str}
     """
     bars = entry["bars"]
+    session_bars = config.get("session_bars")
+    if session_bars is not None and session_bars > 0:
+        session_scoped = [b for b in bars if b["bar_num"] <= session_bars]
+        if not session_scoped:
+            return {"exit_bar": bars[0]["bar_num"], "exit_price": bars[0]["close"], "exit_type": "eod"}
+        bars = session_scoped
     entry_price = entry["entry_price"]
 
     # Target: 0 means disabled (trail-only mode)

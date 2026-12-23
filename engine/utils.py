@@ -9,6 +9,8 @@ from typing import Dict, Set, Tuple
 
 import polars as pl
 
+from engine.calendar import ExchangeCalendar, try_get_calendar
+
 
 def create_config_df_loc_lookup(
     df: pl.DataFrame,
@@ -52,11 +54,19 @@ def create_config_df_loc_lookup(
     return scanner_config_id_df_idx_map, entry_config_id_df_idx_map, exit_config_id_df_idx_map
 
 
-def create_epoch_wise_instrument_stats(df_tick_data: pl.DataFrame) -> dict:
+def create_epoch_wise_instrument_stats(
+    df_tick_data: pl.DataFrame,
+    *,
+    exchange: str | None = None,
+    calendar: ExchangeCalendar | None = None,
+) -> dict:
     """Build {epoch: {instrument: {close, avg_txn}}} lookup with forward-fill.
 
-    Used by simulator for MTM and by ranking for instrument scores.
+    Used by simulator for MTM and by ranking for instrument scores. When `calendar`
+    or a registered `exchange` is provided, forward-fill spans only that exchange's
+    trading days from the shared calendar instead of every UTC calendar day.
     """
+    cal = calendar if calendar is not None else try_get_calendar(exchange)
     df_tick_data = df_tick_data.select(["instrument", "date_epoch", "close", "volume", "average_price"])
 
     df_tick_data = df_tick_data.with_columns(
@@ -83,9 +93,14 @@ def create_epoch_wise_instrument_stats(df_tick_data: pl.DataFrame) -> dict:
         start_epoch = min(epochs)
         end_epoch = max(epochs)
 
-        # Forward-fill missing dates
+        # Forward-fill missing dates (trading days only when a shared calendar is supplied)
+        fill_epochs = (
+            cal.trading_day_epochs(start_epoch, end_epoch)
+            if cal is not None
+            else range(start_epoch, end_epoch + one_day, one_day)
+        )
         last_known_data = {}
-        for epoch in range(start_epoch, end_epoch + one_day, one_day):
+        for epoch in fill_epochs:
             if epoch in data_dict:
                 last_known_data[instrument_name] = data_dict[epoch]
             elif last_known_data:
