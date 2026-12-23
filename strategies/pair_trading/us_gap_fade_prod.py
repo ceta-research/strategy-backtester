@@ -27,7 +27,6 @@ import numpy as np
 import polars as pl
 
 sys.path.insert(0, "/home/swas/backtester")
-from intraday_breakout_prod import add_session_clock
 
 # ── Config ───────────────────────────────────────────────────────────────
 
@@ -94,6 +93,7 @@ US_CLOSE_MINUTE = 960   # 16:00 ET
 def load_us_minute(symbols: list[str]) -> pl.DataFrame:
     """Load US minute bars from FMP parquet on prod."""
     import glob
+    from intraday_breakout_prod import add_session_clock
     t0 = time.time()
     target_set = set(symbols)
     dfs = []

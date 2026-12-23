@@ -7,6 +7,7 @@ and half, and runs the real SQL on an in-memory DuckDB, or the real loaders on s
 
 import functools
 import os
+import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
@@ -341,6 +342,11 @@ class TestUsLoader:
         for df in (new, both):
             assert df.schema == legacy.schema
             assert df.drop("dateEpoch").equals(legacy.drop("dateEpoch"))
+
+
+def test_the_gap_fade_module_loads_from_a_plain_checkout():
+    folder = os.path.join(ROOT, "strategies", "pair_trading")
+    subprocess.run([sys.executable, "-c", "import us_gap_fade_prod"], cwd=folder, check=True)
 
 
 def test_the_loaders_date_a_session_that_crosses_utc_midnight():
