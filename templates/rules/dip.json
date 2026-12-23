@@ -1,0 +1,5 @@
+{
+  "if": {"instrument": "US:BBB", "op": "<", "threshold": 0},
+  "then": [{"instrument": "US:BBB", "weight": 0.5}],
+  "else": []
+}

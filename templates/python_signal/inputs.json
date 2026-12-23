@@ -1,0 +1,9 @@
+{
+  "as_of_epoch": 1704204000,
+  "observations": [
+    {"instrument": "US:AAA", "available_epoch": 1704203000, "value": 2.0},
+    {"instrument": "US:BBB", "available_epoch": 1704203000, "value": -1.0},
+    {"instrument": "US:BBB", "available_epoch": 1704204000, "value": 1.0},
+    {"instrument": "US:CCC", "available_epoch": 1704204001, "value": 3.0}
+  ]
+}

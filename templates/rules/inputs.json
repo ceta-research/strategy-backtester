@@ -1,0 +1,10 @@
+{
+  "exchange": "NYSE",
+  "session_date": "2025-11-28",
+  "observations": [
+    {"instrument": "US:AAA", "available_epoch": 1764352801, "value": -3},
+    {"instrument": "US:BBB", "available_epoch": 1764352740, "value": -1},
+    {"instrument": "US:AAA", "available_epoch": 1764352800, "value": 2},
+    {"instrument": "US:AAA", "available_epoch": 1764352200, "value": -2}
+  ]
+}
