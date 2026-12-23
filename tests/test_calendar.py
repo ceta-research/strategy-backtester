@@ -15,7 +15,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from engine import benchmark as B  # noqa: E402
 from engine import calendar as C  # noqa: E402
+from engine import charges as CH  # noqa: E402
 from engine import intraday_breakout_pipeline as IBP  # noqa: E402
+from engine import intraday_pipeline as IP  # noqa: E402
 from engine import intraday_simulator_v2 as ISIM  # noqa: E402
 from engine import intraday_sql_builder as ISQL  # noqa: E402
 from engine import scanner, simulator, utils  # noqa: E402
@@ -66,10 +68,17 @@ def test_env_path_override_loads_custom_catalog(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("mutator", [
     lambda d: d.update({"schema_version": 2}),
+    lambda d: d.update({"schema_version": True}),
     lambda d: d.update({"exchanges": []}),
     lambda d: d["exchanges"][0].update({"timezone": "Invalid/Timezone"}),
     lambda d: d["exchanges"][0].update({"holiday_set": "MISSING"}),
     lambda d: d["exchanges"][0].update({"regular_session": {"open": "15:30", "close": "09:15"}}),
+    lambda d: d["exchanges"][0].update({"pre_open": {}}),
+    lambda d: d["exchanges"][0].update({"intraday_square_off": ""}),
+    lambda d: d["exchanges"][0].update({"intraday_square_off": False}),
+    lambda d: d["exchanges"][0].update({"aliases": [123]}),
+    lambda d: d["holiday_sets"]["IN_EQUITIES"].update({"holidays": {}}),
+    lambda d: d["holiday_sets"]["IN_EQUITIES"].update({"holidays": None}),
     lambda d: d["holiday_sets"]["IN_EQUITIES"]["holidays"].append({"date": "2025-10-21", "name": "Clashes Special"}),
     lambda d: d["exchanges"].append({**d["exchanges"][0]}),
 ])
@@ -346,7 +355,8 @@ def test_intraday_sql_builder_optional_session_hours_filter():
         "filter_session_hours": True,
     }
     sql = ISQL.build_orb_signal_sql(cfg)
-    assert "BETWEEN 570 AND 960" in sql
+    assert ">= 570" in sql
+    assert "< 960" in sql
 
 
 # ── Engine integration: benchmark & cloud orchestrator ───────────────────
@@ -376,3 +386,223 @@ def test_cloud_orchestrator_uploads_calendar_module_and_data():
         files = set(orch.discover_files(mode))
         assert "engine/calendar.py" in files
         assert "engine/data/calendars.json" in files
+
+
+# ── Regression tests from cross-model review ─────────────────────────────
+
+
+def test_simulator_calendar_sessions_only_skips_closed_entries_and_rolls_closed_exits():
+    fri = _utc_epoch(2026, 1, 23)
+    sat = _utc_epoch(2026, 1, 24)
+    sun = _utc_epoch(2026, 1, 25)
+    mon_hol = _utc_epoch(2026, 1, 26)  # NSE Republic Day holiday
+    tue = _utc_epoch(2026, 1, 27)
+
+    stats = {
+        ep: {
+            "NSE:A": {"close": 100.0, "avg_txn": 1e9},
+            "NSE:B": {"close": 100.0, "avg_txn": 1e9},
+            "NSE:C": {"close": 100.0, "avg_txn": 1e9},
+        }
+        for ep in [fri, sat, sun, mon_hol, tue]
+    }
+    # NSE:A enters on closed Saturday, NSE:B enters on closed Republic Day,
+    # NSE:C enters on open Friday with exit scheduled on closed Republic Day (rolls to Tue).
+    df_orders = pl.DataFrame([
+        {"instrument": "NSE:A", "entry_epoch": sat, "exit_epoch": tue, "entry_price": 100.0, "exit_price": 105.0},
+        {"instrument": "NSE:B", "entry_epoch": mon_hol, "exit_epoch": tue, "entry_price": 100.0, "exit_price": 105.0},
+        {"instrument": "NSE:C", "entry_epoch": fri, "exit_epoch": mon_hol, "entry_price": 100.0, "exit_price": 104.0},
+    ])
+    sim_cfg = {"max_positions": 5, "max_positions_per_instrument": 1, "order_value": {"type": "fixed", "value": 100_000}}
+
+    # Full span through Tuesday: only NSE:C trades, exiting on Tuesday (rolled from Monday holiday)
+    ctx_tue = {
+        "exchange": "NSE", "calendar_sessions_only": True,
+        "start_margin": 1_000_000, "start_epoch": fri, "end_epoch": tue, "slippage_rate": 0.0,
+    }
+    _, _, _, _, trade_log = simulator.process(ctx_tue, df_orders, stats, {}, sim_cfg, "closed_orders")
+    assert [t["instrument"] for t in trade_log] == ["NSE:C"]
+    assert trade_log[0]["entry_epoch"] == fri
+    assert trade_log[0]["exit_epoch"] == tue
+    assert all(t["exit_epoch"] >= t["entry_epoch"] for t in trade_log)
+
+    # Weekend end_epoch (Sunday): Saturday entry must NOT execute and force-close on preceding Friday
+    ctx_sun = {**ctx_tue, "end_epoch": sun}
+    _, _, _, _, sun_trades = simulator.process(ctx_sun, df_orders, stats, {}, sim_cfg, "weekend_end")
+    assert [t["instrument"] for t in sun_trades] == ["NSE:C"]
+    assert all(t["exit_epoch"] >= t["entry_epoch"] for t in sun_trades)
+
+
+def test_bhavcopy_clock_shift_honored_in_simulator_utils_and_scanner():
+    # Trade dates on NSE: Mon Jan 12 (open), Thu Jan 15 (Maharashtra Elections holiday), Fri Jan 16 (open).
+    # Bhavcopy stores each session 1 day earlier (-86400s): Jan 11, Jan 14, Jan 15.
+    mon_bhav = _utc_epoch(2026, 1, 11)   # trade date 2026-01-12 (open)
+    thu_hol_bhav = _utc_epoch(2026, 1, 14)  # trade date 2026-01-15 (holiday)
+    fri_bhav = _utc_epoch(2026, 1, 15)   # trade date 2026-01-16 (open)
+
+    expected = B.calendar_sessions("NSE", mon_bhav, fri_bhav, provider="bhavcopy")
+    assert mon_bhav in expected and fri_bhav in expected and thu_hol_bhav not in expected
+
+    df = pl.DataFrame([
+        {"date_epoch": mon_bhav, "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0,
+         "average_price": 100.0, "volume": 1000.0, "symbol": "TCS", "instrument": "NSE:TCS", "exchange": "NSE"},
+        {"date_epoch": fri_bhav, "open": 105.0, "high": 106.0, "low": 104.0, "close": 105.0,
+         "average_price": 105.0, "volume": 1000.0, "symbol": "TCS", "instrument": "NSE:TCS", "exchange": "NSE"},
+    ])
+    stats = utils.create_epoch_wise_instrument_stats(df, exchange="NSE", provider="bhavcopy")
+    assert sorted(stats.keys()) == expected
+    filled = scanner.fill_missing_dates(df, calendar_only=True, provider="bhavcopy")
+    assert filled["date_epoch"].to_list() == expected
+
+    # Simulator with bhavcopy + calendar_sessions_only drops Jan 14 (Jan 15 holiday) and keeps Jan 11 & Jan 15
+    stats_with_hol = {**stats, thu_hol_bhav: {"NSE:TCS": {"close": 999.0, "avg_txn": 1e9}}}
+    ctx = {
+        "exchange": "NSE", "data_provider": "bhavcopy", "calendar_sessions_only": True,
+        "start_margin": 1_000_000, "start_epoch": mon_bhav, "end_epoch": fri_bhav, "slippage_rate": 0.0,
+    }
+    day_log, _, _, _, _ = simulator.process(
+        ctx, pl.DataFrame(), stats_with_hol, {},
+        {"max_positions": 5, "max_positions_per_instrument": 1}, "bhav_sim",
+    )
+    assert [d["log_date_epoch"] for d in day_log] == expected
+
+
+def test_mixed_date_sql_filter_per_date_half_days_rvol_and_sparse_bar_minute_cap():
+    cfg = {
+        "start_date": "2025-11-26",
+        "end_date": "2025-11-28",
+        "min_volume": 1_000_000,
+        "min_price": 50,
+        "min_range_pct": 0.01,
+        "or_window": 15,
+        "max_entry_bar": 120,
+        "exchange": "NYSE",
+        "filter_session_hours": True,
+    }
+    for sql in (
+        ISQL.build_orb_signal_sql(cfg),
+        ISQL.build_vwap_mr_signal_sql(cfg),
+        ISQL.build_rvol_atr_sql(["AAPL"], "2025-11-26", "2025-11-28", exchange="NYSE", filter_session_hours=True),
+    ):
+        assert "NOT IN ('2025-11-27')" in sql
+        assert "WHEN '2025-11-28' THEN" in sql
+        assert "< 780" in sql
+        assert "< 960" in sql
+
+    # Sparse Black Friday bars: bar_num 4 is at 13:20 (bar_minute=800 >= 780) and must be excluded
+    sparse_rows = [
+        {"symbol": "AAPL", "trade_date": "2025-11-28", "entry_bar": 2, "entry_price": 100.0,
+         "or_high": 99.0, "or_low": 98.0, "or_range": 1.0, "signal_strength": 0.05, "bench_ret": 0.0,
+         "bar_num": 2, "bar_minute": 580, "bar_open": 100.0, "bar_high": 100.0, "bar_low": 100.0, "bar_close": 100.0},
+        {"symbol": "AAPL", "trade_date": "2025-11-28", "entry_bar": 2, "entry_price": 100.0,
+         "or_high": 99.0, "or_low": 98.0, "or_range": 1.0, "signal_strength": 0.05, "bench_ret": 0.0,
+         "bar_num": 3, "bar_minute": 770, "bar_open": 103.0, "bar_high": 103.0, "bar_low": 103.0, "bar_close": 103.0},
+        {"symbol": "AAPL", "trade_date": "2025-11-28", "entry_bar": 2, "entry_price": 100.0,
+         "or_high": 99.0, "or_low": 98.0, "or_range": 1.0, "signal_strength": 0.05, "bench_ret": 0.0,
+         "bar_num": 4, "bar_minute": 800, "bar_open": 150.0, "bar_high": 150.0, "bar_low": 150.0, "bar_close": 150.0},
+    ]
+    res = ISIM.simulate_intraday_v2(
+        sparse_rows,
+        {"initial_capital": 500_000, "max_positions": 5, "order_value": 50_000, "exchange": "NYSE",
+         "target_pct": 1.0, "stop_pct": 0.9, "max_hold_bars": 400, "eod_buffer_bars": 0},
+    )
+    assert res["trade_count"] == 1
+    assert res["trade_log"][0]["exit_price"] == 103.0
+
+
+def test_square_off_resolver_consistency_lse_charges_and_pipeline_rvol_filter(tmp_path, monkeypatch):
+    nyse = C.get_calendar("NYSE")
+    # NYSE Black Friday: square_off_at, square_off_epoch, square_off_minute, and _date_to_epoch all agree on 12:55 EST
+    assert nyse.square_off_minute("2025-11-28") == 12 * 60 + 55
+    assert nyse.square_off_epoch("2025-11-28") == _utc_epoch(2025, 11, 28, 17, 55)
+    assert ISIM._date_to_epoch("2025-11-28", exchange="NYSE", event="square_off") == _utc_epoch(2025, 11, 28, 17, 55)
+
+    # LSE intraday charges use LSE round-trip schedule (600.0 on 100,000), not NSE (~82.41)
+    assert CH.intraday_round_trip_charges("LSE", 100_000) == 600.0
+    assert ISIM._get_charges_fn("LSE")(100_000) == 600.0
+    assert IBP._intraday_charges_fn("LSE")(100_000) == 600.0
+
+    # Pipeline passes filter_session_hours to RVOL query, applies LSE charges, and uses session open/square_off epochs
+    import yaml
+    cfg_path = tmp_path / "lse_orb.yaml"
+    cfg_path.write_text(yaml.safe_dump({
+        "static": {
+            "strategy_name": "orb", "start_date": "2026-01-01", "end_date": "2026-01-31",
+            "initial_capital": 500_000, "exchange": "LSE", "chunk_months": 12,
+        },
+        "scanner": {"min_volume": 100_000, "min_price": 50, "min_range_pct": 0.01, "filter_session_hours": [True]},
+        "entry": {"or_window": 15, "max_entry_bar": 120},
+        "exit": {"target_pct": 1.0, "stop_pct": 0.9, "max_hold_bars": 60},
+        "simulation": {"max_positions": 5, "order_value": 100_000, "eod_buffer_bars": 0},
+    }))
+    rows = (
+        make_signal_matrix_from_bars("HSBA.L", "2026-01-15", 16, 100.0, make_bars(16, [100.0, 102.0]))
+        + make_signal_matrix_from_bars("HSBA.L", "2026-01-16", 16, 100.0, make_bars(16, [100.0, 101.0]))
+    )
+    mock_client = MagicMock()
+    mock_client.query.side_effect = [rows, []]
+    monkeypatch.setattr(IP, "CetaResearch", lambda: mock_client)
+    sweep = IP.run_intraday_pipeline(str(cfg_path))
+    rvol_sql = mock_client.query.call_args_list[1].args[0]
+    assert ">= 480" in rvol_sql and "< 990" in rvol_sql
+    trades = sweep.configs[0][1].to_dict()["trades"]
+    assert len(trades) == 2
+    assert trades[0]["charges"] == 600.0
+    assert trades[0]["entry_epoch"] == _utc_epoch(2026, 1, 15, 8, 0)
+    assert trades[0]["exit_epoch"] == _utc_epoch(2026, 1, 15, 16, 25)
+
+
+def test_intraday_breakout_rejects_non_nse_blocks_late_muhurat_entries_and_handles_special_t_plus_1(tmp_path, monkeypatch):
+    import yaml
+    # Non-NSE rejected before fetching NSE daily data
+    bad_cfg = tmp_path / "lse_breakout.yaml"
+    bad_cfg.write_text(yaml.safe_dump({
+        "static": {"start_date": "2026-01-01", "end_date": "2026-01-31", "exchange": "LSE"},
+    }))
+    with pytest.raises(ValueError, match="NSE"):
+        IBP.run_intraday_breakout_pipeline(str(bad_cfg))
+
+    # Late breakouts after square-off (15:21 on 2026-11-08) and at close (14:45 on 2025-10-21) are rejected
+    cfg = {"target_pct": 5.0, "stop_pct": 5.0, "max_entry_bar": 120, "max_positions": 1}
+    late_2026 = pl.DataFrame([
+        {"symbol": "TCS.NS", "bar_minute": 860, "open": 100.0, "high": 100.0, "low": 99.0, "close": 100.0, "volume": 10},
+        {"symbol": "TCS.NS", "bar_minute": 921, "open": 100.0, "high": 105.0, "low": 100.0, "close": 104.0, "volume": 10},
+    ])
+    t_2026, _ = IBP.simulate_intraday_day(
+        late_2026, ["NSE:TCS"], {"NSE:TCS": 101.0}, cfg, margin=100_000, trade_date="2026-11-08", exchange="NSE"
+    )
+    assert t_2026 == []
+
+    at_close_2025 = pl.DataFrame([
+        {"symbol": "TCS.NS", "bar_minute": 825, "open": 100.0, "high": 100.0, "low": 99.0, "close": 100.0, "volume": 10},
+        {"symbol": "TCS.NS", "bar_minute": 885, "open": 100.0, "high": 105.0, "low": 100.0, "close": 104.0, "volume": 10},
+    ])
+    t_2025, _ = IBP.simulate_intraday_day(
+        at_close_2025, ["NSE:TCS"], {"NSE:TCS": 101.0}, cfg, margin=100_000, trade_date="2025-10-21", exchange="NSE"
+    )
+    assert t_2025 == []
+
+    # T+1 resolves directly from calendar: Fri 2026-01-30 -> Sun 2026-02-01 (Budget) even without Feb 1 daily row
+    df_no_feb1 = pl.DataFrame([
+        {"date_epoch": _utc_epoch(2026, 1, 30), "instrument": "NSE:TCS"},
+        {"date_epoch": _utc_epoch(2026, 2, 2), "instrument": "NSE:TCS"},
+    ])
+    assert IBP._next_trading_day(df_no_feb1, _utc_epoch(2026, 1, 30), ["NSE:TCS"], exchange="NSE") == "2026-02-01"
+
+    # Holiday daily rows are dropped before compute_daily_signals (no double-execution of Jan 27)
+    daily_with_hol = pl.DataFrame([
+        {"date_epoch": _utc_epoch(2026, 1, 22), "instrument": "NSE:TCS", "open": 98.0, "high": 100.0, "low": 97.0,
+         "close": 99.0, "volume": 1e7, "turnover": 1e9},
+        {"date_epoch": _utc_epoch(2026, 1, 23), "instrument": "NSE:TCS", "open": 99.0, "high": 102.0, "low": 99.0,
+         "close": 101.0, "volume": 1e7, "turnover": 1e9},
+        {"date_epoch": _utc_epoch(2026, 1, 26), "instrument": "NSE:TCS", "open": 101.0, "high": 104.0, "low": 101.0,
+         "close": 103.0, "volume": 1e7, "turnover": 1e9},  # Republic Day holiday
+    ])
+    sigs = IBP.compute_daily_signals(
+        daily_with_hol, ["NSE:TCS"], _utc_epoch(2026, 1, 22), _utc_epoch(2026, 1, 26),
+        n_day_high=2, n_day_ma=2, regime_sma_period=2, regime_entry_threshold=0.0, regime_exit_threshold=0.0,
+        exchange="NSE",
+    )
+    assert _utc_epoch(2026, 1, 26) not in sigs
+    assert _utc_epoch(2026, 1, 23) in sigs
+

@@ -14,14 +14,45 @@ from engine.calendar import try_get_calendar
 
 
 def _session_minute_filter(cfg: dict) -> str:
-    """Optional SQL bar-minute filter sourced from the shared exchange calendar."""
+    """Optional per-date SQL session-hour and holiday filter sourced from the shared calendar."""
     if not cfg.get("filter_session_hours"):
         return ""
     cal = try_get_calendar(cfg.get("exchange", "NSE"))
     if cal is None:
         return ""
-    open_min, close_min = cal.minute_range_for_dates(cfg["start_date"], cfg["end_date"])
-    return f"\n      AND CAST((m.dateEpoch % 86400) / 60 AS INTEGER) BETWEEN {open_min} AND {close_min}"
+
+    start_date, end_date = cfg["start_date"], cfg["end_date"]
+    reg_open = cal.regular_session.open_minute
+    reg_close = cal.regular_session.close_minute
+    sessions = cal.sessions_in_range(start_date, end_date, include_closed=True)
+
+    closed_holidays = [s.date.isoformat() for s in sessions if s.is_holiday]
+    irregular = [
+        s for s in sessions
+        if s.is_trading_day and (s.open_minute != reg_open or s.close_minute != reg_close)
+    ]
+
+    bar_min_expr = "CAST((m.dateEpoch % 86400) / 60 AS INTEGER)"
+    date_expr = "CAST(to_timestamp(m.dateEpoch)::DATE AS VARCHAR)"
+
+    clauses = []
+    if closed_holidays:
+        hol_list = ", ".join(f"'{d}'" for d in closed_holidays)
+        clauses.append(f"{date_expr} NOT IN ({hol_list})")
+
+    if irregular:
+        when_parts = [
+            f"WHEN '{s.date.isoformat()}' THEN {bar_min_expr} >= {s.open_minute} AND {bar_min_expr} < {s.close_minute}"
+            for s in irregular
+        ]
+        clauses.append(
+            f"(CASE {date_expr} {' '.join(when_parts)} "
+            f"ELSE {bar_min_expr} >= {reg_open} AND {bar_min_expr} < {reg_close} END)"
+        )
+    else:
+        clauses.append(f"{bar_min_expr} >= {reg_open} AND {bar_min_expr} < {reg_close}")
+
+    return "".join(f"\n      AND {c}" for c in clauses)
 
 
 def _orb_shared_ctes(cfg: dict) -> str:
@@ -65,7 +96,9 @@ bars AS (
     SELECT
         m.symbol,
         to_timestamp(m.dateEpoch)::DATE AS trade_date,
-        m.dateEpoch, m.open, m.high, m.low, m.close, m.volume,
+        m.dateEpoch,
+        CAST((m.dateEpoch % 86400) / 60 AS INTEGER) AS bar_minute,
+        m.open, m.high, m.low, m.close, m.volume,
         ROW_NUMBER() OVER (
             PARTITION BY m.symbol, to_timestamp(m.dateEpoch)::DATE
             ORDER BY m.dateEpoch
@@ -140,7 +173,7 @@ SELECT
     e.symbol, e.trade_date, e.entry_bar, e.entry_price,
     e.or_high, e.or_low, e.or_range,
     e.or_range / NULLIF(e.or_low, 0) AS signal_strength,
-    b.bar_num, b.open AS bar_open, b.high AS bar_high, b.low AS bar_low, b.close AS bar_close,
+    b.bar_num, b.bar_minute, b.open AS bar_open, b.high AS bar_high, b.low AS bar_low, b.close AS bar_close,
     bench.bench_ret
 FROM first_entry e
 JOIN bars b ON b.symbol = e.symbol AND b.trade_date = e.trade_date
@@ -152,7 +185,9 @@ ORDER BY e.trade_date, e.symbol, b.bar_num
 
 def build_rvol_atr_sql(symbols: list, start_date: str, end_date: str,
                        symbol_filter: str = "symbol NOT LIKE '%.%'",
-                       exchange_filter: str = "m.exchange = 'NASDAQ'") -> str:
+                       exchange_filter: str = "m.exchange = 'NASDAQ'",
+                       exchange: str = "NASDAQ",
+                       filter_session_hours: bool = False) -> str:
     """Build a lightweight SQL query to compute RVOL and ATR for specific symbols.
 
     Run AFTER the signal matrix query, using the entry symbols discovered.
@@ -162,6 +197,12 @@ def build_rvol_atr_sql(symbols: list, start_date: str, end_date: str,
         symbol, trade_date, rvol, atr_14
     """
     symbol_list = ", ".join(f"'{s}'" for s in symbols)
+    session_filter = _session_minute_filter({
+        "start_date": start_date,
+        "end_date": end_date,
+        "exchange": exchange,
+        "filter_session_hours": filter_session_hours,
+    })
 
     return f"""
 WITH
@@ -204,7 +245,7 @@ minute_bars AS (
     FROM fmp.stock_prices_minute m
     WHERE m.symbol IN ({symbol_list})
       AND {exchange_filter}
-      AND to_timestamp(m.dateEpoch)::DATE BETWEEN '{start_date}' AND '{end_date}'
+      AND to_timestamp(m.dateEpoch)::DATE BETWEEN '{start_date}' AND '{end_date}'{session_filter}
 ),
 first_5min_volume AS (
     SELECT symbol, trade_date, SUM(volume) AS vol_5min
@@ -278,7 +319,9 @@ bars AS (
     SELECT
         m.symbol,
         to_timestamp(m.dateEpoch)::DATE AS trade_date,
-        m.dateEpoch, m.open, m.high, m.low, m.close, m.volume,
+        m.dateEpoch,
+        CAST((m.dateEpoch % 86400) / 60 AS INTEGER) AS bar_minute,
+        m.open, m.high, m.low, m.close, m.volume,
         ROW_NUMBER() OVER (
             PARTITION BY m.symbol, to_timestamp(m.dateEpoch)::DATE
             ORDER BY m.dateEpoch
@@ -356,7 +399,7 @@ SELECT
     e.entry_price AS or_low,
     e.entry_vwap - e.entry_price AS or_range,
     e.dip_magnitude AS signal_strength,
-    b.bar_num, b.open AS bar_open, b.high AS bar_high, b.low AS bar_low, b.close AS bar_close,
+    b.bar_num, b.bar_minute, b.open AS bar_open, b.high AS bar_high, b.low AS bar_low, b.close AS bar_close,
     bench.bench_ret
 FROM first_entry e
 JOIN bars b ON b.symbol = e.symbol AND b.trade_date = e.trade_date

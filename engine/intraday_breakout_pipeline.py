@@ -30,7 +30,7 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_ROOT)
 
 from engine.calendar import get_calendar, try_get_calendar
-from engine.charges import nse_intraday_charges, us_intraday_charges
+from engine.charges import intraday_round_trip_charges
 from engine.internal_regime import compute_internal_regime_epochs_hysteresis, compute_internal_regime_epochs
 from lib import provenance
 from lib.backtest_result import BacktestResult, SweepResult
@@ -40,7 +40,6 @@ from lib.equity_curve import Frequency
 SECONDS_IN_ONE_DAY = 86400
 
 _FMP_SUFFIX = {"NSE": ".NS", "BSE": ".BO", "LSE": ".L"}
-_US_EXCHANGES = {"US", "NYSE", "NASDAQ", "AMEX"}
 
 
 def _to_fmp_symbol(instrument: str, exchange: str = "NSE") -> str:
@@ -50,7 +49,7 @@ def _to_fmp_symbol(instrument: str, exchange: str = "NSE") -> str:
 
 
 def _intraday_charges_fn(exchange: str):
-    return us_intraday_charges if exchange.upper() in _US_EXCHANGES else nse_intraday_charges
+    return lambda order_value: intraday_round_trip_charges(exchange, order_value)
 
 
 # ── Data fetching ────────────────────────────────────────────────────────
@@ -251,13 +250,22 @@ def compute_daily_signals(
     regime_sma_period: int = 50,
     regime_entry_threshold: float = 0.4,
     regime_exit_threshold: float = 0.35,
+    exchange: str = "NSE",
 ) -> dict[int, list[str]]:
     """Compute breakout + regime signals on daily data.
 
     Returns dict mapping date_epoch -> list of eligible instruments.
-    Only dates within [start_epoch, end_epoch] are returned.
+    Only dates within [start_epoch, end_epoch] are returned; closed calendar
+    dates are dropped before indicator calculation.
     """
     df = df_daily.filter(pl.col("instrument").is_in(universe))
+    cal = try_get_calendar(exchange)
+    if cal is not None and not df.is_empty():
+        open_epochs = [
+            ep for ep in df["date_epoch"].unique().to_list()
+            if cal.is_trading_day(datetime.fromtimestamp(cal.resolve_session_date_epoch(ep), tz=timezone.utc).date())
+        ]
+        df = df.filter(pl.col("date_epoch").is_in(open_epochs))
     df = df.sort(["instrument", "date_epoch"])
 
     # Compute indicators
@@ -363,16 +371,16 @@ def simulate_intraday_day(
         open_minute, close_minute = 555, 930
         default_exit_minute = 925
 
-    max_entry_minute = min(open_minute + max_entry_bar, close_minute)
     if config.get("eod_exit_minute") is not None:
-        eod_exit_minute = min(config["eod_exit_minute"], close_minute)
+        eod_exit_minute = min(config["eod_exit_minute"], close_minute - 1)
     else:
-        eod_exit_minute = default_exit_minute
+        eod_exit_minute = min(default_exit_minute, close_minute - 1)
+    max_entry_minute = min(open_minute + max_entry_bar, eod_exit_minute - 1)
     max_positions = config.get("max_positions", 5)
     order_value = margin / max_positions if max_positions > 0 else 0
     charges_fn = _intraday_charges_fn(exchange)
 
-    if order_value <= 0 or minute_df.is_empty():
+    if order_value <= 0 or minute_df.is_empty() or max_entry_minute < open_minute:
         return [], 0.0
 
     trades = []
@@ -389,11 +397,11 @@ def simulate_intraday_day(
         if prior_high is None or prior_high <= 0:
             continue
 
-        # Get this instrument's minute bars within the calendar session, sorted by time
+        # Get this instrument's minute bars within the half-open calendar session [open, close)
         inst_bars = minute_df.filter(pl.col("symbol") == fmp_sym)
         if trade_date is not None:
             inst_bars = inst_bars.filter(
-                (pl.col("bar_minute") >= open_minute) & (pl.col("bar_minute") <= close_minute)
+                (pl.col("bar_minute") >= open_minute) & (pl.col("bar_minute") < close_minute)
             )
         inst_bars = inst_bars.sort("bar_minute")
         if inst_bars.is_empty():
@@ -503,6 +511,10 @@ def run_intraday_breakout_pipeline(config_path: str) -> SweepResult:
     end_date = static["end_date"]
     initial_capital = static.get("initial_capital", 1_000_000)
     exchange = static.get("exchange", "NSE")
+    if exchange.upper() != "NSE":
+        raise ValueError(
+            f"intraday_breakout_pipeline only supports exchange='NSE' (daily data reads nse.nse_charting_day); got {exchange!r}"
+        )
     chunk_months = static.get("chunk_months", 1)
 
     universe_cfg = raw.get("universe", {})
@@ -553,6 +565,7 @@ def run_intraday_breakout_pipeline(config_path: str) -> SweepResult:
         all_trades = []
         equity_points = []  # (epoch, value)
         equity_points.append((start_epoch, margin))
+        executed_dates: set[str] = set()
 
         for month_start, month_end, month_epoch in months:
             # Phase 1: Universe selection
@@ -573,6 +586,7 @@ def run_intraday_breakout_pipeline(config_path: str) -> SweepResult:
                 regime_sma_period=params.get("internal_regime_sma_period", 50),
                 regime_entry_threshold=params.get("internal_regime_threshold", 0.4),
                 regime_exit_threshold=params.get("internal_regime_exit_threshold", 0.35),
+                exchange=exchange,
             )
 
             if not signals:
@@ -583,23 +597,29 @@ def run_intraday_breakout_pipeline(config_path: str) -> SweepResult:
             signal_day_highs = _compute_signal_day_highs(df_daily, universe,
                                                           m_start_epoch, m_end_epoch)
 
+            # Resolve T+1 execution dates before fetching minute data so month-end
+            # signals rolling into the 1st of the next month (e.g. Feb 1 Budget) are fetched.
+            exec_plan = []
+            for epoch in sorted(signals.keys()):
+                next_date = _next_trading_day(df_daily, epoch, universe, exchange=exchange)
+                if next_date is None or next_date in executed_dates:
+                    continue
+                executed_dates.add(next_date)
+                exec_plan.append((epoch, next_date))
+
+            if not exec_plan:
+                continue
+
+            fetch_end = max(month_end, max(d for _, d in exec_plan))
+
             # Phase 3: Fetch minute data for eligible stocks
             minute_data = fetch_minute_bars_batch(
-                client, signals, month_start, month_end, exchange=exchange
+                client, signals, month_start, fetch_end, exchange=exchange
             )
 
             # Phase 4: Simulate each day
             month_trades = 0
-            for epoch in sorted(signals.keys()):
-                dt = datetime.fromtimestamp(epoch, tz=timezone.utc)
-                date_str = dt.strftime("%Y-%m-%d")
-
-                # The signal fires on day T. We trade on day T+1.
-                # Find the next trading day's date
-                next_date = _next_trading_day(df_daily, epoch, universe, exchange=exchange)
-                if next_date is None:
-                    continue
-
+            for epoch, next_date in exec_plan:
                 minute_df = minute_data.get(next_date, pl.DataFrame())
                 if minute_df.is_empty():
                     continue
@@ -715,10 +735,17 @@ def _compute_signal_day_highs(df_daily: pl.DataFrame, universe: list[str],
 
 def _next_trading_day(df_daily: pl.DataFrame, epoch: int,
                        universe: list[str], exchange: str = "NSE") -> str | None:
-    """Find the next trading day after epoch for any instrument in universe.
+    """Find the next trading day after epoch.
 
-    Skips dates the shared exchange calendar marks closed (holidays and non-special weekends).
+    Uses the shared exchange calendar when `exchange` is registered (so T+1 follows the
+    exchange schedule even if a daily row is missing, such as a weekend special session).
+    Falls back to the next daily row in `df_daily` for unregistered exchanges.
     """
+    cal = try_get_calendar(exchange)
+    if cal is not None:
+        signal_date = datetime.fromtimestamp(cal.resolve_session_date_epoch(epoch), tz=timezone.utc).date()
+        return cal.next_trading_day(signal_date).isoformat()
+
     next_days = (df_daily
                  .filter(
                      (pl.col("date_epoch") > epoch)
@@ -726,18 +753,14 @@ def _next_trading_day(df_daily: pl.DataFrame, epoch: int,
                  )
                  .select("date_epoch")
                  .unique()
-                 .sort("date_epoch"))
+                 .sort("date_epoch")
+                 .head(1))
 
     if next_days.is_empty():
         return None
 
-    cal = try_get_calendar(exchange)
-    for next_epoch in next_days["date_epoch"].to_list():
-        day = datetime.fromtimestamp(next_epoch, tz=timezone.utc).date()
-        if cal is None or cal.is_trading_day(day):
-            return day.isoformat()
-
-    return None
+    next_epoch = next_days["date_epoch"][0]
+    return datetime.fromtimestamp(next_epoch, tz=timezone.utc).strftime("%Y-%m-%d")
 
 
 def _cartesian(params: dict) -> list[dict]:

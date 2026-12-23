@@ -28,7 +28,7 @@ from typing import NamedTuple
 import polars as pl
 
 from engine import charting_repairs
-from engine.calendar import default_registry, try_get_calendar
+from engine.calendar import PROVIDER_CLOCK_SHIFT, default_registry, try_get_calendar
 from engine.config_loader import benchmark_ref
 from engine.constants import SECONDS_IN_ONE_DAY as DAY
 from engine.data_provider import CRDataProvider, _epoch_to_date_str, midnight
@@ -40,7 +40,7 @@ SESSION_SHARE = 0.5    # a day is a session when the provider holds at least thi
 SESSION_WINDOW = 21    # the days around a day whose median row count is its usual
 
 # Each provider's stamp for a session, less 00:00 UTC on its trade date.
-CLOCK = {"nse_charting": 0, "nse_charting_repaired": 0, "cr": 0, "bhavcopy": -DAY}
+CLOCK = dict(PROVIDER_CLOCK_SHIFT)
 TABLE = {"nse_charting": "nse.nse_charting_day", "nse_charting_repaired": "nse.nse_charting_day",
          "bhavcopy": "nse.nse_bhavcopy_historical", "cr": "fmp.stock_eod"}
 INDEX_TABLE = "fmp.index_prices_daily"

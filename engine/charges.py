@@ -194,6 +194,23 @@ def calculate_round_trip(exchange, order_value, segment="EQUITY",
     return round(buy + sell, 2)
 
 
+def lse_intraday_charges(order_value):
+    """Round-trip intraday charges for LSE using the UK equity fee schedule."""
+    return calculate_round_trip("LSE", order_value, segment="EQUITY", trade_type="INTRADAY")
+
+
+def intraday_round_trip_charges(exchange, order_value):
+    """Shared exchange-aware round-trip intraday charges dispatcher."""
+    code = exchange.upper() if isinstance(exchange, str) else ""
+    if code in US_EXCHANGES:
+        return us_intraday_charges(order_value)
+    if code == "LSE":
+        return lse_intraday_charges(order_value)
+    if code in INDIA_EXCHANGES:
+        return nse_intraday_charges(order_value)
+    return calculate_round_trip(code, order_value, segment="EQUITY", trade_type="INTRADAY")
+
+
 # ── Per-exchange internals ───────────────────────────────────────────────
 
 def _us_per_side(order_value, which_side):

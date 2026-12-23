@@ -14,13 +14,16 @@ from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 from engine.calendar import get_calendar, try_get_calendar
-from engine.charges import nse_intraday_charges, us_intraday_charges
+from engine.charges import lse_intraday_charges, nse_intraday_charges, us_intraday_charges
 
 
 def _get_charges_fn(exchange: str):
     """Return the charge calculator for the given exchange."""
-    if exchange in ("NASDAQ", "NYSE", "AMEX", "US"):
+    code = exchange.upper() if isinstance(exchange, str) else ""
+    if code in ("NASDAQ", "NYSE", "AMEX", "US"):
         return us_intraday_charges
+    if code == "LSE":
+        return lse_intraday_charges
     return nse_intraday_charges
 
 
@@ -44,10 +47,9 @@ def _date_to_epoch(date_str: str, exchange: str | None = None, *, event: str = "
     if event == "close" and sess.close_epoch is not None:
         return sess.close_epoch
     if event == "square_off":
-        if sess.intraday_square_off_at is not None:
-            return int(sess.intraday_square_off_at.timestamp())
-        if sess.close_epoch is not None:
-            return sess.close_epoch
+        sq_epoch = cal.square_off_epoch(day_str)
+        if sq_epoch is not None:
+            return sq_epoch
     raise ValueError(f"unsupported session event: {event!r}")
 
 
@@ -139,16 +141,29 @@ def simulate_intraday_v2(signal_matrix: list, config: dict) -> dict:
     for d in sorted(entries_by_date.keys()):
         day_exit_config = exit_config
         day_session_bars = None
+        day_session_window = None
         if cal is not None:
             sess = cal.session_for_date(d[:10])
             if not sess.is_trading_day:
                 continue
+            day_session_window = (sess.open_minute, sess.close_minute)
+            day_exit_config = {**exit_config, "session_window": day_session_window}
             if sess.is_half_day or sess.is_special:
                 day_session_bars = sess.duration_minutes
-                day_exit_config = {**exit_config, "session_bars": day_session_bars}
+                day_exit_config["session_bars"] = day_session_bars
         day_entries = entries_by_date[d]
-        if day_session_bars is not None:
-            day_entries = [e for e in day_entries if (e.get("entry_bar") or 0) <= day_session_bars]
+        if day_session_window is not None or day_session_bars is not None:
+            filtered_entries = []
+            for e in day_entries:
+                entry_bars = e.get("bars") or []
+                first_min = entry_bars[0].get("bar_minute") if entry_bars else None
+                if first_min is not None and day_session_window is not None:
+                    if not (day_session_window[0] <= first_min < day_session_window[1]):
+                        continue
+                elif day_session_bars is not None and (e.get("entry_bar") or 0) > day_session_bars:
+                    continue
+                filtered_entries.append(e)
+            day_entries = filtered_entries
             if not day_entries:
                 continue
 
@@ -354,6 +369,7 @@ def _build_entry_signals(signal_matrix: list) -> dict:
             "bars": [
                 {
                     "bar_num": r["bar_num"],
+                    **({"bar_minute": r["bar_minute"]} if r.get("bar_minute") is not None else {}),
                     "open": r["bar_open"],
                     "high": r["bar_high"],
                     "low": r["bar_low"],
@@ -401,8 +417,18 @@ def _resolve_exit(entry: dict, config: dict) -> dict:
         {"exit_bar": int, "exit_price": float, "exit_type": str}
     """
     bars = entry["bars"]
+    session_window = config.get("session_window")
     session_bars = config.get("session_bars")
-    if session_bars is not None and session_bars > 0:
+    if session_window is not None and any(b.get("bar_minute") is not None for b in bars):
+        open_min, close_min = session_window
+        session_scoped = [
+            b for b in bars
+            if b.get("bar_minute") is None or (open_min <= b["bar_minute"] < close_min)
+        ]
+        if not session_scoped:
+            return {"exit_bar": bars[0]["bar_num"], "exit_price": bars[0]["close"], "exit_type": "eod"}
+        bars = session_scoped
+    elif session_bars is not None and session_bars > 0:
         session_scoped = [b for b in bars if b["bar_num"] <= session_bars]
         if not session_scoped:
             return {"exit_bar": bars[0]["bar_num"], "exit_price": bars[0]["close"], "exit_type": "eod"}

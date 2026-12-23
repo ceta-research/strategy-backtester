@@ -29,6 +29,21 @@ _CLOCK_RE = re.compile(r"^(\d{2}):(\d{2})$")
 # catalog entry, applied only when the catalog doesn't declare the exchange directly.
 _FALLBACK_ALIASES = {"AMEX": "NYSE"}
 
+# Each data provider's stored daily epoch less 00:00 UTC on the session's trade date.
+PROVIDER_CLOCK_SHIFT = {
+    "nse_charting": 0,
+    "nse_charting_repaired": 0,
+    "cr": 0,
+    "bhavcopy": -SECONDS_IN_ONE_DAY,
+}
+
+
+def provider_clock_shift(provider: str | None) -> int:
+    """Return the stored-epoch offset (seconds) for a known data provider (0 if unknown)."""
+    if not provider:
+        return 0
+    return PROVIDER_CLOCK_SHIFT.get(provider, 0)
+
 
 class CalendarError(ValueError):
     """Raised when calendar catalog JSON is malformed or violates schema invariants."""
@@ -364,18 +379,29 @@ class ExchangeCalendar:
             return self.regular_session.close_minute - self.regular_session.open_minute
         return self.session_for_date(d).duration_minutes
 
+    def square_off_at(self, d: date | str, *, buffer_minutes: int = 5) -> datetime | None:
+        """Exchange-local tz-aware datetime for intraday square-off, or None if closed."""
+        sess = self.session_for_date(d)
+        if not sess.is_trading_day or sess.open_at is None or sess.close_at is None:
+            return None
+        if sess.intraday_square_off_at is not None:
+            return sess.intraday_square_off_at
+        buffered = sess.close_at - timedelta(minutes=buffer_minutes)
+        return max(sess.open_at, buffered)
+
+    def square_off_epoch(self, d: date | str, *, buffer_minutes: int = 5) -> int | None:
+        """DST-aware UTC epoch seconds for intraday square-off, or None if closed."""
+        sq = self.square_off_at(d, buffer_minutes=buffer_minutes)
+        return int(sq.timestamp()) if sq is not None else None
+
     def square_off_minute(self, d: date | str | None = None, buffer_minutes: int = 5) -> int | None:
         """Exchange-local minute since midnight for intraday square-off."""
         if d is None:
             if self.intraday_square_off is not None:
                 return _clock_minutes(self.intraday_square_off)
             return max(self.regular_session.open_minute, self.regular_session.close_minute - buffer_minutes)
-        sess = self.session_for_date(d)
-        if not sess.is_trading_day or sess.open_minute is None or sess.close_minute is None:
-            return None
-        if sess.intraday_square_off_at is not None:
-            return _clock_minutes(sess.intraday_square_off_at.timetz())
-        return max(sess.open_minute, sess.close_minute - buffer_minutes)
+        sq = self.square_off_at(d, buffer_minutes=buffer_minutes)
+        return _clock_minutes(sq.timetz()) if sq is not None else None
 
     def minute_range_for_dates(self, start: date | str, end: date | str) -> tuple[int, int]:
         """Inclusive (min_open_minute, max_close_minute) covering all trading sessions in [start, end]."""
@@ -548,6 +574,21 @@ def _parse_window(raw: Any, label: str) -> TimeWindow:
     return TimeWindow(open=open_t, close=close_t)
 
 
+def _require_list(raw: dict[str, Any], key: str, label: str) -> list[Any]:
+    if key not in raw:
+        return []
+    val = raw[key]
+    if not isinstance(val, list):
+        raise CalendarError(f"{label}.{key}: must be a list")
+    return val
+
+
+def _parse_optional_window(raw: dict[str, Any], key: str, label: str) -> TimeWindow | None:
+    if key not in raw or raw[key] is None:
+        return None
+    return _parse_window(raw[key], f"{label}.{key}")
+
+
 def _parse_holiday_set(name: str, raw: Any) -> _HolidaySet:
     if not isinstance(name, str) or not name.strip():
         raise CalendarError("holiday_set name must not be empty")
@@ -557,13 +598,17 @@ def _parse_holiday_set(name: str, raw: Any) -> _HolidaySet:
     if unknown:
         raise CalendarError(f"holiday_set {name!r}: unexpected fields {sorted(unknown)}")
 
-    raw_years = raw.get("covered_years", [])
-    if not isinstance(raw_years, list) or not all(isinstance(y, int) and not isinstance(y, bool) for y in raw_years):
+    raw_years = _require_list(raw, "covered_years", f"holiday_set {name!r}")
+    if not all(isinstance(y, int) and not isinstance(y, bool) for y in raw_years):
         raise CalendarError(f"holiday_set {name!r}: covered_years must be a list of ints")
     covered_years = tuple(sorted(set(raw_years)))
 
+    raw_source = raw.get("source", "")
+    if raw_source is not None and not isinstance(raw_source, str):
+        raise CalendarError(f"holiday_set {name!r}: source must be a string")
+
     holidays: dict[date, Holiday] = {}
-    for item in raw.get("holidays", []):
+    for item in _require_list(raw, "holidays", f"holiday_set {name!r}"):
         if not isinstance(item, dict) or set(item) - {"date", "name"}:
             raise CalendarError(f"holiday_set {name!r}: malformed holiday entry")
         day = _parse_date(item.get("date"))
@@ -576,7 +621,7 @@ def _parse_holiday_set(name: str, raw: Any) -> _HolidaySet:
         holidays[day] = Holiday(date=day, name=hname)
 
     half_days: dict[date, HalfDay] = {}
-    for item in raw.get("half_days", []):
+    for item in _require_list(raw, "half_days", f"holiday_set {name!r}"):
         if not isinstance(item, dict) or set(item) - {"date", "open", "close", "pre_open", "post_close", "name"}:
             raise CalendarError(f"holiday_set {name!r}: malformed half_day entry")
         day = _parse_date(item.get("date"))
@@ -589,16 +634,12 @@ def _parse_holiday_set(name: str, raw: Any) -> _HolidaySet:
             raise CalendarError(f"holiday_set {name!r}: duplicate half_day date {day}")
         if day in holidays:
             raise CalendarError(f"holiday_set {name!r}: date {day} cannot be both holiday and half_day")
-        pre = _parse_window(item["pre_open"], f"{name}.half_days[{day}].pre_open") if item.get("pre_open") else None
-        post = (
-            _parse_window(item["post_close"], f"{name}.half_days[{day}].post_close")
-            if item.get("post_close")
-            else None
-        )
+        pre = _parse_optional_window(item, "pre_open", f"{name}.half_days[{day}]")
+        post = _parse_optional_window(item, "post_close", f"{name}.half_days[{day}]")
         half_days[day] = HalfDay(date=day, open=win.open, close=win.close, name=hname, pre_open=pre, post_close=post)
 
     specials: dict[date, SpecialSession] = {}
-    for item in raw.get("special_sessions", []):
+    for item in _require_list(raw, "special_sessions", f"holiday_set {name!r}"):
         if not isinstance(item, dict) or set(item) - {"date", "open", "close", "pre_open", "post_close", "name"}:
             raise CalendarError(f"holiday_set {name!r}: malformed special_session entry")
         day = _parse_date(item.get("date"))
@@ -611,8 +652,8 @@ def _parse_holiday_set(name: str, raw: Any) -> _HolidaySet:
             raise CalendarError(f"holiday_set {name!r}: duplicate special_session date {day}")
         if day in holidays or day in half_days:
             raise CalendarError(f"holiday_set {name!r}: date {day} conflicts with holiday or half_day")
-        pre = _parse_window(item["pre_open"], f"{name}.special[{day}].pre_open") if item.get("pre_open") else None
-        post = _parse_window(item["post_close"], f"{name}.special[{day}].post_close") if item.get("post_close") else None
+        pre = _parse_optional_window(item, "pre_open", f"{name}.special[{day}]")
+        post = _parse_optional_window(item, "post_close", f"{name}.special[{day}]")
         specials[day] = SpecialSession(
             date=day, open=win.open, close=win.close, name=sname, pre_open=pre, post_close=post
         )
@@ -620,11 +661,21 @@ def _parse_holiday_set(name: str, raw: Any) -> _HolidaySet:
     return _HolidaySet(
         covered_years=covered_years,
         covered_year_set=frozenset(covered_years),
-        source=str(raw.get("source", "")),
+        source=raw_source or "",
         holidays=holidays,
         half_days=half_days,
         special_sessions=specials,
     )
+
+
+def _require_str(raw: dict[str, Any], key: str, label: str, *, allow_empty: bool = False) -> str:
+    val = raw.get(key)
+    if not isinstance(val, str):
+        raise CalendarError(f"{label}.{key}: must be a string")
+    stripped = val.strip()
+    if not allow_empty and not stripped:
+        raise CalendarError(f"{label}.{key}: must not be empty")
+    return stripped
 
 
 def load_registry_from_json(raw: str | bytes | dict[str, Any]) -> CalendarRegistry:
@@ -644,8 +695,9 @@ def load_registry_from_json(raw: str | bytes | dict[str, Any]) -> CalendarRegist
     unknown_top = set(payload) - {"schema_version", "holiday_sets", "exchanges"}
     if unknown_top:
         raise CalendarError(f"unexpected top-level calendar fields: {sorted(unknown_top)}")
-    if payload.get("schema_version") != 1:
-        raise CalendarError(f"unsupported schema_version: {payload.get('schema_version')!r}")
+    sv = payload.get("schema_version")
+    if isinstance(sv, bool) or sv != 1:
+        raise CalendarError(f"unsupported schema_version: {sv!r}")
 
     raw_sets = payload.get("holiday_sets")
     if not isinstance(raw_sets, dict):
@@ -682,16 +734,14 @@ def load_registry_from_json(raw: str | bytes | dict[str, Any]) -> CalendarRegist
         unknown = set(item) - allowed_ex_fields
         if unknown:
             raise CalendarError(f"exchange {item.get('code')!r}: unexpected fields {sorted(unknown)}")
-        code = _normalize_code(item.get("code", ""))
-        if not code:
-            raise CalendarError("exchange code must not be empty")
-        tz_name = str(item.get("timezone", "")).strip()
+        code = _normalize_code(_require_str(item, "code", "exchange"))
+        tz_name = _require_str(item, "timezone", f"exchange {code}")
         try:
             tz = ZoneInfo(tz_name)
         except (ZoneInfoNotFoundError, KeyError, ValueError) as exc:
             raise CalendarError(f"exchange {code}: invalid timezone {tz_name!r}") from exc
 
-        hs_name = str(item.get("holiday_set", "")).strip()
+        hs_name = _require_str(item, "holiday_set", f"exchange {code}")
         if hs_name not in holiday_sets:
             raise CalendarError(f"exchange {code}: unknown holiday_set {hs_name!r}")
 
@@ -708,27 +758,45 @@ def load_registry_from_json(raw: str | bytes | dict[str, Any]) -> CalendarRegist
             raise CalendarError(f"exchange {code}: settlement_days must be a non-negative int")
 
         reg_session = _parse_window(item.get("regular_session"), f"{code}.regular_session")
-        pre_open = _parse_window(item["pre_open"], f"{code}.pre_open") if item.get("pre_open") else None
-        post_close = _parse_window(item["post_close"], f"{code}.post_close") if item.get("post_close") else None
-        sq_raw = item.get("intraday_square_off")
-        sq_time = _parse_clock(sq_raw) if sq_raw else None
+        pre_open = _parse_optional_window(item, "pre_open", code)
+        post_close = _parse_optional_window(item, "post_close", code)
+        if "intraday_square_off" in item and item["intraday_square_off"] is not None:
+            sq_time = _parse_clock(item["intraday_square_off"])
+        else:
+            sq_time = None
 
-        raw_aliases = item.get("aliases", [])
-        if not isinstance(raw_aliases, list):
-            raise CalendarError(f"exchange {code}: aliases must be a list")
-        norm_aliases = tuple(_normalize_code(a) for a in raw_aliases if _normalize_code(a))
+        raw_aliases = _require_list(item, "aliases", f"exchange {code}")
+        norm_alias_list: list[str] = []
+        for a in raw_aliases:
+            if not isinstance(a, str) or not a.strip():
+                raise CalendarError(f"exchange {code}: aliases must be non-empty strings")
+            norm_alias_list.append(_normalize_code(a))
+        norm_aliases = tuple(norm_alias_list)
 
         if code in by_code:
             raise CalendarError(f"duplicate exchange code: {code!r}")
         if code in aliases:
             raise CalendarError(f"exchange code {code!r} collides with alias for {aliases[code]!r}")
 
+        mic = _normalize_code(_require_str(item, "mic", f"exchange {code}", allow_empty=True)) if "mic" in item else ""
+        ex_name = _require_str(item, "name", f"exchange {code}", allow_empty=True) if "name" in item else ""
+        country = (
+            _normalize_code(_require_str(item, "country", f"exchange {code}", allow_empty=True))
+            if "country" in item
+            else ""
+        )
+        currency = (
+            _normalize_code(_require_str(item, "currency", f"exchange {code}", allow_empty=True))
+            if "currency" in item
+            else ""
+        )
+
         cal = ExchangeCalendar(
             code=code,
-            mic=_normalize_code(item.get("mic", "")),
-            name=str(item.get("name", "")).strip(),
-            country=_normalize_code(item.get("country", "")),
-            currency=_normalize_code(item.get("currency", "")),
+            mic=mic,
+            name=ex_name,
+            country=country,
+            currency=currency,
             timezone_name=tz_name,
             tz=tz,
             aliases=norm_aliases,
@@ -808,14 +876,18 @@ def date_grid_epochs(
     *,
     exchange: str | None = None,
     calendar_only: bool = False,
+    provider: str | None = None,
+    clock_shift: int | None = None,
 ) -> list[int]:
     """Generate the daily epoch grid for [min_epoch, max_epoch].
 
     When `calendar_only=True` and `exchange` resolves to a shared calendar, yields only that
-    exchange's trading days; otherwise yields every UTC calendar day for backward compatibility.
+    exchange's trading days (shifted by `clock_shift` or `provider_clock_shift(provider)`);
+    otherwise yields every UTC calendar day for backward compatibility.
     """
     if calendar_only:
         cal = try_get_calendar(exchange)
         if cal is not None:
-            return cal.trading_day_epochs(min_epoch, max_epoch)
+            shift = provider_clock_shift(provider) if clock_shift is None else clock_shift
+            return cal.trading_day_epochs(min_epoch, max_epoch, clock_shift=shift)
     return list(range(min_epoch, max_epoch + SECONDS_IN_ONE_DAY, SECONDS_IN_ONE_DAY))

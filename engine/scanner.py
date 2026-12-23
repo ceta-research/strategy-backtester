@@ -22,11 +22,14 @@ def fill_missing_dates(
     *,
     exchange: str | None = None,
     calendar_only: bool = False,
+    provider: str | None = None,
+    clock_shift: int | None = None,
 ) -> pl.DataFrame:
     """Fill missing trading dates per instrument so rolling windows work correctly.
 
     When `calendar_only=True`, fills only trading days from the shared exchange calendar
-    (inferred from `exchange` or a single-exchange frame) instead of every UTC calendar day.
+    (inferred from `exchange` or a single-exchange frame, honoring provider `clock_shift`)
+    instead of every UTC calendar day.
     """
     min_epoch = df_tick_data["date_epoch"].min()
     max_epoch = df_tick_data["date_epoch"].max()
@@ -38,7 +41,12 @@ def fill_missing_dates(
             resolved_exchange = exchanges[0]
 
     all_epochs = date_grid_epochs(
-        min_epoch, max_epoch, exchange=resolved_exchange, calendar_only=calendar_only
+        min_epoch,
+        max_epoch,
+        exchange=resolved_exchange,
+        calendar_only=calendar_only,
+        provider=provider,
+        clock_shift=clock_shift,
     )
     epoch_df = pl.DataFrame({"date_epoch": all_epochs}).cast({"date_epoch": pl.Int64})
 
