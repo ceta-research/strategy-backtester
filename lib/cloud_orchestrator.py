@@ -35,6 +35,8 @@ EOD_ENGINE_FILES = [
     "engine/charting_repairs.py",
     "engine/hosted.py",
     "engine/benchmark.py",
+    "engine/rule_evaluator.py",
+    "engine/signal_contract.py",
     "engine/calendar.py",
     "engine/data/calendars.json",
 ]
