@@ -12,6 +12,7 @@ import re
 import yaml
 
 from engine.config_sweep import create_config_iterator
+from engine.execution import DEFAULT_SLIPPAGE_RATE, execution_profile
 
 SWEEP_SECTIONS = ("scanner", "entry", "exit", "simulation")
 
@@ -275,6 +276,13 @@ def _build_simulation_config(sim: dict, exits_first: bool = False) -> dict:
 
 
 def _build_static_config(static: dict) -> dict:
+    name = static.get("execution_profile", "")
+    try:
+        profile = execution_profile(name, slippage_rate=static.get("slippage_rate", DEFAULT_SLIPPAGE_RATE))
+    except ValueError as exc:
+        raise ConfigError("static.execution_profile", str(exc)) from exc
+    if name and "slippage_rate" in static and static["slippage_rate"] != profile.slippage_rate:
+        raise ConfigError("static.slippage_rate", "omit this override when using a named execution profile")
     return {
         "start_margin": static.get("start_margin", 1000000),
         "start_epoch": static.get("start_epoch", 1577836800),
@@ -284,7 +292,8 @@ def _build_static_config(static: dict) -> dict:
         "data_provider": static.get("data_provider", "cr"),
         "benchmark": static.get("benchmark", ""),
         # Simulator
-        "slippage_rate": static.get("slippage_rate", 0.0005),
+        "execution_profile": name,
+        "slippage_rate": profile.slippage_rate,
         # Order generator
         "multiprocessing_workers": static.get("multiprocessing_workers", 4),
         "anomalous_drop_threshold_pct": static.get("anomalous_drop_threshold_pct", 20),

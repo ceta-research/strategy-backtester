@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import sys
+from dataclasses import asdict
 
 import polars as pl
 
@@ -31,6 +32,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 
 from engine.config_loader import load_config, get_entry_config_iterator, get_exit_config_iterator  # noqa: E402
+from engine.execution import execution_profile  # noqa: E402
 from engine.pipeline import run_pipeline  # noqa: E402
 from engine.signals.base import run_scanner, build_regime_filter  # noqa: E402
 from engine.signals.momentum_cascade import build_inst_data, entry_signal, exit_knobs, walk_exit  # noqa: E402
@@ -87,10 +89,21 @@ def fetch(cfg, snapshot_dir):
     return df, info
 
 
+def _paper_leg(trade, leg, last_date, profile):
+    """Use the recorded fill, including fees assessed before result prices were rounded."""
+    row = {"type": leg, "first_seen_run": str(india_today()), "data_last": str(last_date),
+           "symbol": trade["symbol"], "entry_epoch": trade["entry_epoch"],
+           f"{leg}_date": trade[f"{leg}_date"], f"{leg}_price": trade[f"{leg}_price"]}
+    if profile.name:
+        row.update(execution_profile=profile.name, fill=trade["fills"][leg])
+    return row
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=DEFAULT_CFG)
-    ap.add_argument("--capital", type=float, default=1_000_000, help="paper sleeve size for proposal qty")
+    ap.add_argument("--capital", type=float,
+                    help="proposal capital (start_margin with a profile, otherwise 1,000,000)")
     ap.add_argument("--no-log", action="store_true")
     ap.add_argument("--snapshot", default=None, help="local snapshot dir (studies/long_window/snapshot)")
     args = ap.parse_args()
@@ -98,6 +111,9 @@ def main():
 
     cfg_path = os.path.join(REPO, args.config)
     cfg = load_config(cfg_path)
+    profile = execution_profile(cfg["static_config"]["execution_profile"])
+    if args.capital is None:
+        args.capital = cfg["static_config"]["start_margin"] if profile.name else 1_000_000
     entry_cfg = next(iter(get_entry_config_iterator(cfg)))
     exit_cfg = next(iter(get_exit_config_iterator(cfg)))
     sim_cfg = cfg["simulation_config_input"]
@@ -219,15 +235,24 @@ def main():
             .filter(pl.col("date_epoch") == last_epoch).select(["instrument", "tv"]))
     tv_map = dict(zip(tv["instrument"].to_list(), tv["tv"].to_list()))
     order_value = args.capital / max_pos * mult
-    proposals = []
-    for c in cands[:free] if regime_on else []:
+    proposals, zero_fills = [], []
+    for c in cands if regime_on else []:
+        if len(proposals) >= free:
+            break
         ov = order_value
         t30 = tv_map.get("NSE:" + c["symbol"])
         if cap_pct and t30:
             ov = min(ov, t30 * cap_pct / 100)
         qty = int(ov / c["close"])
-        proposals.append({**c, "qty_at_close": qty, "value": round(qty * c["close"]),
-                          "flags": ["NON-EQUITY"] if is_non_equity(c["symbol"]) else []})
+        proposal = {**c, "qty_at_close": qty, "value": round(qty * c["close"]),
+                    "flags": ["NON-EQUITY"] if is_non_equity(c["symbol"]) else []}
+        if profile.name:
+            fill = profile.fill("NSE", "BUY_SIDE", c["close"], qty)
+            if not fill.quantity:
+                zero_fills.append(c["symbol"])
+                continue
+            proposal["estimated_fill"] = asdict(fill)
+        proposals.append(proposal)
 
     # ---- rewrite detector + ledger ----
     horizon = last_epoch - REWRITE_HORIZON_DAYS * 86400
@@ -251,6 +276,9 @@ def main():
                 r = json.loads(ln)
             except ValueError:
                 continue
+            # A different profile can fill the same signal at a different size.
+            if r.get("execution_profile", "") != profile.name:
+                continue
             if r.get("type") == "seed":
                 seed_epoch = r["data_last_epoch"]
             elif r.get("type") == "entry":
@@ -261,25 +289,25 @@ def main():
     seeding = seed_epoch is None
     if seeding:
         seed_epoch = last_epoch
-        new_rows.append({"type": "seed", "run": str(india_today()), "data_last": str(last_date),
-                         "data_last_epoch": last_epoch, "config": args.config, "capital": args.capital})
-    for t in book + ([] if seeding else [c for c in closed if c["exit_epoch"] > seed_epoch]):
+        seed = {"type": "seed", "run": str(india_today()), "data_last": str(last_date),
+                "data_last_epoch": last_epoch, "config": args.config, "capital": args.capital}
+        if profile.name:
+            seed.update(execution_profile=profile.name, capital=sweep.meta["capital"])
+        new_rows.append(seed)
+    observed = [] if seeding else [c for c in closed if c["exit_epoch"] > seed_epoch]
+    for t in book + observed:
         key = (t["symbol"], t["entry_epoch"])
         if key not in seen_entries:
             d = inst.get(t["symbol"])
             i0 = d["epochs"].index(t["entry_epoch"]) if d and t["entry_epoch"] in d["epochs"] else None
-            new_rows.append({"type": "entry", "first_seen_run": str(india_today()), "data_last": str(last_date),
-                             "symbol": t["symbol"], "entry_epoch": t["entry_epoch"], "entry_date": t["entry_date"],
-                             "entry_price": t["entry_price"], "seeded": seeding,
+            new_rows.append({**_paper_leg(t, "entry", last_date, profile), "seeded": seeding,
                              "prior_close": d["closes"][i0 - 1] if i0 else None,
                              "entry_close": d["closes"][i0] if i0 is not None else None})
             seen_entries.add(key)
-    for t in ([] if seeding else [c for c in closed if c["exit_epoch"] > seed_epoch]):
+    for t in observed:
         key = (t["symbol"], t["entry_epoch"], t["exit_epoch"])
         if key not in seen_exits:
-            new_rows.append({"type": "exit", "first_seen_run": str(india_today()), "data_last": str(last_date),
-                             "symbol": t["symbol"], "entry_epoch": t["entry_epoch"], "exit_epoch": t["exit_epoch"],
-                             "exit_date": t["exit_date"], "exit_price": t["exit_price"],
+            new_rows.append({**_paper_leg(t, "exit", last_date, profile), "exit_epoch": t["exit_epoch"],
                              "exit_reason": t.get("exit_reason"), "pnl_pct": t.get("pnl_pct")})
             seen_exits.add(key)
 
@@ -307,8 +335,15 @@ def main():
         print(f"    BUY  {p['symbol']:<12} ~{p['qty_at_close']} @ ~{p['close']:.2f} (₹{p['value']:,})  "
               f"gain360 {'-' if p['gain'] is None else f'{p['gain']*100:.0f}%'}  accel {p['accel']*100:.0f}%"
               + ("  !! NON-EQUITY" if p["flags"] else ""))
-    if len(cands) > free:
-        print("    (not taken, beyond free slots): " + ", ".join(c["symbol"] for c in cands[free:free + 10]))
+        if "estimated_fill" in p:
+            fill = p["estimated_fill"]
+            print(f"      {profile.name} estimate  {fill['quantity']} @ {fill['price']:.4f}"
+                  f"  charges ₹{fill['charges']:.2f}  slippage ₹{fill['slippage']:.2f}")
+    if zero_fills:
+        print("    (estimated zero fill): " + ", ".join(zero_fills))
+    cutoff = free + len(zero_fills)
+    if len(cands) > cutoff:
+        print("    (not taken, beyond free slots): " + ", ".join(c["symbol"] for c in cands[cutoff:cutoff + 10]))
     print(f"  Proposal sizing: ₹{args.capital:,.0f} sleeve / {max_pos} x {mult} = ₹{order_value:,.0f} per name, "
           f"capped at {cap_pct}% of 30-day turnover. Quantities are at today's close; recompute at the open.")
     print(f"  ledger: {sum(1 for r in new_rows if r['type']=='entry')} new entries, "
@@ -322,6 +357,8 @@ def main():
                "book": book_rows, "pending_exits": [r["symbol"] for r in pending_exits],
                "signals_last_bar": [c["symbol"] for c in cands], "proposals": proposals,
                "capital": args.capital, "config": args.config}
+    if profile.name:
+        payload["execution_profile"] = sweep.meta["execution_profile"]
     with open(os.path.join(REPO, LATEST_JSON), "w") as f:
         json.dump(payload, f, indent=1, default=str)
     if not args.no_log:

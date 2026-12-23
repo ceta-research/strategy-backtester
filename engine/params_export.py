@@ -53,6 +53,7 @@ DISPATCHES = {
 # String params with no options here, by name (name.key for a string inside a param's value), and why.
 NOT_OPTIONS = {
     "strategy_type": "names the generator; the strategies section lists them",
+    "execution_profile": "local execution presets are listed in engine.execution.PROFILES",
     "regime_instrument": "free text: an instrument such as NSE:NIFTYBEES, or empty",
     "benchmark": "free text: an index such as INDEX:NSEI or a symbol such as NSE:NIFTYBEES, or empty",
     "exit_regime_instrument": "free text: an instrument, or empty",
