@@ -44,6 +44,8 @@ docs/               Development guide and output schema
 
 ## Writing a strategy
 
+To try a signal offline, [package a Python function and run it on as-of inputs](templates/python_signal/README.md). The example returns typed target weights and needs no API key.
+
 See [docs/BACKTEST_GUIDE.md](docs/BACKTEST_GUIDE.md) for the full guide: architecture, writing strategies (standalone and pipeline), execution rules, output schema, and metrics reference.
 
 ## License
