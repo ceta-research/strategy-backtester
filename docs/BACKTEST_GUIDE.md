@@ -4,127 +4,102 @@ How to write, run, and analyze backtests in this repo.
 
 ## Quick Start
 
-```bash
-# Local
-source .venv/bin/activate
-python scripts/buy_2day_high.py          # writes result.json
+Follow the [setup instructions](../README.md#setup) and run these commands from the repository root. Only the first command works without an API key.
 
-# Remote (cloud compute)
-python run_remote.py --setup             # first time: link repo
-python run_remote.py scripts/buy_2day_high.py   # run on prod
+```bash
+python run.py --list
+python run.py --config templates/eod/config.yaml --output result.json
+python run_remote.py templates/eod/config.yaml -o results/eod.json
 ```
+
+The local command writes a sweep with detailed results. The remote command downloads a list of configuration summaries. Use the local file for analyses that need individual trades or equity curves.
 
 ## Architecture
 
+The EOD template uses the default `eod_technical` signal generator. Follow the [engine strategy guide](ENGINE_STRATEGY_GUIDE.md) to add your own generator.
+
 ```
-scripts/buy_2day_high.py     ← Your strategy (entry/exit logic)
-    ↓ uses
-lib/backtest_result.py       ← Standardized output (BacktestResult, SweepResult)
-    ↓ uses
-lib/metrics.py               ← 17+ risk/return metrics (pure Python)
-engine/charges.py            ← Exchange-specific transaction costs
-lib/cr_client.py             ← Data fetching + remote execution API
+templates/eod/config.yaml       Sweep inputs
+engine/pipeline.py              Data fetch, order ranking and simulation
+engine/signals/eod_technical.py Entry and exit logic
+lib/backtest_result.py          BacktestResult and SweepResult
+lib/metrics.py                  Risk and return metrics
+engine/charges.py               Exchange-specific transaction costs
+lib/cr_client.py                Data and cloud APIs
 ```
 
-Every script writes a single `result.json` file containing all metrics, equity curves, trades, and breakdowns. This file is the contract between the backtest engine and the UI.
+## Writing a standalone strategy
 
-## Writing a New Strategy
+For a custom simulator, record completed trades and the portfolio value at each sampling point. This example runs offline from the repository root. It uses three trading days of synthetic data to show how one trade flows into the result. For a full simulator using local parquet data, see [the intraday runner](../prod_runner/intraday_breakout_prod.py).
 
-### 1. Create the script
+### Record a trade and an equity curve
+
+The strategy buys at the second day's open after a signal on the first close. It sells at the third day's open. Cash and portfolio values include charges and five basis points of slippage per side.
 
 ```python
-#!/usr/bin/env python3
-"""One-line description of strategy."""
-
-import sys, os
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-# Cloud container fallback (scripts run from /session/scripts/ but libs are at /session/)
-if "/session" not in sys.path and os.path.isdir("/session/lib"):
-    sys.path.insert(0, "/session")
-
-from lib.cr_client import CetaResearch
 from engine.charges import calculate_charges
 from lib.backtest_result import BacktestResult, SweepResult
+from lib.equity_curve import Frequency
 
-CAPITAL = 10_000_000
-SLIPPAGE = 0.0005  # 5 bps
-```
+capital = 100_000
+epochs = [1704153600, 1704240000, 1704326400]
+closes = [100, 103, 105]
 
-### 2. Fetch data
+def simulate(quantity):
+    result = BacktestResult(
+        "example", {"quantity": quantity}, "NIFTYBEES", "NSE", capital,
+        slippage_bps=5, equity_curve_frequency=Frequency.DAILY_TRADING,
+    )
+    entry, exit_price = 101, 102
+    buy, sell = entry * quantity, exit_price * quantity
+    buy_fee = calculate_charges("NSE", buy, which_side="BUY_SIDE")
+    sell_fee = calculate_charges("NSE", sell, which_side="SELL_SIDE")
+    cash = capital - buy - buy_fee - buy * 0.0005
 
-Use `CetaResearch.query()` for data. Always add a warmup period for indicators.
+    result.add_equity_point(epochs[0], capital)
+    result.add_equity_point(epochs[1], cash + closes[1] * quantity)
+    result.add_equity_point(epochs[2], cash + sell - sell_fee - sell * 0.0005)
+    result.add_trade(
+        epochs[1], epochs[2], entry, exit_price, quantity,
+        charges=buy_fee + sell_fee, slippage=(buy + sell) * 0.0005,
+    )
+    result.set_benchmark_values(epochs, [capital * c / closes[0] for c in closes])
+    return result.compute()
 
-```python
-cr = CetaResearch()
-sql = """SELECT date_epoch, open, high, low, close, volume
-         FROM nse.nse_charting_day
-         WHERE symbol = 'NIFTYBEES'
-           AND date_epoch >= {start} AND date_epoch <= {end}
-         ORDER BY date_epoch"""
-results = cr.query(sql, timeout=600, limit=10000000, verbose=True,
-                   memory_mb=16384, threads=6)
-```
-
-### 3. Simulate with BacktestResult
-
-```python
-result = BacktestResult(
-    strategy_name="my_strategy",
-    params={"lookback": 20, "threshold": 5},
-    instrument="NIFTYBEES",
-    exchange="NSE",
-    capital=CAPITAL,
-    slippage_bps=5,
-    description="Buy when RSI < 30, sell when RSI > 70",
-)
-
-# During simulation loop:
-for i in range(start_idx, len(data)):
-    # ... your entry/exit logic ...
-
-    # Record completed trades
-    if sold_today:
-        result.add_trade(
-            entry_epoch=entry_epoch, exit_epoch=exit_epoch,
-            entry_price=entry_price, exit_price=exit_price,
-            quantity=qty, side="LONG",
-            charges=buy_charges + sell_charges,
-            slippage=buy_slippage + sell_slippage,
-        )
-
-    # Record daily portfolio value (EVERY day)
-    result.add_equity_point(epoch, portfolio_value)
-```
-
-### 4. Set benchmark and save
-
-```python
-# Buy-and-hold benchmark
-bm_values = [close[i] / close[start] * CAPITAL for i in range(start, end)]
-result.set_benchmark_values(bm_epochs, bm_values)
-
-# Compute metrics and save
-result.compute()
-result.save("result.json")
+result = simulate(100)
 result.print_summary()
 ```
 
-### 5. For parameter sweeps, use SweepResult
+Use `result.save("result.json")` to save a single run and append its summary to the local catalog. Use `DAILY_TRADING` for trading days only and `DAILY_CALENDAR` for a curve that includes weekends and holidays.
+
+### Compare parameter values
+
+Continue in the same Python session. This sweep saves summary metrics for both quantities and full trade details for the top result. It leaves the local catalog untouched.
 
 ```python
-sweep = SweepResult("my_strategy", "NIFTYBEES", "NSE", CAPITAL)
+sweep = SweepResult("example", "NIFTYBEES", "NSE", capital)
+for quantity in (100, 200):
+    sweep.add_config({"quantity": quantity}, simulate(quantity))
 
-for lookback in [10, 20, 30]:
-    for threshold in [3, 5, 7]:
-        r = simulate(data, start_idx, bm_epochs, bm_values,
-                     lookback=lookback, threshold=threshold)
-        sweep.add_config({"lookback": lookback, "threshold": threshold}, r)
-
-sweep.print_leaderboard(top_n=20)
-sweep.save("result.json", top_n=20, sort_by="calmar_ratio")
+sweep.print_leaderboard()
+sweep.save("result.json", top_n=1, catalog=False)
 ```
 
-SweepResult stores summary metrics for ALL configs but only full detail (equity curves, trades, monthly/yearly breakdowns) for the top N. This keeps the output under 50 MB even for 2000+ config sweeps.
+### Fetch historical data
+
+For a historical simulation, fetch enough earlier bars to warm up the indicators. The following query needs `CR_API_KEY`.
+
+```python
+from lib.cr_client import CetaResearch
+
+rows = CetaResearch().query("""
+    SELECT date_epoch, open, high, low, close, volume
+    FROM nse.nse_charting_day
+    WHERE symbol = 'NIFTYBEES'
+      AND date_epoch BETWEEN 1672531200 AND 1735689600
+    ORDER BY date_epoch
+""")
+```
 
 ## Execution Rules (Non-Negotiable)
 
@@ -132,17 +107,13 @@ These rules prevent the biases that inflated our early results by 15-20pp CAGR.
 
 ### MOC Execution Model
 
-Signal from today's close, execute at tomorrow's open. Never use same-bar entry.
+A signal from today's close can fill at tomorrow's open. Never use same-bar entry.
 
 ```python
-# CORRECT: signal → pending → execute next bar
-if signal_triggered(close[i]):
-    pending_buy = True          # signal at today's close
-
-# Next iteration:
-if pending_buy:
-    buy_at(open[i])             # execute at next day's open
-    pending_buy = False
+# Pseudocode using the previous close and the current open.
+for i in range(1, len(closes)):
+    if signal_triggered(closes[i - 1]):
+        buy_at(opens[i])
 ```
 
 ### Real Transaction Costs
@@ -241,8 +212,9 @@ Cross-exchange ratios must normalize to a common currency.
 
 ```json
 {
-  "version": "1.0",
+  "version": "1.1",
   "type": "single",
+  "equity_curve_frequency": "DAILY_TRADING",
   "strategy": {
     "name": "buy_nday_high_tsl",
     "description": "...",
@@ -380,7 +352,7 @@ Cross-exchange ratios must normalize to a common currency.
 }
 ```
 
-The engine's pipelines (`engine/pipeline.py`, `intraday_pipeline.py`, `intraday_breakout_pipeline.py`) add two keys; nothing else changes, and a result without them still reads the same:
+The engine's pipelines (`engine/pipeline.py`, `engine/intraday_pipeline.py` and `engine/intraday_breakout_pipeline.py`) also record the following information when available.
 
 - `provenance`, after `meta`: what produced the result (`lib/provenance.py`).
   - `engine`: `commit`, and `source` `"ENGINE_SHA"` (the platform image's stamp next to `run.py`) or `"git"` (a checkout, with `dirty` true for uncommitted changes to tracked files); all `null` when neither says.
@@ -396,52 +368,21 @@ An EOD run whose `static.benchmark` names one adds `meta.benchmark`: `ref` (the 
 
 ## Running Remotely
 
-### Setup (once)
+The first run finds or creates a cloud project. To upload the shared files for both pipelines ahead of time, run `python run_remote.py --setup`. Keep the local project ID and file hashes in the ignored `.remote_project.json` and `.remote_hashes.json` files.
 
 ```bash
-# Create project and upload all files
-python run_remote.py --setup
+# Run a smaller EOD sweep with custom resource limits.
+python run_remote.py strategies/momentum_top_gainers/config_quick.yaml --timeout 1200 --ram 8192
+
+# Run the intraday template and choose where the summaries go.
+python run_remote.py templates/intraday/config.yaml --intraday -o results/intraday.json
 ```
 
-This creates `.remote_project.json` with the project ID. Don't commit this file. The runner uploads all scripts, `lib/`, and `engine/` files, and injects your API key (from `CR_API_KEY` env var) before each run.
+If you've connected GitHub OAuth, `python run_remote.py --setup --repo https://github.com/ceta-research/strategy-backtester` also requests a Git import.
 
-Optionally, if you've connected GitHub OAuth on cetaresearch.com, you can use git-sync:
+The runner syncs changed engine and library files, uploads the selected YAML and entry point, then submits the job. Use `--no-sync` only when the project already has up-to-date dependencies. The config and entry point still upload. The default timeout is 600 seconds and the default RAM request is 4096 MB.
 
-```bash
-python run_remote.py --setup --repo https://github.com/ceta-research/strategy-backtester
-```
-
-### Running
-
-```bash
-# Standard run (syncs changed files first)
-python run_remote.py scripts/buy_2day_high.py
-
-# Custom resources for heavy sweeps
-python run_remote.py scripts/buy_2day_high.py --timeout 600 --ram 8192
-
-# Skip file sync (use project files as-is)
-python run_remote.py scripts/buy_2day_high.py --no-sync
-
-# Save to specific path
-python run_remote.py scripts/buy_2day_high.py -o results/niftybees_sweep.json
-```
-
-### What happens
-
-1. `run_remote.py` uploads changed files (hash-based diff, only modified files)
-2. Injects `.env` with `CR_API_KEY` so the container can fetch data
-3. Submits `run_project(entry_path="scripts/buy_2day_high.py")`
-4. Script runs on prod (fetches data via CR API, simulates, writes result.json)
-5. Runner downloads result.json to `results/` locally
-
-### Resource defaults
-
-| Resource | run_remote.py | cloud_sweep (intraday) | cloud_sweep_eod |
-|----------|--------------|----------------------|----------------|
-| CPU | -- | 16 | 16 |
-| RAM | 4096 MB | 61440 MB (60GB) | 61440 MB (60GB) |
-| Timeout | 600s | 43200s (12hr) | 43200s (12hr) |
+For a custom Python target, the runner uploads the script and uses the same shared modules. Have it save a `SweepResult` to `results.json` so the runner can download the summaries.
 
 ## File Size Estimates
 
@@ -467,208 +408,11 @@ Size stays manageable because only top 20 configs get full equity curves and tra
 - [ ] stdout kept under 50 KB (use `print_summary()`, not huge tables)
 - [ ] For sweeps: use `SweepResult` with `top_n=20`
 
-## Reference Implementations
+## Reference implementations
 
-- **Standalone script:** `scripts/buy_2day_high.py` (copy and modify entry/exit logic)
-- **Pipeline signal generator:** `engine/signals/ibs_reversion.py` (simplest full example)
-- **Pipeline wrapper:** `engine/signals/eod_technical.py` (wraps existing scanner/order_gen)
-
----
-
-## Pipeline Approach (EOD)
-
-The pipeline approach is the main path for UI integration. Strategies are YAML-configured, run via `run.py`, and output standardized SweepResult JSON. Use this for strategies that need config sweeps, multi-exchange support, or will be exposed in the UI.
-
-### Architecture
-
-```
-strategies/my_strategy/config.yaml   <- YAML config (sweepable params)
-    |
-engine/signals/my_strategy.py        <- Signal generator (entry/exit logic)
-    |
-engine/pipeline.py                   <- Orchestrator (data fetch -> signals -> rank -> simulate)
-    |
-engine/simulator.py                  <- Position-level simulator (charges, margin, trade log)
-    |
-lib/backtest_result.py               <- SweepResult output (metrics, equity curves, trades)
-```
-
-### Step 1: Create the signal generator
-
-Create `engine/signals/my_strategy.py`:
-
-```python
-"""My Strategy signal generator.
-
-Entry: <describe entry condition>
-Exit: <describe exit condition>
-"""
-
-import time
-import polars as pl
-
-from engine.config_loader import (
-    get_scanner_config_iterator,
-    get_entry_config_iterator,
-    get_exit_config_iterator,
-)
-from engine.signals.base import register_strategy, apply_liquidity_filter, add_next_day_values
-
-
-class MyStrategySignalGenerator:
-
-    def generate_orders(self, context: dict, df_tick_data: pl.DataFrame) -> pl.DataFrame:
-        print("\n--- My Strategy Signal Generation ---")
-        t0 = time.time()
-
-        # Phase 1: Scanner (liquidity filter -- shared utility)
-        df = apply_liquidity_filter(df_tick_data, context)
-
-        # Phase 2: Compute indicators (using prefetch period for warmup)
-        df = add_next_day_values(df)
-
-        # Phase 3: Generate orders for each entry x exit config combo
-        all_orders = []
-
-        for entry_cfg in get_entry_config_iterator(context):
-            for exit_cfg in get_exit_config_iterator(context):
-                # Your entry/exit logic here.
-                # Filter df to rows matching entry conditions.
-                # Set exit_epoch/exit_price based on exit conditions.
-                #
-                # Each order must have:
-                #   instrument, entry_epoch, exit_epoch,
-                #   entry_price, exit_price,
-                #   scanner_config_ids, entry_config_ids, exit_config_ids
-
-                df_signals = df.filter(
-                    pl.col("scanner_config_ids").is_not_null()
-                    # & <your entry condition>
-                )
-
-                df_orders = df_signals.select([
-                    pl.col("instrument"),
-                    pl.col("next_epoch").alias("entry_epoch"),
-                    # exit_epoch: computed from your exit logic
-                    pl.col("next_open").alias("entry_price"),
-                    # exit_price: computed from your exit logic
-                    pl.col("scanner_config_ids"),
-                    pl.lit(str(entry_cfg["id"])).alias("entry_config_ids"),
-                    pl.lit(str(exit_cfg["id"])).alias("exit_config_ids"),
-                ])
-
-                all_orders.append(df_orders)
-
-        if not all_orders:
-            return pl.DataFrame()
-
-        result = pl.concat(all_orders, how="diagonal")
-        print(f"  Signal gen: {result.height} orders in {round(time.time() - t0, 2)}s")
-        return result
-
-
-# Register so pipeline.py can find it via strategy_type
-register_strategy("my_strategy", MyStrategySignalGenerator)
-```
-
-### Step 2: Register the import in pipeline.py
-
-Add one line to `engine/pipeline.py` imports (around line 47):
-
-```python
-import engine.signals.my_strategy  # noqa: F401
-```
-
-### Step 3: Create the YAML config
-
-Create `strategies/my_strategy/config.yaml`:
-
-```yaml
-static:
-  strategy_type: my_strategy     # must match register_strategy() name
-  start_margin: 1000000
-  start_epoch: 1262304000        # 2010-01-01
-  end_epoch: 1735689600          # 2025-01-01
-  prefetch_days: 400             # warmup for indicators
-
-scanner:
-  instruments:
-    - [{exchange: NSE, symbols: []}]   # empty = all symbols on exchange
-  price_threshold: [50]
-  avg_day_transaction_threshold:
-    - {period: 125, threshold: 70000000}
-  n_day_gain_threshold:
-    - {n: 360, threshold: 0}
-
-entry:
-  my_param_1: [10, 20]          # list = sweep these values
-  my_param_2: [0.05]            # single-element list = fixed
-
-exit:
-  stop_pct: [0.05, 0.08]
-  max_hold_days: [10, 20]
-
-simulation:
-  default_sorting_type: [top_gainer]
-  order_sorting_type: [top_gainer]
-  order_ranking_window_days: [30]
-  max_positions: [10]
-  max_positions_per_instrument: [1]
-  order_value_multiplier: [1]
-  max_order_value:
-    - {type: fixed, value: 50000}
-```
-
-Every list value is swept. The pipeline runs all combinations:
-`scanner x entry x exit x simulation` configs.
-
-### Step 4: Run
-
-```bash
-# Local
-python run.py --strategy my_strategy
-python run.py --strategy my_strategy --output results/my_strategy.json
-
-# Cloud (EOD)
-python scripts/cloud_sweep_eod.py strategies/my_strategy/config.yaml
-
-# Custom config file
-python run.py --config path/to/custom_config.yaml
-```
-
-### Step 5: Add tests
-
-Add a mock test to `tests/test_intraday_pipeline.py` (for intraday) or create `tests/test_my_strategy.py`:
-
-```python
-def test_my_strategy_generates_orders():
-    """Verify signal generator produces valid orders from synthetic data."""
-    # Create synthetic OHLCV DataFrame
-    # Load config, build context
-    # Call signal_gen.generate_orders(context, df)
-    # Assert orders have required columns and non-zero height
-```
-
-### Pipeline vs Standalone: When to use which
-
-| | Pipeline (`run.py`) | Standalone (`scripts/`) |
-|---|---|---|
-| Config sweeps | YAML-driven, automatic | Manual loops |
-| UI integration | Yes (SweepResult output) | Yes (same output) |
-| Multi-exchange | Built-in scanner | Manual |
-| Simulator | Position-level with charges | You write the loop |
-| Best for | Stock-picking strategies with scanner filters | Index/ETF, cross-asset, custom sim logic |
-
-### Pipeline Checklist
-
-- [ ] Signal generator in `engine/signals/my_strategy.py`
-- [ ] `register_strategy("my_strategy", MyClass)` at bottom of file
-- [ ] Import added to `engine/pipeline.py`
-- [ ] `strategies/my_strategy/config.yaml` with `strategy_type: my_strategy`
-- [ ] Orders have all required columns (instrument, entry/exit epoch/price, config IDs)
-- [ ] Entry uses next-day open (`next_open`), not same-day close (MOC execution)
-- [ ] Tests added
-- [ ] Works locally: `python run.py --strategy my_strategy`
+- [Momentum top gainers](../engine/signals/momentum_top_gainers.py) generates orders for a sweep. See the [engine strategy guide](ENGINE_STRATEGY_GUIDE.md#2-implementing-a-new-strategy) for the registration and config steps.
+- [EOD technical](../engine/signals/eod_technical.py) wraps the existing scanner and order generator.
+- [Pipeline tests](../tests/test_pipeline.py) use a synthetic data provider. [Intraday tests](../tests/test_intraday_pipeline.py) stub the API.
 
 ## Metrics Reference
 

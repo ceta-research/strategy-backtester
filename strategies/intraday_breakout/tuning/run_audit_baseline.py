@@ -7,8 +7,9 @@ entry=15 bars, max_pos=5):
     0 bps: CAGR=24.14%, MDD=-0.81%, Calmar=29.84, WR=58%, Trades=1425
     3 bps: CAGR=19.81%, MDD=-0.86%, Calmar=22.93, WR=57%
 """
+from pathlib import Path
 import sys, json, time
-sys.path.insert(0, "/home/swas/backtester")
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "prod_runner"))
 from intraday_breakout_prod import run_pipeline
 
 base = {
@@ -65,7 +66,7 @@ for slip in [0, 3]:
     print(f"{'WR':<12} {p['wr']:>11d}% {r['win_rate']:>11.0f}% {r['win_rate']-p['wr']:>+11.0f}pp")
     print(f"{'Trades':<12} {p['trades']:>12d} {r['trades']:>12d} {r['trades']-p['trades']:>+12d}")
 
-with open("/home/swas/backtester/audit_baseline_result.json", "w") as f:
+with open("audit_baseline_result.json", "w") as f:
     json.dump({"post_fix": results, "pre_fix_reference": pre}, f, indent=2)
 
 # Decision gate

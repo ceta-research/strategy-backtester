@@ -4,7 +4,7 @@
 Build strategies that achieve 20%+ CAGR on NSE and US after all charges (STT, slippage, costs). Combine insights from TradingView's ML Supertrend with quality-dip-buy logic.
 
 ## Source
-- Pine Script: `/Users/swas/Desktop/claude_context/c_pine_script` (1,329 lines)
+- Pine Script: `c_pine_script` (external) (1,329 lines)
 - Author: Zimord/Aslan on TradingView
 
 ---
@@ -279,7 +279,7 @@ Expected to close most of the 14.6pp gap. See session handover for implementatio
 ---
 
 ## References
-- Pine Script source: `/Users/swas/Desktop/claude_context/c_pine_script`
+- Pine Script source: `c_pine_script` (external)
 - TradingView: https://www.tradingview.com/script/9SgtsBck-Machine-Learning-Supertrend-Aslan/
 - Prior session: `docs/sessions/completed/2026-04-06/SESSION_HANDOVER_20PCT_CAGR_HUNT.md`
 - Engine pipeline ceiling: 13.2% CAGR on breakout/momentum strategies (does NOT apply to dip-buy)

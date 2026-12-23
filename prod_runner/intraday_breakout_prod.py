@@ -1,10 +1,10 @@
 """Intraday breakout pipeline — prod runner (local parquet, no API).
 
-Self-contained. Reads daily + minute data from /opt/insydia/data/ parquet files.
-No chunking — loads all data into memory (prod has 251GB RAM).
+Reads daily and minute parquet under BACKTEST_DATA_DIR (default: ./data).
+Loads the whole date range into memory.
 
-Usage:
-    python3 intraday_breakout_prod.py config.yaml [--output results.json]
+Usage (from the runner directory):
+    python3 intraday_breakout_prod.py config_r0.yaml --output results.json
 """
 
 from __future__ import annotations
@@ -24,9 +24,9 @@ import polars as pl
 
 SECONDS_IN_ONE_DAY = 86400
 
-# Data paths on prod
-NSE_DAILY_PATH = "/opt/insydia/data/data_source=nse/charting/granularity=day/"
-FMP_MINUTE_PATH = "/opt/insydia/data/data_source=fmp/tick_data/stock/granularity=1min/exchange=NSE/"
+DATA_DIR = os.path.expanduser(os.environ.get("BACKTEST_DATA_DIR", "data"))
+NSE_DAILY_PATH = os.path.join(DATA_DIR, "data_source=nse/charting/granularity=day")
+FMP_MINUTE_PATH = os.path.join(DATA_DIR, "data_source=fmp/tick_data/stock/granularity=1min/exchange=NSE")
 
 
 # ── Charges (from engine/charges.py) ─────────────────────────────────────
@@ -202,10 +202,10 @@ def select_universe(df_daily: pl.DataFrame, month_epoch: int,
             (pl.col("date_epoch") >= window_start)
             & (pl.col("date_epoch") < month_epoch)
         )
-        .group_by("instrument")
+        .group_by("instrument", maintain_order=True)
         .agg(pl.col("turnover").mean().alias("avg_turnover"))
         .filter(pl.col("avg_turnover") >= min_turnover)
-        .sort("avg_turnover", descending=True)
+        .sort("avg_turnover", descending=True, maintain_order=True)
         .head(top_n)
     )
 
@@ -772,7 +772,7 @@ if __name__ == "__main__":
     import yaml
 
     if len(sys.argv) < 2:
-        print("Usage: python3 intraday_breakout_prod.py config.yaml [--output results.json]")
+        print("Usage: python3 intraday_breakout_prod.py config_r0.yaml [--output results.json]")
         sys.exit(1)
 
     config_path = sys.argv[1]

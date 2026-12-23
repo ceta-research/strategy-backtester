@@ -6,8 +6,9 @@ Simulates 1x, 2x, 3x, 5x leverage with:
   - Position sizing: leveraged capital / max_positions per trade
   - Drawdown amplification: MDD * leverage_factor
 """
+from pathlib import Path
 import sys, json, math
-sys.path.insert(0, "/home/swas/backtester")
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "prod_runner"))
 from intraday_breakout_prod import run_pipeline
 from collections import defaultdict
 

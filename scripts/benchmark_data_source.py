@@ -10,7 +10,6 @@ via five providers:
 
 Usage:
     source .venv/bin/activate
-    cd strategy-backtester
     python scripts/benchmark_data_source.py [--scenario all|small|medium|large]
 """
 
@@ -32,8 +31,9 @@ from scripts.parquet_providers import (
 )
 
 # Default FMP parquet directory
-FMP_PARQUET_DIR = os.path.expanduser(
-    "~/Desktop/Swas/Kite/ATO_SUITE/data/data_source=fmp/tick_data/eod"
+FMP_PARQUET_DIR = os.path.join(
+    os.path.expanduser(os.environ.get("BACKTEST_DATA_DIR", "data")),
+    "data_source=fmp/tick_data/eod",
 )
 
 # Benchmark scenarios

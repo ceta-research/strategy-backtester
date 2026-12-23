@@ -14,8 +14,9 @@ Differences from stock variant:
 
 Also tests without breakout filter (just gap-up + regime).
 """
+from pathlib import Path
 import sys, json, math, time, os
-sys.path.insert(0, "/home/swas/backtester")
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "prod_runner"))
 from intraday_breakout_prod import (
     load_daily_data, load_minute_data, compute_regime_hysteresis,
     nse_intraday_charges, _month_boundaries, SECONDS_IN_ONE_DAY,

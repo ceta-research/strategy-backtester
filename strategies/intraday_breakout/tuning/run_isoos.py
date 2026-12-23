@@ -6,8 +6,9 @@ Tests:
   - Full: 2022-2025 (reference)
   - Walk-forward: train on year N, test on year N+1
 """
+from pathlib import Path
 import sys, json
-sys.path.insert(0, "/home/swas/backtester")
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "prod_runner"))
 from intraday_breakout_prod import run_pipeline
 from collections import defaultdict
 

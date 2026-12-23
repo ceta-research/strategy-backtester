@@ -269,7 +269,7 @@ ba1c208 eod_breakout: promote regime+holdout champion (2026-04-27)   [from prior
 ## Fast-start (next session)
 
 ```bash
-cd /Users/swas/Desktop/Swas/Kite/ATO_SUITE/strategy-backtester
+# Run from the repository root.
 
 # Verify clean state
 git status
@@ -281,7 +281,7 @@ cat docs/sessions/2026-04-27_pt2_ensemble_handover.md  # this file
 cat docs/ENSEMBLE_GUIDE.md  # if working on ensemble extensions
 
 # Verify ensemble winner reproduces
-source /Users/swas/Desktop/Swas/Kite/ATO_SUITE/.venv/bin/activate
+source .venv/bin/activate
 python scripts/run_ensemble.py \
   --ensemble strategies/ensembles/eod_eodt_invvol_quarterly_full/config.yaml
 # Expected: CAGR 18.79%, MDD -23.81%, Cal 0.789, Sharpe 1.281

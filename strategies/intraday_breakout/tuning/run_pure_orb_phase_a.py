@@ -11,8 +11,9 @@ Each day stands alone:
 
 Decision gate: CAGR <= 0% at 0bps slippage → ORB has no basic edge.
 """
+from pathlib import Path
 import sys, json, time
-sys.path.insert(0, "/home/swas/backtester")
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "prod_runner"))
 from intraday_breakout_prod import (
     load_minute_data, nse_intraday_charges, SECONDS_IN_ONE_DAY,
 )
@@ -294,7 +295,7 @@ def main():
               f"Sharpe={m['sharpe']} Calmar={m['calmar']} Trades={m['trades']} WR={m['win_rate']}% Final=Rs {m['final']:,.0f}")
 
     # Persist
-    with open("/home/swas/backtester/pure_orb_phase_a.json", "w") as f:
+    with open("pure_orb_phase_a.json", "w") as f:
         json.dump(all_results, f, indent=2)
 
     # Summary table

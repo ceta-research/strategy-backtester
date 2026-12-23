@@ -2,15 +2,20 @@
 
 Combine N strategy equity curves into a single portfolio.
 
-**Quick start:**
+## Quick start
+
+The ensemble reads two local sweep results. From the repository root, set `CR_API_KEY` and generate the inputs if you don't already have them. The last command runs offline.
+
 ```bash
-python scripts/run_ensemble.py \
-  --ensemble strategies/ensembles/eod_lowpe_5050/config.yaml \
-  --output results/ensembles/eod_lowpe_5050.json
+mkdir -p results/eod_breakout results/eod_technical results/ensembles
+python run.py --config strategies/eod_breakout/config_champion.yaml --output results/eod_breakout/champion.json
+python run.py --config strategies/eod_technical/config_champion.yaml --output results/eod_technical/champion_verify.json
+python scripts/run_ensemble.py --ensemble strategies/ensembles/eod_eodt_invvol_quarterly_full/config.yaml --output results/ensembles/invvol.json
 ```
 
-**Code:** `lib/ensemble_curve.py`, `scripts/run_ensemble.py`
-**Tests:** `tests/test_ensemble_curve.py` (32 tests, run `python -m unittest tests.test_ensemble_curve`)
+The example uses today's champion configs. The tables below record earlier runs.
+
+See `lib/ensemble_curve.py` for the math. Run the tests with `python -m pytest tests/test_ensemble_curve.py` after installing pytest.
 
 ---
 
@@ -26,24 +31,27 @@ python scripts/run_ensemble.py \
 
 ## Config schema
 
-`strategies/ensembles/{name}/config.yaml`:
+Here's a fixed-weight variant using the same two input files.
 
 ```yaml
 ensemble:
-  name: <ensemble_name>              # required, free text
-  description: <free text>           # optional
+  name: equal_weight                # required, free text
+  description: Equal weights         # optional
   starting_capital: 10000000         # required, notional
   alignment: intersection            # only mode supported
   rebalance: none                    # none | monthly | quarterly | annual
-  weighting: fixed                   # fixed | inverse_vol | risk_parity
+  weighting: fixed                   # see weighting modes below
   weight_lookback_days: null         # null = full window (in-sample), int = trailing N
 
   legs:                              # >= 2 legs required
-    - name: <leg display name>
-      weight: 0.5                    # required when weighting=fixed; ignored otherwise
-      result_path: results/.../something.json   # path to a result JSON
-      rank: 1                        # default 1 (top config in a sweep result)
-      # OR: params_match: {pe_max: 10, ...}     # find detailed[i] matching these params
+    - name: eod_breakout
+      weight: 0.5
+      result_path: results/eod_breakout/champion.json
+      rank: 1                        # top config in the sweep
+    - name: eod_technical
+      weight: 0.5
+      result_path: results/eod_technical/champion_verify.json
+      rank: 1
 ```
 
 ### Leg-source modes
@@ -61,6 +69,8 @@ ensemble:
 | `fixed` | Use `weight:` from each leg | 1 |
 | `inverse_vol` | `w_i ∝ 1 / vol_i`. Equivalent to risk-parity in the 2-leg case. | 3 |
 | `inverse_vol_adaptive` | Per-rebalance inverse-vol from trailing window (`weight_lookback_days`). Drops zero-vol legs (cash periods). Requires `rebalance != none`. | 3.5 (shipped 2026-04-28) |
+| `convex_max_sharpe` | Maximize the trailing Sharpe ratio subject to a weight cap per leg. | Shipped |
+| `convex_target_vol` | Maximize trailing mean return under an annual volatility cap and a weight cap per leg. | Shipped |
 | `risk_parity` | Equal-risk-contribution; iterative ERC solver. NotImplementedError today. | 4+ (deferred) |
 
 ### Rebalancing
@@ -261,7 +271,7 @@ Static `inverse_vol` is unsafe in this case.
 ```
 lib/ensemble_curve.py                          # core math
 scripts/run_ensemble.py                        # CLI runner
-tests/test_ensemble_curve.py                   # 32 unit tests
+tests/test_ensemble_curve.py                   # unit tests
 strategies/ensembles/
   eod_lowpe_5050/config.yaml                              # set-and-forget 50/50 (modern)
   eod_lowpe_5050_quarterly/config.yaml                    # qtly 50/50 (modern)

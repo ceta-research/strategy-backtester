@@ -64,9 +64,10 @@ class TestConfigLoaderFallbacks(unittest.TestCase):
             "default_sorting_type", "order_sorting_type",
             "order_ranking_window_days", "max_positions",
             "max_positions_per_instrument", "order_value_multiplier",
-            "max_order_value", "exit_before_entry",
+            "max_order_value", "exit_before_entry", "ranking_nulls_last",
         }
         self.assertEqual(set(cfg.keys()), expected_keys)
+        self.assertEqual(cfg["ranking_nulls_last"], [True])
 
     def test_validate_config_rejects_inverted_epochs(self):
         config = {

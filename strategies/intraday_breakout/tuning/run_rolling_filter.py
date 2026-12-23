@@ -7,8 +7,9 @@ Instead of blacklisting symbols (overfitting), we use adaptive filtering:
 
 This is a momentum-based quality filter that adapts as market leadership rotates.
 """
+from pathlib import Path
 import sys, json, math, time
-sys.path.insert(0, "/home/swas/backtester")
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "prod_runner"))
 from intraday_breakout_prod import (
     load_daily_data, load_minute_data, compute_regime_hysteresis,
     select_universe, compute_daily_signals, simulate_intraday_day,

@@ -8,8 +8,9 @@ Sweeps:
 
 Total: 5 * 5 * 4 * 5 = 500 configs (but we run in stages)
 """
+from pathlib import Path
 import sys, json, time
-sys.path.insert(0, "/home/swas/backtester")
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "prod_runner"))
 from intraday_breakout_prod import run_pipeline
 
 base = {
@@ -224,6 +225,6 @@ summary = {
     "final_slippage": [{k: v for k, v in r.items() if k not in ("trade_log", "equity_points")}
                         for r in final_results],
 }
-with open("/home/swas/backtester/results_r2_sweep.json", "w") as f:
+with open("results_r2_sweep.json", "w") as f:
     json.dump(summary, f, indent=2)
 print("\n  Saved: results_r2_sweep.json")

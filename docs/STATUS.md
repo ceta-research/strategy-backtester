@@ -1,12 +1,10 @@
-# Strategy Backtester — Current Status
+# Strategy Backtester research snapshot, 2026-05-03
 
-**Last updated:** 2026-05-03
-**Engine baseline:** commit `fbcd36a` (post-audit, all P0/P1 fixes landed)
+> This snapshot preserves the research as it stood in May 2026. There's no ongoing update requirement. See the [README](../README.md) for current commands and [CLAUDE.md](../CLAUDE.md) for setup and tests.
+
 **Latest session handover:** [`sessions/2026-05-03_handover.md`](sessions/2026-05-03_handover.md) (DD reduction research + convex ensemble + quiet-flip filter — all 3 DD-reduction attempts negative; IR-hyst champion at 22.26%/-16.49%/1.350 stands)
-**Leaderboard:** [`LEADERBOARD.md`](LEADERBOARD.md) — all 32 strategies ranked (rebuild: `python3 scripts/rebuild_leaderboard.py`)
+**Leaderboard at the time** [`LEADERBOARD.md`](LEADERBOARD.md)
 **Drill plan:** [`sessions/2026-04-28_pt5_inspection_plan.md`](sessions/2026-04-28_pt5_inspection_plan.md) (revised plan covering eod_b + eod_t at deep-audit depth)
-
-> **Maintenance convention:** This is the living source-of-truth doc. Every session must update STATUS.md before closing — at minimum: header date, latest handover link, session log entry, leaderboards if changed, deferred work. Per-session narratives go to `sessions/`.
 
 ---
 
@@ -136,27 +134,6 @@ Best 2010+ ensemble (above) vs benchmark: +8.34pp CAGR, 3× Calmar, 2.8× Sharpe
 
 ---
 
-## Protected files (DO NOT MODIFY without re-audit)
-
-```
-engine/pipeline.py        engine/utils.py        engine/simulator.py
-engine/ranking.py         engine/charges.py      engine/exits.py
-engine/order_key.py       lib/metrics.py         lib/backtest_result.py
-lib/equity_curve.py
-```
-
-`lib/ensemble_curve.py` is a NEW sibling module (not on the protected list) added 2026-04-27 pt2.
-
-Verify before any optimization session:
-```bash
-git diff fbcd36a HEAD -- engine/pipeline.py engine/utils.py engine/simulator.py \
-  engine/ranking.py engine/charges.py engine/exits.py engine/order_key.py \
-  lib/metrics.py lib/backtest_result.py lib/equity_curve.py | wc -l
-# Must be 0
-```
-
----
-
 ## Deferred work
 
 ### Pending (prioritized, top of queue first)
@@ -184,7 +161,7 @@ git diff fbcd36a HEAD -- engine/pipeline.py engine/utils.py engine/simulator.py 
 - Investigate `index_breakout` engine-vs-standalone discrepancy (memory: 13.3% vs engine -0.70% on identical params).
 - Consider revisiting 5 retired NSE mean-reversion strategies on index-ETF universe (BANKBEES, sector ETFs).
 
-### Engine-level (deferred — protected files)
+### Engine work deferred at the time
 
 - Slippage = ₹0 in all 21 signal generators. Real CAGR ~0.3pp lower than reported.
 - All `exit_reason = "natural"` in eod_breakout signal gen (TSL/anomalous_drop reasons not propagated).
@@ -216,8 +193,8 @@ Recommend talking through priorities at the start of next session before opening
 
 ## Documentation map
 
-**Live (canonical):**
-- [`STATUS.md`](STATUS.md) — this file. Living tracker; updated every session.
+**References at the time**
+- [`STATUS.md`](STATUS.md) records the May 2026 snapshot.
 - [`OPTIMIZATION_PROMPT.md`](OPTIMIZATION_PROMPT.md) — session-start prompt
 - [`OPTIMIZATION_RUNBOOK.md`](OPTIMIZATION_RUNBOOK.md) — repeatable methodology
 - [`ENGINE_STRATEGY_GUIDE.md`](ENGINE_STRATEGY_GUIDE.md) — pipeline architecture

@@ -228,7 +228,7 @@ def _run_fake(tmp_path, name, hooks, config=TWO_EXITS):
     undo = child.install(rec, provider_classes=[FakeProvider]) if hooks else (lambda: None)
     try:
         sweep = pipeline.run_pipeline(str(cfg), data_provider=FakeProvider())
-        sweep.save(str(tmp_path / f"{name}.json"))
+        sweep.save(str(tmp_path / f"{name}.json"), catalog=False)
     finally:
         undo()
     return rec, sweep

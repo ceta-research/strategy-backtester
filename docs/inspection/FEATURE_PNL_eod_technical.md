@@ -1,6 +1,6 @@
 # Feature → PnL analysis: eod_technical
 
-_Source: `/Users/swas/Desktop/Swas/Kite/ATO_SUITE/strategy-backtester/results/eod_technical/audit_drill_20260428T124832Z/trade_features.parquet`_
+_Source: `results/eod_technical/audit_drill_20260428T124832Z/trade_features.parquet`_
 
 Total rows: 193,334. IS: 160,023. OOS: 33,311.
 

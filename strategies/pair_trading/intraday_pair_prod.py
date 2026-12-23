@@ -22,6 +22,7 @@ OOS validation: 2025 is the held-out year; pair selection used 2022-2024 only.
 
 Self-contained. Loads pair list from pair_discovery_phase1.json on prod.
 """
+from pathlib import Path
 import sys, json, time
 from datetime import datetime, timezone, timedelta
 from collections import defaultdict
@@ -31,7 +32,7 @@ import numpy as np
 import polars as pl
 import statsmodels.api as sm
 
-sys.path.insert(0, "/home/swas/backtester")
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "prod_runner"))
 from intraday_breakout_prod import (
     load_daily_data, load_minute_data,
     nse_intraday_charges, SECONDS_IN_ONE_DAY,
@@ -60,7 +61,7 @@ CONFIG = {
     "exit_stop": 4.0,
     "eod_exit_minute": 900,       # 15:00 IST (30min before close)
     "slippage_bps_list": [0, 3],
-    "discovery_json": "/home/swas/backtester/pair_discovery_phase1.json",
+    "discovery_json": "pair_discovery_phase1.json",
 }
 
 
@@ -661,7 +662,7 @@ def main():
                   f"Calmar={m_oos['calmar']} Trades={m_oos['trades']} WR={m_oos['win_rate']}%")
         print(f"  (sim {elapsed:.0f}s)")
 
-    out_path = "/home/swas/backtester/intraday_pair_v0.json"
+    out_path = "intraday_pair_v0.json"
     with open(out_path, "w") as f:
         json.dump({k: v for k, v in all_results.items()}, f, indent=2, default=str)
     print(f"\nSaved: {out_path}")

@@ -10,8 +10,9 @@ Note: index constituents drift slightly over 2022-2025 (e.g., LICI added
 the index didn't blow up — they were demoted while still trading. So
 even with current-membership lists, survivorship is materially clean.
 """
+from pathlib import Path
 import sys, json, time
-sys.path.insert(0, "/home/swas/backtester")
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "prod_runner"))
 from intraday_breakout_prod import load_daily_data, load_minute_data, SECONDS_IN_ONE_DAY
 from run_phase_b_momentum_filter import (
     compute_weekly_universes, simulate_orb_day, metrics, CONFIG, OR_OFFSET,
@@ -182,7 +183,7 @@ def main():
             res = summarize(label, slip, trades, equity, CONFIG["initial_capital"])
             all_results[f"{label}_slip{slip}"] = res
 
-    with open("/home/swas/backtester/phase_b_nifty.json", "w") as f:
+    with open("phase_b_nifty.json", "w") as f:
         json.dump(all_results, f, indent=2)
 
     # Comparison summary

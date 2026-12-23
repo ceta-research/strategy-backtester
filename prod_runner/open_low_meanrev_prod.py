@@ -24,15 +24,16 @@ Bug-fix carryover from intraday_breakout_prod:
 Universe: Nifty 50 (May 2026 constituents, hardcoded — survivorship-clean for
 large-caps). See run_phase_b_nifty.py for the same list.
 
-Self-contained. Loads from /opt/insydia/data/ parquet on prod.
+Uses the same local parquet files as intraday_breakout_prod.py.
 """
 import sys, json, time
+from pathlib import Path
 from datetime import datetime, timezone, timedelta
 from collections import defaultdict
 import statistics
 import polars as pl
 
-sys.path.insert(0, "/home/swas/backtester")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from intraday_breakout_prod import (
     load_daily_data, load_minute_data,
     nse_intraday_charges, SECONDS_IN_ONE_DAY,
@@ -427,7 +428,7 @@ def main():
             res = summarize(variant_name, slip, trades, equity, config["initial_capital"])
             all_results[f"{variant_name}_slip{slip}"] = res
 
-    out_path = "/home/swas/backtester/open_low_meanrev_r0.json"
+    out_path = "open_low_meanrev_r0.json"
     with open(out_path, "w") as f:
         json.dump(all_results, f, indent=2)
     print(f"\nSaved: {out_path}")

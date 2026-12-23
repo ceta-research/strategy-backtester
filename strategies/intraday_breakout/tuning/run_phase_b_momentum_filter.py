@@ -19,8 +19,9 @@ Intraday execution (carried from Phase A, both bug fixes preserved):
   - Exit loop from range(entry_idx + 1, ...)
   - Max 5 concurrent positions/day, equal weight
 """
+from pathlib import Path
 import sys, json, time
-sys.path.insert(0, "/home/swas/backtester")
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "prod_runner"))
 from intraday_breakout_prod import (
     load_daily_data, load_minute_data,
     nse_intraday_charges, SECONDS_IN_ONE_DAY,
@@ -367,7 +368,7 @@ def main():
               f"Sharpe={m['sharpe']} Calmar={m['calmar']} Trades={m['trades']} "
               f"WR={m['win_rate']}% Final=Rs {m['final']:,.0f}")
 
-    with open("/home/swas/backtester/phase_b_momentum.json", "w") as f:
+    with open("phase_b_momentum.json", "w") as f:
         json.dump(all_results, f, indent=2)
 
     print(f"\n{'='*70}")

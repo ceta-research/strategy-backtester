@@ -75,7 +75,7 @@ python scripts/measure_bias_impact.py momentum_top_gainers \
   strategies/momentum_top_gainers/config_champion.yaml --provider cr
 
 python scripts/measure_bias_impact.py momentum_dip_quality \
-  strategies/momentum_dip_quality/config_champion_r3.yaml --provider cr
+  strategies/retired/momentum_dip_quality/config_champion_r3.yaml --provider cr
 ```
 
 Expected deltas (educated guess): 4-10pp CAGR reduction. The

@@ -30,6 +30,7 @@ debug_output/
 *.pkl
 
 # Environment
+.venv/
 .env
 *.env.local
 

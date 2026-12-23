@@ -19,14 +19,12 @@ Cost model: fixed $0.005/share (IB-level, negligible for ETF with ~$450 price).
 Data: FMP minute bars for QQQ (NASDAQ), 2020-01-02 to 2026-04-30.
 In-sample: 2020-2023. OOS: 2024-2026.
 """
-import sys, json, time
+import os, json, time
 from datetime import datetime, timezone
 from collections import defaultdict
 import statistics
 import numpy as np
 import polars as pl
-
-sys.path.insert(0, "/home/swas/backtester")
 
 # ── Config ───────────────────────────────────────────────────────────────
 
@@ -92,7 +90,8 @@ def load_us_minute(symbols: list[str]) -> pl.DataFrame:
     """Load US minute bars from FMP parquet on prod."""
     import glob
     t0 = time.time()
-    base = "/opt/insydia/data/data_source=fmp/tick_data/stock/granularity=1min"
+    data_dir = os.path.expanduser(os.environ.get("BACKTEST_DATA_DIR", "data"))
+    base = os.path.join(data_dir, "data_source=fmp/tick_data/stock/granularity=1min")
     target_set = set(symbols)
     dfs = []
 
@@ -433,7 +432,7 @@ def main():
                   f"Trades={m_oos['trades']} WR={m_oos['win_rate']}%")
 
     # Save
-    out_path = "/home/swas/backtester/us_gap_fade_v0.json"
+    out_path = "us_gap_fade_v0.json"
     with open(out_path, "w") as f:
         json.dump(all_results, f, indent=2, default=str)
     print(f"\nSaved: {out_path}")

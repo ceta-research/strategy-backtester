@@ -3,7 +3,7 @@
 Research harnesses (walk-forward, R4 validation, sweeps), result analysis, the audit-drill tools and the live observe tools.
 
 - `portfolio_helper.py` reads holdings from a live Kite brokerage account through `KITE_API_KEY` and `KITE_ACCESS_TOKEN`, and needs `kiteconnect`, which isn't in `requirements.txt`. Never run it from a session.
-- `analyze_feature_pnl.py` puts the absolute path of your clone in the `_Source:` line of `FEATURE_PNL_<strategy>.md`. Make it repo-relative before committing.
+- `benchmark_data_source.py` looks for `data_source=fmp/tick_data/eod` under `BACKTEST_DATA_DIR` (default `./data`). Pass `--parquet-dir` to select the EOD folder directly.
 
 ## Conventions
 - Run every script from the repo root as `.venv/bin/python scripts/<name>.py`. Several shell out to `run.py` by relative path, `backtest_main.py` and `cloud_main*.py` put the working directory on `sys.path`, and 18 of the 51 use relative `results/` or `strategies/` paths.

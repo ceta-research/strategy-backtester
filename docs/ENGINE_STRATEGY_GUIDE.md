@@ -27,89 +27,54 @@ simulation: # Position sizing: max_positions, order_value, sorting
 
 Total configs = product of all list lengths across all sections.
 
-## 1b. Pipeline vs Standalone Scripts
+## 1b. Pipeline and standalone scripts
 
-There are two ways to run a strategy: the **engine pipeline** (`engine/signals/`) and **standalone scripts** (`scripts/`). They serve different purposes.
+Use the pipeline for YAML sweeps and the shared position simulator. To try a different execution model, a standalone script can load data and simulate trades directly. For example, [the intraday breakout runner](../prod_runner/intraday_breakout_prod.py) reads local parquet files. Its [config](../prod_runner/config_r0.yaml) belongs to that runner and won't work with `run.py`.
 
-| | Pipeline (`engine/signals/`) | Standalone (`scripts/`) |
-|---|---|---|
-| **Results** | Honest (per-day liquidity filter) | Upper bound (no liquidity filter) |
-| **Config sweeps** | Automatic via YAML lists | Manual (`itertools.product` loops) |
-| **Metrics** | Standardized across all 30 strategies | Each script reimplements its own |
-| **Data** | CRDataProvider or Bhavcopy (pipeline-managed) | Any source (custom fetch code) |
-| **Flexibility** | Must fit `generate_orders()` protocol | Arbitrary Python, any logic |
-| **Debugging** | Harder (runs all configs in one pass) | Easier (single file, run directly) |
-| **Setup** | 3 touchpoints (signal file, `__init__.py` import, YAML config) | Single self-contained file |
-| **Portability** | Needs the engine installed | Copy-paste and run |
-
-**When to use which:**
-
-- **Standalone first** for rapid prototyping and exploring a new idea. No boilerplate, total flexibility. Good for: multi-asset pairs, index-level strategies, custom cost models, one-off experiments.
-- **Pipeline** once the strategy works and you want honest results with config sweeps. Good for: systematic optimization, comparing strategies, production-quality results.
-
-**Typical workflow:** Prototype in `scripts/`, validate the idea, then port to `engine/signals/` for honest evaluation. Example: `scripts/momentum_dip_buy.py` (standalone champion, Calmar 1.01) was ported to `engine/signals/momentum_dip_quality.py` (pipeline result was lower due to per-day liquidity filtering).
-
-**Why pipeline results are lower:** The scanner phase checks that each stock has sufficient daily turnover on the day of entry. Standalone scripts typically filter by average turnover across the whole period, so they allow entries on low-liquidity days that wouldn't be tradeable in practice.
+When comparing results, check when each implementation selects its universe. A filter based on turnover across the whole backtest can use future data and admit trades on illiquid days. The pipeline scanner checks liquidity per day.
 
 ## 2. Implementing a New Strategy
 
-### Step 1: Create signal generator
+Follow [momentum top gainers](../engine/signals/momentum_top_gainers.py) as a working example. Give your strategy its own name and use it consistently in the following steps.
 
-Create `engine/signals/my_strategy.py`:
+### Step 1. Create a signal generator
 
-```python
-import time
-import polars as pl
-from engine.config_loader import get_entry_config_iterator, get_exit_config_iterator
-from engine.signals.base import (
-    register_strategy, add_next_day_values, run_scanner,
-    walk_forward_exit, finalize_orders, build_regime_filter,
-    compute_direction_score,
-)
+Add a module under `engine/signals/`. In the example, `MomentumTopGainersSignalGenerator` implements these methods.
 
-class MyStrategySignalGenerator:
+- `build_entry_config` and `build_exit_config` return dictionaries of lists. Supply defaults for omitted keys. Each list participates in the sweep.
+- `generate_orders(context, df_tick_data)` runs the scanner and computes indicators. Use `add_next_day_values` to get the next open for entries. Iterate over entry and exit configs, then pass the collected rows and elapsed time to `finalize_orders`.
 
-    @staticmethod
-    def build_entry_config(entry_cfg: dict) -> dict:
-        return {
-            "lookback_days": entry_cfg.get("lookback_days", [10]),
-            "threshold_pct": entry_cfg.get("threshold_pct", [5]),
-        }
+Each order carries `instrument`, `entry_epoch`, `exit_epoch`, `entry_price`, `exit_price`, `entry_volume`, `exit_volume`, `scanner_config_ids`, `entry_config_ids` and `exit_config_ids`.
 
-    @staticmethod
-    def build_exit_config(exit_cfg: dict) -> dict:
-        return {
-            "trailing_stop_pct": exit_cfg.get("trailing_stop_pct", [10]),
-            "max_hold_days": exit_cfg.get("max_hold_days", [252]),
-        }
+### Step 2. Register the generator
 
-    def generate_orders(self, context, df_tick_data):
-        # ... signal generation logic ...
-        return finalize_orders(all_order_rows, elapsed)
-
-register_strategy("my_strategy", MyStrategySignalGenerator)
-```
-
-Required output columns: `instrument, entry_epoch, exit_epoch, entry_price, exit_price, entry_volume, exit_volume, scanner_config_ids, entry_config_ids, exit_config_ids`
-
-### Step 2: Register the import
-
-Add one line to `engine/signals/__init__.py`:
+Call `register_strategy` at module scope. The example ends with this line.
 
 ```python
-from engine.signals import my_strategy  # noqa: F401
+register_strategy("momentum_top_gainers", MomentumTopGainersSignalGenerator)
 ```
 
-### Step 3: Create YAML config
+Import your module in `engine/signals/__init__.py` so registration happens when the pipeline starts. The corresponding import for this example is already there.
 
-Create `strategies/my_strategy/config.yaml`. See section 3 for sweep methodology.
+```python
+from engine.signals import momentum_top_gainers  # noqa: F401
+```
 
-### Step 4: Run
+### Step 3. Add a YAML config
+
+Start with [the small sweep](../strategies/momentum_top_gainers/config_quick.yaml). Set `static.strategy_type` to your registered name. Put a `config.yaml` in your strategy's directory directly under `strategies/` for discovery by `run.py --list`. Other filenames work with `--config`.
+
+### Step 4. Run and test
+
+From the repository root, the first command decodes a sweep row offline. The other two fetch data and need `CR_API_KEY`. The last runs the full sweep.
 
 ```bash
-python run.py --strategy my_strategy
-python run.py --config strategies/my_strategy/config.yaml --output results.json
+python scripts/decode_config_id.py strategies/momentum_top_gainers/config_quick.yaml 1_1_1_1
+python run.py --config strategies/momentum_top_gainers/config_quick.yaml --output result.json
+python run.py --strategy momentum_top_gainers
 ```
+
+Use synthetic bars to test the entry timing and exit price before running a full sweep. See `tests/test_pipeline.py` for a local data provider.
 
 ## 3. Parameter Optimization Methodology
 
@@ -170,6 +135,8 @@ The bottleneck is data fetch (~60s) + signal generation (~1-10s per entry config
 
 ## 4. Common Patterns
 
+The filter snippets use the data frames and current `epoch` from the signal generator. The walk-forward example runs on its own.
+
 ### Direction Score Filter
 
 Market breadth filter that gates entries based on what fraction of stocks are above their N-day MA. Ported from ATO_Simulator.
@@ -182,8 +149,7 @@ direction_scores = compute_direction_score(df_tick_data, n_day_ma=3)
 # direction_scores[epoch] = 0.65 means 65% of stocks in uptrend
 
 # Gate entries
-if direction_scores.get(epoch, 0) <= threshold:
-    continue  # skip entry on bearish days
+allow_entry = direction_scores.get(epoch, 0) > threshold
 ```
 
 Config params: `direction_score_n_day_ma` (MA period), `direction_score_threshold` (min fraction, 0=disabled).
@@ -195,23 +161,25 @@ Benchmark must be above its SMA for entries to be allowed.
 ```python
 from engine.signals.base import build_regime_filter
 bull_epochs = build_regime_filter(df_tick_data, "NSE:NIFTYBEES", 200)
-if epoch not in bull_epochs:
-    continue
+allow_entry = not bull_epochs or epoch in bull_epochs
 ```
 
 ### Walk-Forward Exit (TSL)
 
-Trailing stop-loss with optional peak recovery gate.
+The helper takes a fraction. Divide the YAML value `trailing_stop_pct` by 100. Here the close falls from 110 to 87, triggering the 20% stop. The order fills at the next open of 85.
 
 ```python
 from engine.signals.base import walk_forward_exit
+
+epochs = [0, 86400, 172800]
 exit_epoch, exit_price = walk_forward_exit(
-    epochs, closes, start_idx,
-    entry_epoch, entry_price, peak_price,
-    trailing_stop_pct=0.20, max_hold_days=378,
-    opens=opens,
-    require_peak_recovery=False,  # True for dip-buy, False for breakout/momentum
+    epochs, [110, 87, 90], start_idx=0,
+    entry_epoch=epochs[0], entry_price=100, peak_price=100,
+    trailing_stop_fraction=0.20, max_hold_days=378,
+    opens=[100, 109, 85],
+    require_peak_recovery=False,
 )
+assert (exit_epoch, exit_price) == (172800, 85)
 ```
 
 - `require_peak_recovery=True`: TSL only activates after price recovers to `peak_price` (dip-buy strategies)
@@ -223,7 +191,7 @@ Fixed universe based on average turnover across the entire sim range. Matches st
 
 ```python
 period_avg = (
-    df_ind.group_by("instrument").agg(
+    df_ind.group_by("instrument", maintain_order=True).agg(
         (pl.col("close") * pl.col("volume")).mean().alias("avg_turnover"),
         pl.col("close").mean().alias("avg_close"),
     )
@@ -250,7 +218,7 @@ Signal evaluated at close[T], entry at open[T+1]. This is the standard for hones
 | `quality_dip_buy` | Dip-buy | Quality gate + dip from peak |
 | `factor_composite` | Factor | Multi-factor ranking (momentum + profitability + value) |
 
-See `engine/signals/` for full list (~30 strategies).
+See `engine/signals/__init__.py` for all registered generators.
 
 ## 6. Interpreting Results
 

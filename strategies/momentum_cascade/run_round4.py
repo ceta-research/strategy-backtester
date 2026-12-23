@@ -3,6 +3,8 @@
 Champion config: a=15, s=42, b=252, r=200, tsl=15, h=378, gainer, p=15
 Runs: 4a OOS, 4b walk-forward, 4c cross-data, 4d cross-exchange
 """
+from pathlib import Path
+
 import yaml
 import copy
 import subprocess
@@ -11,7 +13,7 @@ import json
 import os
 import math
 
-BASE_DIR = "/Users/swas/Desktop/Swas/Kite/ATO_SUITE/strategy-backtester"
+BASE_DIR = Path(__file__).resolve().parents[2]
 STRATEGY_DIR = f"{BASE_DIR}/strategies/momentum_cascade"
 RESULTS_DIR = f"{BASE_DIR}/results/momentum_cascade"
 
@@ -59,6 +61,7 @@ CHAMPION = {
 def run_config(name, cfg):
     """Write config, run pipeline, return result dict."""
     config_path = f"{STRATEGY_DIR}/config_r4_{name}.yaml"
+    os.makedirs(RESULTS_DIR, exist_ok=True)
     result_path = f"{RESULTS_DIR}/round4_{name}.json"
 
     with open(config_path, "w") as f:
