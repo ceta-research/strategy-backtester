@@ -27,6 +27,7 @@ import numpy as np
 import polars as pl
 
 sys.path.insert(0, "/home/swas/backtester")
+from intraday_breakout_prod import add_session_clock
 
 # ── Config ───────────────────────────────────────────────────────────────
 
@@ -81,7 +82,7 @@ CONFIGS = {
     },
 }
 
-# US market hours (ET, stored as "local-time-labeled-UTC" in FMP)
+# US session minutes count from midnight Eastern time.
 US_OPEN_MINUTE = 570    # 09:30 ET
 US_CLOSE_MINUTE = 960   # 16:00 ET
 
@@ -104,16 +105,12 @@ def load_us_minute(symbols: list[str]) -> pl.DataFrame:
                 pl.col("symbol").is_in(list(target_set))
             ).collect()
             if df.height > 0:
-                dfs.append(df)
+                dfs.append(add_session_clock(df))
 
     if not dfs:
         raise FileNotFoundError(f"No data found for {symbols}")
 
-    full = pl.concat(dfs)
-    full = full.with_columns([
-        ((pl.col("dateEpoch") % 86400) // 60).cast(pl.Int32).alias("bar_minute"),
-        (pl.col("dateEpoch") // 86400).cast(pl.Int32).alias("date_key"),
-    ]).filter(
+    full = pl.concat(dfs).filter(
         (pl.col("bar_minute") >= US_OPEN_MINUTE)
         & (pl.col("bar_minute") < US_CLOSE_MINUTE)
     ).sort(["symbol", "dateEpoch"])

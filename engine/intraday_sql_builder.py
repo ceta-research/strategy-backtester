@@ -10,11 +10,24 @@ Strategies:
 """
 
 
+# Legacy rows store the exchange's wall clock as UTC and leave both clock columns null.
+def trading_date_sql(alias: str = "m") -> str:
+    return f"COALESCE({alias}.trading_date::DATE, epoch_ms({alias}.dateEpoch::BIGINT * 1000)::DATE)"
+
+
+def bar_minute_sql(alias: str = "m") -> str:
+    return (
+        f"CAST((COALESCE(epoch(timezone({alias}.exchange_tz, to_timestamp({alias}.dateEpoch)))::BIGINT, "
+        f"{alias}.dateEpoch) % 86400) / 60 AS INTEGER)"
+    )
+
+
 def _orb_shared_ctes(cfg: dict) -> str:
     """Shared CTEs for ORB queries: EOD filtering, bars, opening range, entry detection."""
     symbol_filter = cfg.get("symbol_filter", "symbol LIKE '%.NS'")
     exchange_filter = cfg.get("exchange_filter", "m.exchange = 'NSE'")
 
+    td = trading_date_sql()
     return f"""
 -- Step 1a: All EOD data with lagged volume/range (avoids look-ahead bias)
 all_eod AS (
@@ -49,16 +62,16 @@ bench AS (
 bars AS (
     SELECT
         m.symbol,
-        to_timestamp(m.dateEpoch)::DATE AS trade_date,
+        {td} AS trade_date,
         m.dateEpoch, m.open, m.high, m.low, m.close, m.volume,
         ROW_NUMBER() OVER (
-            PARTITION BY m.symbol, to_timestamp(m.dateEpoch)::DATE
+            PARTITION BY m.symbol, {td}
             ORDER BY m.dateEpoch
         ) AS bar_num
     FROM fmp.stock_prices_minute m
     INNER JOIN filtered_eod f
         ON m.symbol = f.symbol
-        AND to_timestamp(m.dateEpoch)::DATE = f.trade_date
+        AND {td} = f.trade_date
     WHERE {exchange_filter}
 ),
 
@@ -148,6 +161,7 @@ def build_rvol_atr_sql(symbols: list, start_date: str, end_date: str,
     """
     symbol_list = ", ".join(f"'{s}'" for s in symbols)
 
+    td = trading_date_sql()
     return f"""
 WITH
 eod AS (
@@ -180,16 +194,16 @@ atr_14 AS (
 minute_bars AS (
     SELECT
         m.symbol,
-        to_timestamp(m.dateEpoch)::DATE AS trade_date,
+        {td} AS trade_date,
         m.volume,
         ROW_NUMBER() OVER (
-            PARTITION BY m.symbol, to_timestamp(m.dateEpoch)::DATE
+            PARTITION BY m.symbol, {td}
             ORDER BY m.dateEpoch
         ) AS bar_num
     FROM fmp.stock_prices_minute m
     WHERE m.symbol IN ({symbol_list})
       AND {exchange_filter}
-      AND to_timestamp(m.dateEpoch)::DATE BETWEEN '{start_date}' AND '{end_date}'
+      AND {td} BETWEEN '{start_date}' AND '{end_date}'
 ),
 first_5min_volume AS (
     SELECT symbol, trade_date, SUM(volume) AS vol_5min
@@ -228,6 +242,7 @@ def _vwap_shared_ctes(cfg: dict) -> str:
     symbol_filter = cfg.get("symbol_filter", "symbol LIKE '%.NS'")
     exchange_filter = cfg.get("exchange_filter", "m.exchange = 'NSE'")
 
+    td = trading_date_sql()
     return f"""
 -- Step 1a: All EOD data with lagged volume/range (avoids look-ahead bias)
 all_eod AS (
@@ -261,24 +276,24 @@ bench AS (
 bars AS (
     SELECT
         m.symbol,
-        to_timestamp(m.dateEpoch)::DATE AS trade_date,
+        {td} AS trade_date,
         m.dateEpoch, m.open, m.high, m.low, m.close, m.volume,
         ROW_NUMBER() OVER (
-            PARTITION BY m.symbol, to_timestamp(m.dateEpoch)::DATE
+            PARTITION BY m.symbol, {td}
             ORDER BY m.dateEpoch
         ) AS bar_num,
         -- Running VWAP: cumulative (typical_price * volume) / cumulative volume
         SUM((m.high + m.low + m.close) / 3.0 * m.volume) OVER (
-            PARTITION BY m.symbol, to_timestamp(m.dateEpoch)::DATE
+            PARTITION BY m.symbol, {td}
             ORDER BY m.dateEpoch
         ) / NULLIF(SUM(m.volume) OVER (
-            PARTITION BY m.symbol, to_timestamp(m.dateEpoch)::DATE
+            PARTITION BY m.symbol, {td}
             ORDER BY m.dateEpoch
         ), 0) AS vwap
     FROM fmp.stock_prices_minute m
     INNER JOIN filtered_eod f
         ON m.symbol = f.symbol
-        AND to_timestamp(m.dateEpoch)::DATE = f.trade_date
+        AND {td} = f.trade_date
     WHERE {exchange_filter}
 )"""
 

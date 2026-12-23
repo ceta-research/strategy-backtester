@@ -50,7 +50,7 @@ CONFIG = {
     "slippage_bps_list": [0, 3],
 }
 
-OR_OFFSET = 555  # 09:15 IST as bar_minute (timestamps are local-as-UTC)
+OR_OFFSET = 555  # The NSE opens at 09:15 IST, 555 minutes after local midnight.
 
 
 # ── Universe selection (uses DAILY data; relative comparisons are split-safe) ─

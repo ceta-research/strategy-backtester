@@ -31,6 +31,7 @@ sys.path.insert(0, PROJECT_ROOT)
 
 from engine.charges import nse_intraday_charges
 from engine.internal_regime import compute_internal_regime_epochs_hysteresis, compute_internal_regime_epochs
+from engine.intraday_sql_builder import bar_minute_sql, trading_date_sql
 from lib import provenance
 from lib.backtest_result import BacktestResult, SweepResult
 from lib.cr_client import CetaResearch
@@ -80,49 +81,13 @@ def fetch_daily_data(client: CetaResearch, start_date: str, end_date: str,
     return df
 
 
-def fetch_minute_bars(client: CetaResearch, symbols: list[str],
-                      date_str: str) -> pl.DataFrame:
-    """Fetch minute bars for specific symbols on a specific date.
-
-    FMP minute data: timestamps are LOCAL time labeled UTC.
-    NSE session: 09:15 - 15:30 (375 bars).
-    """
-    if not symbols:
-        return pl.DataFrame()
-
-    # Build symbol list for SQL
-    sym_list = ", ".join(f"'{s}'" for s in symbols)
-
-    sql = f"""
-    SELECT
-        symbol,
-        date AS bar_timestamp,
-        CAST(epoch(date) AS BIGINT) AS bar_epoch,
-        open, high, low, close, volume
-    FROM fmp.stock_prices_minute
-    WHERE symbol IN ({sym_list})
-      AND CAST(date AS DATE) = '{date_str}'
-      AND EXTRACT(HOUR FROM date) >= 9
-      AND EXTRACT(HOUR FROM date) < 16
-    ORDER BY symbol, date
-    """
-    try:
-        rows = client.query(sql, memory_mb=4096, threads=4, timeout=120,
-                            format="parquet")
-        df = pl.DataFrame(rows) if isinstance(rows, list) else rows
-        return df
-    except Exception as e:
-        print(f"    Minute fetch failed for {date_str}: {e}")
-        return pl.DataFrame()
-
-
 def fetch_minute_bars_batch(client: CetaResearch,
                             daily_signals: dict[int, list[str]],
                             month_start: str, month_end: str) -> dict:
     """Fetch minute bars for all eligible stocks in a month, one query.
 
-    FMP minute data schema: dateEpoch, symbol, open, high, low, close, volume.
-    Timestamps are LOCAL time labeled UTC (NSE: 09:15-15:30 IST stored as UTC).
+    The trading date and minutes since midnight use the exchange's local time
+    whether dateEpoch holds UTC or the exchange's wall clock.
 
     Returns dict of {date_str: pl.DataFrame with columns: symbol, bar_minute, OHLCV}.
     """
@@ -144,19 +109,20 @@ def fetch_minute_bars_batch(client: CetaResearch,
     m_end_epoch = int(datetime.strptime(month_end, "%Y-%m-%d")
                       .replace(tzinfo=timezone.utc).timestamp()) + SECONDS_IN_ONE_DAY
 
-    # Compute bar_minute from dateEpoch: (epoch % 86400) / 60
-    # NSE session: 555 (09:15) to 930 (15:30) in "UTC" minutes (= IST)
+    # The NSE session runs from 09:15 to 15:30 IST within one UTC day.
+    td = trading_date_sql()
+    bm = bar_minute_sql()
     sql = f"""
     SELECT
         symbol,
         dateEpoch,
-        CAST(CAST(to_timestamp(dateEpoch) AS DATE) AS VARCHAR) AS trade_date,
-        CAST((dateEpoch % 86400) / 60 AS INTEGER) AS bar_minute,
+        CAST({td} AS VARCHAR) AS trade_date,
+        {bm} AS bar_minute,
         open, high, low, close, volume
-    FROM fmp.stock_prices_minute
+    FROM fmp.stock_prices_minute m
     WHERE symbol IN ({sym_list})
       AND dateEpoch BETWEEN {m_start_epoch} AND {m_end_epoch}
-      AND CAST((dateEpoch % 86400) / 60 AS INTEGER) BETWEEN 555 AND 930
+      AND {bm} BETWEEN 555 AND 930
     ORDER BY symbol, dateEpoch
     """
     print(f"    Fetching minute bars: {len(all_symbols)} symbols, {month_start} to {month_end}")

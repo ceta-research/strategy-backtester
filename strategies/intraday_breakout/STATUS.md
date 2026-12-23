@@ -160,7 +160,7 @@ Pivot direction: pair trading / stat-arb (structurally less affected by survivor
 **Backtest window: 2022-01-01 to 2025-12-31** (4 years). FMP is the only
 viable minute source for 2023-2025.
 
-Timestamps: LOCAL time labeled UTC (NSE 09:15-15:30 stored as "UTC").
+Session minutes count from midnight in exchange-local time (09:15 to 15:30 IST for NSE), whether the file stores UTC or local time.
 
 **CRITICAL:** NSE daily and FMP minute use different split-adjustment bases.
 Prior-day highs for entry MUST be derived from minute data, not daily.
