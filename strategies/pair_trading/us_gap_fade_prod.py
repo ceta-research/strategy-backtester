@@ -82,6 +82,8 @@ CONFIGS = {
     },
 }
 
+FMP_MINUTE_BASE = "/opt/insydia/data/data_source=fmp/tick_data/stock/granularity=1min"
+
 # US session minutes count from midnight Eastern time.
 US_OPEN_MINUTE = 570    # 09:30 ET
 US_CLOSE_MINUTE = 960   # 16:00 ET
@@ -93,12 +95,11 @@ def load_us_minute(symbols: list[str]) -> pl.DataFrame:
     """Load US minute bars from FMP parquet on prod."""
     import glob
     t0 = time.time()
-    base = "/opt/insydia/data/data_source=fmp/tick_data/stock/granularity=1min"
     target_set = set(symbols)
     dfs = []
 
     for exchange in ["NYSE", "NASDAQ"]:
-        path = f"{base}/exchange={exchange}/"
+        path = f"{FMP_MINUTE_BASE}/exchange={exchange}/"
         files = sorted(glob.glob(path + "*.parquet"))
         for f in files:
             df = pl.scan_parquet(f).filter(

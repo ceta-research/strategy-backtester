@@ -6,7 +6,6 @@ and half, and runs the real SQL on an in-memory DuckDB, or the real loaders on s
 """
 
 import functools
-import glob
 import os
 import sys
 from datetime import datetime, timedelta, timezone
@@ -64,10 +63,10 @@ def is_utc(form, day):
     return form == "utc" or (form == "mixed" and day == DAY2)
 
 
-def minute_rows(form, exchange, days=(DAY1, DAY2)):
+def minute_rows(form, exchange):
     suffix, _, start = MARKETS[exchange]
     rows = []
-    for d, day in enumerate(days):
+    for d, day in enumerate((DAY1, DAY2)):
         first = datetime.fromisoformat(f"{day}T{start}")
         for name, closes in (("UP", UP), ("DIP", DIP)):
             rows += [bar(name + suffix, exchange, first + timedelta(minutes=i), close,
@@ -84,7 +83,7 @@ def eod_rows(exchange):
 class DuckClient:
     """Stands in for CetaResearch: runs the SQL it is given on the rows it was built with."""
 
-    def __init__(self, rows, eod=(), zone="UTC"):
+    def __init__(self, rows, eod=()):
         self.con = pytest.importorskip("duckdb").connect()
         self.con.execute("SET threads = 1")
         self.con.execute("CREATE SCHEMA fmp")
@@ -98,7 +97,11 @@ class DuckClient:
         if rows:
             self.con.executemany(f"INSERT INTO fmp.stock_prices_minute VALUES ({', '.join('?' * 10)})",
                                  [tuple(r.values()) for r in rows])
+        self.in_zone("UTC")
+
+    def in_zone(self, zone):
         self.con.execute(f"SET TimeZone = '{zone}'")
+        return self
 
     def query(self, sql, **_):
         cur = self.con.execute(sql)
@@ -106,8 +109,13 @@ class DuckClient:
         return [dict(zip(names, row)) for row in cur.fetchall()]
 
 
+@functools.lru_cache(maxsize=None)
+def database(form, exchange):
+    return DuckClient(minute_rows(form, exchange), eod_rows(exchange))
+
+
 def client(form, exchange, zone="UTC"):
-    return DuckClient(minute_rows(form, exchange), eod_rows(exchange), zone)
+    return database(form, exchange).in_zone(zone)
 
 
 def signal_cfg(exchange):
@@ -121,11 +129,11 @@ def rvol_sql(exchange):
     return build_rvol_atr_sql([f"UP{suffix}", f"DIP{suffix}"], DAY1, DAY2, exchange_filter=f"m.exchange = '{exchange}'")
 
 
-# builder, the symbol it enters, and how many times its SQL dates a bar
+# builder, and how many times its SQL dates a bar
 QUERIES = {
-    "orb": (lambda ex: build_orb_signal_sql(signal_cfg(ex)), "UP", 103.0, 3),
-    "vwap": (lambda ex: build_vwap_mr_signal_sql(signal_cfg(ex)), "DIP", 95.0, 5),
-    "rvol": (rvol_sql, None, None, 3),
+    "orb": (lambda ex: build_orb_signal_sql(signal_cfg(ex)), 3),
+    "vwap": (lambda ex: build_vwap_mr_signal_sql(signal_cfg(ex)), 5),
+    "rvol": (rvol_sql, 3),
 }
 
 
@@ -141,7 +149,7 @@ class TestSignalQueries:
     def test_legacy_rows_give_what_the_old_sql_gave(self, name, exchange):
         sql = QUERIES[name][0](exchange)
         assert OLD_DATE not in sql
-        assert sql.count(trading_date_sql()) == QUERIES[name][3]
+        assert sql.count(trading_date_sql()) == QUERIES[name][1]
         old = client("legacy", exchange).query(sql.replace(trading_date_sql(), OLD_DATE))
         assert old
         assert query(name, "legacy", exchange) == old
@@ -155,24 +163,27 @@ class TestSignalQueries:
     def test_the_session_time_zone_changes_nothing(self, name, exchange, form, zone):
         assert query(name, form, exchange, zone) == query(name, "legacy", exchange)
 
-    def test_no_bars_give_no_entries(self, name, exchange):
-        rows = DuckClient([], eod_rows(exchange)).query(QUERIES[name][0](exchange))
-        if name != "rvol":
-            assert rows == []
-            return
-        # ATR comes from the daily rows, so they stay, with no RVOL.
+
+@pytest.mark.parametrize("exchange", MARKETS)
+class TestNoBars:
+
+    @pytest.mark.parametrize("name", ("orb", "vwap"))
+    def test_no_entries(self, name, exchange):
+        assert DuckClient([], eod_rows(exchange)).query(QUERIES[name][0](exchange)) == []
+
+    def test_daily_rows_stay_with_no_rvol(self, exchange):
+        rows = DuckClient([], eod_rows(exchange)).query(rvol_sql(exchange))
         found = {(r["symbol"], str(r["trade_date"]), r["rvol"]) for r in rows}
         suffix = MARKETS[exchange][0]
-        assert found == {(name + suffix, day, None) for name in ("UP", "DIP") for day in (DAY1, DAY2)}
+        assert found == {(symbol + suffix, day, None) for symbol in ("UP", "DIP") for day in (DAY1, DAY2)}
 
 
 @pytest.mark.parametrize("form", FORMS)
 @pytest.mark.parametrize("exchange", MARKETS)
 class TestStatedResults:
 
-    @pytest.mark.parametrize("name", ("orb", "vwap"))
-    def test_entries(self, name, exchange, form):
-        _, symbol, price, _ = QUERIES[name]
+    @pytest.mark.parametrize("name, symbol, price", (("orb", "UP", 103.0), ("vwap", "DIP", 95.0)))
+    def test_entries(self, name, symbol, price, exchange, form):
         rows = query(name, form, exchange)
         entries = {(r["symbol"], str(r["trade_date"]), r["entry_bar"], r["entry_price"]) for r in rows}
         assert entries == {(symbol + MARKETS[exchange][0], day, 5, price) for day in (DAY1, DAY2)}
@@ -244,7 +255,7 @@ class TestBreakoutFetch:
 
     def fetch(self, form, zone):
         signals = {0: ["NSE:UP"]}
-        return breakout.fetch_minute_bars_batch(DuckClient(nse_rows(form), zone=zone), signals, DAY1, DAY2)
+        return breakout.fetch_minute_bars_batch(DuckClient(nse_rows(form)).in_zone(zone), signals, DAY1, DAY2)
 
     def test_days_and_minutes(self, form, zone):
         days = self.fetch(form, zone)
@@ -308,8 +319,6 @@ class TestNseLoader:
 
 class TestUsLoader:
 
-    BASE = "/opt/insydia/data/data_source=fmp/tick_data/stock/granularity=1min"
-
     def rows(self, utc):
         """One minute outside and inside each end of the session, on both sides of the clock change."""
         return [bar("QQQ", "NYSE", datetime.fromisoformat(day) + timedelta(minutes=m), m, 1000, utc)
@@ -317,8 +326,7 @@ class TestUsLoader:
 
     def load(self, folder, **frames):
         write(folder / "exchange=NASDAQ", **frames)
-        real = glob.glob
-        with patch("glob.glob", lambda path: real(path.replace(self.BASE, str(folder)))):
+        with patch.object(gap_fade, "FMP_MINUTE_BASE", str(folder)):
             return gap_fade.load_us_minute(["QQQ"])
 
     def test_every_form_keeps_the_same_session(self, tmp_path):

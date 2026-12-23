@@ -108,11 +108,12 @@ def add_session_clock(df: pl.DataFrame) -> pl.DataFrame:
         trading_date = pl.col("trading_date").str.to_date("%Y-%m-%d")
         date_key = pl.coalesce(trading_date.cast(pl.Int32), date_key)
         utc = pl.from_epoch(epoch, time_unit="s")
-        for zone in df["exchange_tz"].drop_nulls().unique():
-            local = utc.dt.convert_time_zone(zone).dt.replace_time_zone(None)
-            local_epoch = (
-                pl.when(pl.col("exchange_tz") == zone).then(local.dt.epoch("s")).otherwise(local_epoch)
-            )
+        local_epoch = pl.coalesce(
+            *(pl.when(pl.col("exchange_tz") == zone)
+              .then(utc.dt.convert_time_zone(zone).dt.replace_time_zone(None).dt.epoch("s"))
+              for zone in df["exchange_tz"].drop_nulls().unique()),
+            epoch,
+        )
 
     return df.with_columns(
         ((local_epoch % SECONDS_IN_ONE_DAY) // 60).cast(pl.Int32).alias("bar_minute"),
