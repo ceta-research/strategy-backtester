@@ -9,10 +9,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from lib.cloud_orchestrator import ROOT, CloudOrchestrator
 
-# Imported by uploaded files but not uploaded: the root CLAUDE.md gotcha lists them.
-KNOWN_MISSING = {"engine/exits.py", "engine/order_key.py", "engine/internal_regime.py",
-                 "lib/equity_curve.py"}
-
 
 def _imported_modules(path):
     """Repo files an uploaded file imports, at module level or inside a function."""
@@ -36,10 +32,14 @@ def _imported_modules(path):
 
 class TestDiscoverFiles(unittest.TestCase):
 
-    def test_eod_upload_holds_every_repo_module_it_imports(self):
-        files = set(CloudOrchestrator.__new__(CloudOrchestrator).discover_files("eod"))
-        missing = {m for f in files for m in _imported_modules(f)} - files - KNOWN_MISSING
-        self.assertEqual(missing, set())
+    def test_pipeline_upload_holds_every_repo_module_it_imports(self):
+        orch = CloudOrchestrator(cr=None)
+        for mode, entry in (("eod", "scripts/cloud_main_eod.py"), ("intraday", "scripts/cloud_main.py")):
+            with self.subTest(mode=mode):
+                files = set(orch.discover_files(mode))
+                sources = {f for f in files if f.endswith(".py")} | {entry}
+                missing = {m for f in sources for m in _imported_modules(f)} - files
+                self.assertEqual(missing, set())
 
 
 if __name__ == "__main__":

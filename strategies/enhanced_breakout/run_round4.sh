@@ -2,11 +2,14 @@
 # Round 4 Validation for enhanced_breakout
 # Runs: IS/OOS split, walk-forward folds, cross-data, cross-exchange
 set -e
-cd /Users/swas/Desktop/Swas/Kite/ATO_SUITE/strategy-backtester
-source ../.venv/bin/activate
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+if [[ -f .venv/bin/activate ]]; then
+    source .venv/bin/activate
+fi
 
 BASE="strategies/enhanced_breakout"
 OUT="results/enhanced_breakout"
+mkdir -p "$OUT"
 
 # Helper: create a temp config with modified static section
 make_config() {
@@ -78,36 +81,36 @@ run_test() {
 
 # 4a. OOS Split: IS=2010-2020, OOS=2020-2026
 echo ">>> Round 4a: OOS Split"
-make_config 1262304000 1577836800 nse_charting 800 NSE > /tmp/eb_r4_is.yaml
-run_test "round4_is" /tmp/eb_r4_is.yaml
+make_config 1262304000 1577836800 nse_charting 800 NSE > "$OUT/eb_r4_is.yaml"
+run_test "round4_is" "$OUT/eb_r4_is.yaml"
 
-make_config 1577836800 1735689600 nse_charting 800 NSE > /tmp/eb_r4_oos.yaml
-run_test "round4_oos" /tmp/eb_r4_oos.yaml
+make_config 1577836800 1735689600 nse_charting 800 NSE > "$OUT/eb_r4_oos.yaml"
+run_test "round4_oos" "$OUT/eb_r4_oos.yaml"
 
 # 4b. Walk-forward (6 folds, ~2yr test each)
 echo ">>> Round 4b: Walk-Forward"
 # Fold 1: train 2010-2013, test 2013-2015
-make_config 1356998400 1420070400 nse_charting 800 NSE > /tmp/eb_r4_wf1.yaml
-run_test "round4_wf1" /tmp/eb_r4_wf1.yaml
+make_config 1356998400 1420070400 nse_charting 800 NSE > "$OUT/eb_r4_wf1.yaml"
+run_test "round4_wf1" "$OUT/eb_r4_wf1.yaml"
 
 # Fold 2: train 2012-2015, test 2015-2017
-make_config 1420070400 1483228800 nse_charting 800 NSE > /tmp/eb_r4_wf2.yaml
-run_test "round4_wf2" /tmp/eb_r4_wf2.yaml
+make_config 1420070400 1483228800 nse_charting 800 NSE > "$OUT/eb_r4_wf2.yaml"
+run_test "round4_wf2" "$OUT/eb_r4_wf2.yaml"
 
 # Fold 3: train 2014-2017, test 2017-2019
-make_config 1483228800 1546300800 nse_charting 800 NSE > /tmp/eb_r4_wf3.yaml
-run_test "round4_wf3" /tmp/eb_r4_wf3.yaml
+make_config 1483228800 1546300800 nse_charting 800 NSE > "$OUT/eb_r4_wf3.yaml"
+run_test "round4_wf3" "$OUT/eb_r4_wf3.yaml"
 
 # Fold 4: train 2016-2019, test 2019-2021
-make_config 1546300800 1609459200 nse_charting 800 NSE > /tmp/eb_r4_wf4.yaml
-run_test "round4_wf4" /tmp/eb_r4_wf4.yaml
+make_config 1546300800 1609459200 nse_charting 800 NSE > "$OUT/eb_r4_wf4.yaml"
+run_test "round4_wf4" "$OUT/eb_r4_wf4.yaml"
 
 # Fold 5: train 2018-2021, test 2021-2023
-make_config 1609459200 1672531200 nse_charting 800 NSE > /tmp/eb_r4_wf5.yaml
-run_test "round4_wf5" /tmp/eb_r4_wf5.yaml
+make_config 1609459200 1672531200 nse_charting 800 NSE > "$OUT/eb_r4_wf5.yaml"
+run_test "round4_wf5" "$OUT/eb_r4_wf5.yaml"
 
 # Fold 6: train 2020-2023, test 2023-2026
-make_config 1672531200 1735689600 nse_charting 800 NSE > /tmp/eb_r4_wf6.yaml
-run_test "round4_wf6" /tmp/eb_r4_wf6.yaml
+make_config 1672531200 1735689600 nse_charting 800 NSE > "$OUT/eb_r4_wf6.yaml"
+run_test "round4_wf6" "$OUT/eb_r4_wf6.yaml"
 
 echo ">>> ALL ROUND 4a/4b DONE"

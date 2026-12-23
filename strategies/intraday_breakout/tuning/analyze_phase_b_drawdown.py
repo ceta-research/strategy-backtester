@@ -2,8 +2,9 @@
 distribution of daily returns. Re-runs Phase B at 0bps slippage and dumps
 day-level data for analysis.
 """
+from pathlib import Path
 import sys, json, time
-sys.path.insert(0, "/home/swas/backtester")
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "prod_runner"))
 from intraday_breakout_prod import load_daily_data, load_minute_data, SECONDS_IN_ONE_DAY
 from run_phase_b_momentum_filter import (
     compute_weekly_universes, simulate_orb_day, metrics, CONFIG,
@@ -215,9 +216,9 @@ def main():
         "n_active_days": len(drets),
         "positive_months_pct": round(pos_months/len(mrets)*100, 1),
     }
-    with open("/home/swas/backtester/phase_b_drawdown_analysis.json", "w") as f:
+    with open("phase_b_drawdown_analysis.json", "w") as f:
         json.dump(out, f, indent=2, default=str)
-    print(f"\nSaved: /home/swas/backtester/phase_b_drawdown_analysis.json")
+    print("\nSaved: phase_b_drawdown_analysis.json")
 
 
 if __name__ == "__main__":

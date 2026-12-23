@@ -1,11 +1,13 @@
 """Generate and run all Round 1 sensitivity sweeps for momentum_cascade."""
+from pathlib import Path
+
 import yaml
 import subprocess
 import sys
 import json
 import os
 
-BASE_DIR = "/Users/swas/Desktop/Swas/Kite/ATO_SUITE/strategy-backtester"
+BASE_DIR = Path(__file__).resolve().parents[2]
 STRATEGY_DIR = f"{BASE_DIR}/strategies/momentum_cascade"
 RESULTS_DIR = f"{BASE_DIR}/results/momentum_cascade"
 
@@ -88,6 +90,7 @@ def run_sweep(sweep_name):
     cfg = make_sweep_config(sweep_name, overrides)
 
     config_path = f"{STRATEGY_DIR}/config_round1_{sweep_name}.yaml"
+    os.makedirs(RESULTS_DIR, exist_ok=True)
     result_path = f"{RESULTS_DIR}/round1_{sweep_name}.json"
 
     # Write config

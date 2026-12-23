@@ -1,6 +1,6 @@
 # Feature → PnL analysis: eod_breakout
 
-_Source: `/Users/swas/Desktop/Swas/Kite/ATO_SUITE/strategy-backtester/results/eod_breakout/audit_drill_20260428T124754Z/trade_features.parquet`_
+_Source: `results/eod_breakout/audit_drill_20260428T124754Z/trade_features.parquet`_
 
 Total rows: 207,435. IS: 172,715. OOS: 34,720.
 

@@ -2,7 +2,6 @@
 
 **Started:** 2026-04-29
 **Machine:** the data server (prod, 251GB RAM, EPYC)
-**Workspace:** /home/swas/backtester/
 
 ## Environment Setup
 

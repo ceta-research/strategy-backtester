@@ -28,6 +28,9 @@ EOD_ENGINE_FILES = [
     "engine/ranking.py",
     "engine/scanner.py",
     "engine/order_generator.py",
+    "engine/order_key.py",
+    "engine/exits.py",
+    "engine/internal_regime.py",
     "engine/utils.py",
     "engine/charges.py",
     "engine/constants.py",
@@ -54,6 +57,7 @@ LIB_FILES = [
     "lib/__init__.py",
     "lib/cr_client.py",
     "lib/metrics.py",
+    "lib/equity_curve.py",
     "lib/backtest_result.py",
     "lib/provenance.py",
 ]
@@ -308,7 +312,7 @@ class CloudOrchestrator:
         """Generate a wrapper script for cloud execution.
 
         Args:
-            script: Entry script to execute (e.g. "cloud_main_eod.py" or "scripts/buy_2day_high.py").
+            script: Entry script to execute (e.g. "cloud_main_eod.py" or "cloud_main.py").
             config_file: If set, injects CONFIG_FILE env var.
             env_vars: Dict of additional env vars to set.
 

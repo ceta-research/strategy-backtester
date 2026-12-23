@@ -143,9 +143,8 @@ def loss_concentration(df: pl.DataFrame, feature: str, period: str) -> dict | No
 
 
 def render_strategy(strategy: str) -> str:
-    drill_dir = os.path.join(REPO_ROOT, DRILL_DIRS[strategy])
-    feat_path = os.path.join(drill_dir, "trade_features.parquet")
-    df = pl.read_parquet(feat_path)
+    feat_path = f"{DRILL_DIRS[strategy]}/trade_features.parquet"
+    df = pl.read_parquet(os.path.join(REPO_ROOT, feat_path))
 
     lines: list[str] = []
     lines.append(f"# Feature → PnL analysis: {strategy}\n")

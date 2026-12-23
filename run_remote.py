@@ -4,15 +4,11 @@
 Unified entry point for all remote execution. Auto-detects mode from
 the target file extension (.py = standalone script, .yaml = pipeline config).
 
-Usage:
-    python run_remote.py --setup                                 # create project, upload all files
-    python run_remote.py scripts/buy_2day_high.py                # run standalone script
-    python run_remote.py scripts/buy_2day_high.py --timeout 600 --ram 8192
-    python run_remote.py scripts/buy_2day_high.py --no-sync      # skip file upload
-    python run_remote.py scripts/buy_2day_high.py -o results/out.json
-    python run_remote.py scripts/buy_2day_high.py --env MARKET=jpx
-    python run_remote.py strategies/ibs_mean_reversion/config.yaml   # EOD pipeline
-    python run_remote.py strategies/orb/config.yaml --intraday       # intraday pipeline
+Examples (from the repository root):
+    python run_remote.py --setup
+    python run_remote.py templates/eod/config.yaml -o results/eod.json
+    python run_remote.py templates/intraday/config.yaml --intraday
+    python run_remote.py strategies/momentum_top_gainers/config_quick.yaml --timeout 1200 --ram 8192
 """
 
 import argparse
@@ -221,14 +217,8 @@ def _handle_result(orch, result, run_id, target, args):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Run scripts/configs on CR cloud compute",
+        description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""Examples:
-  python run_remote.py --setup
-  python run_remote.py scripts/buy_2day_high.py
-  python run_remote.py scripts/buy_2day_high.py --timeout 600 --ram 8192
-  python run_remote.py strategies/ibs_mean_reversion/config.yaml
-  python run_remote.py strategies/orb/config.yaml --intraday""",
     )
 
     parser.add_argument("target", nargs="?",

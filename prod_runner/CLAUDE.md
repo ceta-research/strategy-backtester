@@ -2,13 +2,28 @@
 
 Standalone intraday runners for the machine that holds the NSE daily and minute parquet data. They call no API and import nothing from `engine/` or `lib/`: only polars, pyyaml and the standard library.
 
-## Entry points
-- `intraday_breakout_prod.py`: the intraday breakout pipeline over local parquet. Run: `python3 intraday_breakout_prod.py config_r0.yaml --output r0.json` from this folder (not run here: needs the local parquet data).
-- `open_low_meanrev_prod.py`: open-low mean reversion on Nifty 50. Imports its loaders and charges from `intraday_breakout_prod.py`.
-- `config_r0.yaml` (one config) and `config_r1_sweep.yaml` (lists, swept as a cartesian product). The CLI flattens the sections `static`, `universe`, `daily_signal`, `intraday_entry`, `intraday_exit` and `simulation` into one dict. This is not the engine's config format, so `run.py` can't read these.
+## Local files
+
+Point `BACKTEST_DATA_DIR` at the directory containing both trees below. By default the runners use `data/` under the working directory.
+
+```text
+data_source=nse/charting/granularity=day/*.parquet
+data_source=fmp/tick_data/stock/granularity=1min/exchange=NSE/*.parquet
+```
+
+Run from the repository root with the virtual environment active and local data in place.
+
+```bash
+python prod_runner/intraday_breakout_prod.py prod_runner/config_r0.yaml --output r0.json
+python prod_runner/open_low_meanrev_prod.py
+```
+
+The second command imports the first runner's loaders and charges and writes `open_low_meanrev_r0.json` in the working directory. You can also copy the two scripts and their configs together to the data machine.
+
+`config_r0.yaml` runs one config. `config_r1_sweep.yaml` sweeps the Cartesian product of lists. The standalone CLI flattens the sections `static`, `universe`, `daily_signal`, `intraday_entry`, `intraday_exit` and `simulation` into one dict. Use this runner for those configs. The engine's `run.py` expects a different format.
 
 ## What it mirrors from engine/
-Hand copies; nothing keeps them in step and no test checks them.
+The runner keeps local copies so it can run on a machine without the engine. `tests/test_prod_runner.py` compares charges, regime days and universe selection against the engine.
 - `nse_intraday_charges` and its seven `NSE_*` rate constants copy `engine/charges.py`. Identical today.
 - `compute_regime_hysteresis` copies `compute_internal_regime_epochs_hysteresis` in `engine/internal_regime.py`. Same bull days today; it takes a boolean `scanner_pass` column where the engine takes `scanner_config_ids`.
 - `select_universe`, `compute_daily_signals` and `simulate_intraday_day` rework the functions of the same name in `engine/intraday_breakout_pipeline.py`; `run_pipeline` reworks its `run_intraday_breakout_pipeline`. They have drifted: only the prod copy models `slippage_bps`, and its `compute_daily_signals` takes precomputed regime days instead of regime parameters.
@@ -16,12 +31,11 @@ Hand copies; nothing keeps them in step and no test checks them.
 
 ## Check (from the repo root)
 - `.venv/bin/python -m py_compile prod_runner/*.py`
-- Charges parity after touching either copy:
-  `.venv/bin/python -c "import sys; sys.path.insert(0, 'prod_runner'); import intraday_breakout_prod as p, engine.charges as c; assert all(p.nse_intraday_charges(v) == c.nse_intraday_charges(v) for v in range(0, 5_000_000, 997)); print('charges match')"`
+- `.venv/bin/python -m pytest tests/test_prod_runner.py -q`
 
 ## What depends on it
-- `open_low_meanrev_prod.py`, three scripts in `strategies/pair_trading/` and the ten scripts in `strategies/intraday_breakout/tuning/` import `intraday_breakout_prod` by module name, through a fixed absolute `sys.path` entry. Renaming it, or changing any name they import from it, breaks them. Run `grep -rn "from intraday_breakout_prod import" -A4 prod_runner strategies` first: the tuning scripts also import internals such as `select_universe` and `_month_boundaries`.
+
+The tuning scripts in `strategies/intraday_breakout/tuning/` and the NSE pair scripts in `strategies/pair_trading/` locate `prod_runner/` relative to their own files. They write JSON in the working directory. Run `discovery.py` and both pair simulations from the same directory so they share `pair_discovery_phase1.json`. These three scripts also need `statsmodels`. The US gap-fade script uses the same minute tree with `exchange=NYSE` and `exchange=NASDAQ`.
 
 ## Gotchas
-- The data paths at the top of `intraday_breakout_prod.py` and the import and output paths in `open_low_meanrev_prod.py` are absolute paths on the data machine, so neither runner works from a clone.
 - `intraday_breakout_prod.py` loads the whole date range into memory with no chunking. The engine version fetches month by month.

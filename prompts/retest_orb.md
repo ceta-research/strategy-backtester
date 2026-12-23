@@ -11,14 +11,14 @@ The strategy needs to be re-tested with proper execution: **enter at the NEXT ba
 The ORB is currently implemented in the intraday pipeline:
 - `engine/intraday_sql_builder.py` -- builds SQL to detect breakout bars from `fmp.stock_prices_minute`
 - `engine/intraday_simulator_v2.py` -- Python exit logic with target/stop/trailing/EOD
-- `strategies/orb/config.yaml` -- NSE config
-- `strategies/orb_us/config.yaml` -- US config
+- `strategies/retired/orb/config.yaml` -- NSE config
+- `strategies/retired/orb_us/config.yaml` -- US config
 
 Results are in `results/orb_sweep_2026-03-15.json` and `results/orb_sweep_2026-03-16.json`.
 
 ## What needs to happen
 
-Port the ORB strategy to a **standalone script** (`scripts/orb_standalone.py`) following the pattern in `scripts/forced_selling_dip.py` and `scripts/quality_dip_buy_lib.py`. Fix the entry bias.
+Build a standalone ORB script following the data loading and simulation patterns in `scripts/quality_dip_buy_lib.py`. Fix the entry bias.
 
 ### Data sources
 
@@ -67,17 +67,11 @@ param_grid = list(product(
 
 ### Output
 
-Use `SweepResult` from `lib/backtest_result.py`. Save as `result.json`. Print leaderboard.
+Use `SweepResult` from `lib/backtest_result.py`. Save as `results.json` for cloud runs and print the leaderboard.
 
 ### Run
 
-```bash
-# NSE (native minute data, 2015-2022)
-python run_remote.py scripts/orb_standalone.py --timeout 600 --ram 8192
-
-# US
-python run_remote.py scripts/orb_standalone_us.py --timeout 600 --ram 8192
-```
+Once the standalone scripts exist, submit each with `run_remote.py` using `--timeout 600 --ram 8192`. Run NSE against native minute data for 2015–2022, then run the US comparison.
 
 ### Success criteria
 
@@ -87,8 +81,7 @@ Compare corrected Calmar to the biased result (5.36). The bias audit on other st
 
 - `engine/intraday_sql_builder.py` -- current ORB SQL (understand the breakout detection)
 - `engine/intraday_simulator_v2.py` -- current exit logic (understand target/stop/trailing)
-- `strategies/orb/config.yaml` -- current sweep params
-- `scripts/forced_selling_dip.py` -- reference for standalone script pattern
+- `strategies/retired/orb/config.yaml` -- current sweep params
 - `scripts/quality_dip_buy_lib.py` -- reference for data fetching and simulator
 - `docs/BACKTEST_GUIDE.md` -- output format spec
 - `docs/archive/pre-engine-2026-03/NEXT_STRATEGIES_PLAN.md` -- see Strategy 3b (ORB + quality filter) for context

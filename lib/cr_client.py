@@ -117,7 +117,7 @@ class CetaResearch:
     # ------------------------------------------------------------------ #
 
     def _tier_limits(self):
-        """Resource limits for this key's tier, fetched once per process.
+        """Resource limits for this key's tier, fetched once per client.
 
         Returns a dict (maxMemory, maxThreads, maxDisk, maxExecutionTimeout,
         ...) or None if the limits could not be determined -- in that case

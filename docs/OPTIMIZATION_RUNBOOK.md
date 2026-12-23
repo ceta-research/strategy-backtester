@@ -302,9 +302,10 @@ results/eod_breakout/champion_2015.json
 ### Commands
 
 ```bash
-# Run a sweep
-python run.py --config strategies/eod_breakout/config_round2.yaml \
-  --output results/eod_breakout/round2_full.json
+# Run a sweep from the repository root with CR_API_KEY set.
+mkdir -p results/momentum_top_gainers
+python run.py --config strategies/momentum_top_gainers/config_round2.yaml \
+  --output results/momentum_top_gainers/round2_full.json
 
 # View optimization status across ALL strategies
 python scripts/optimization_status.py

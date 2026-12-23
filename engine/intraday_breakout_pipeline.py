@@ -9,7 +9,7 @@ Data is processed month-by-month for memory management.
 Minute data is only fetched for stocks passing the daily signal filter.
 
 Usage:
-    python -m engine.intraday_breakout_pipeline strategies/intraday_breakout/config.yaml
+    python -m engine.intraday_breakout_pipeline strategies/intraday_breakout/config_r0_baseline.yaml
 """
 
 from __future__ import annotations
@@ -228,10 +228,10 @@ def select_universe(df_daily: pl.DataFrame, month_epoch: int,
     )
 
     avg_turnover = (
-        df_window.group_by("instrument")
+        df_window.group_by("instrument", maintain_order=True)
         .agg(pl.col("turnover").mean().alias("avg_turnover"))
         .filter(pl.col("avg_turnover") >= min_turnover)
-        .sort("avg_turnover", descending=True)
+        .sort("avg_turnover", descending=True, maintain_order=True)
         .head(top_n)
     )
 

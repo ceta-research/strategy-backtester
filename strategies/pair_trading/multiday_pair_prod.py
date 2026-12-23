@@ -21,6 +21,7 @@ Strategy:
 
 NOT intraday — overnight holds incur margin lock (CNC) on both legs.
 """
+from pathlib import Path
 import sys, json, time
 from datetime import datetime, timezone, timedelta
 from collections import defaultdict
@@ -30,7 +31,7 @@ import numpy as np
 import polars as pl
 import statsmodels.api as sm
 
-sys.path.insert(0, "/home/swas/backtester")
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "prod_runner"))
 from intraday_breakout_prod import (
     load_minute_data, nse_intraday_charges, SECONDS_IN_ONE_DAY,
 )
@@ -54,7 +55,7 @@ CONFIG = {
     "exit_stop": 4.0,
     "max_hold_days": 30,           # hard time stop = 1.5x typical half-life
     "slippage_bps_list": [0, 3],
-    "discovery_json": "/home/swas/backtester/pair_discovery_phase1.json",
+    "discovery_json": "pair_discovery_phase1.json",
 }
 
 
@@ -496,7 +497,7 @@ def main():
                   f"Calmar={m_oos['calmar']} Trades={m_oos['trades']} WR={m_oos['win_rate']}%")
         print(f"  (sim {elapsed:.0f}s)")
 
-    out_path = "/home/swas/backtester/multiday_pair_v0.json"
+    out_path = "multiday_pair_v0.json"
     with open(out_path, "w") as f:
         json.dump({k: v for k, v in all_results.items()}, f, indent=2, default=str)
     print(f"\nSaved: {out_path}")

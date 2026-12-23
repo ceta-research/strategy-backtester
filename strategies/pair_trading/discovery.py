@@ -18,6 +18,7 @@ Methodology:
 
 Self-contained. Imports load_daily_data from intraday_breakout_prod.
 """
+from pathlib import Path
 import sys, json, time
 from datetime import datetime, timezone
 from itertools import combinations
@@ -27,7 +28,7 @@ import polars as pl
 import statsmodels.api as sm
 from statsmodels.tsa.stattools import adfuller
 
-sys.path.insert(0, "/home/swas/backtester")
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "prod_runner"))
 from intraday_breakout_prod import load_daily_data, SECONDS_IN_ONE_DAY
 
 
@@ -306,7 +307,7 @@ def main():
         "qualifying": qualifying,
         "all_with_p_lt_0_10": results,
     }
-    out_path = "/home/swas/backtester/pair_discovery_phase1.json"
+    out_path = "pair_discovery_phase1.json"
     with open(out_path, "w") as f:
         json.dump(out, f, indent=2, default=str)
     print(f"\nSaved: {out_path}")

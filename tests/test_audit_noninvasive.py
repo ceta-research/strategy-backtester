@@ -203,7 +203,7 @@ class TestAuditModeOff(unittest.TestCase):
                        output_path: str):
         from engine.pipeline import run_pipeline
         sweep = run_pipeline(config_path)
-        sweep.save(output_path)
+        sweep.save(output_path, catalog=False)
         diff = _diff_summary_trades_equity(baseline_path, output_path)
         for section, identical in diff.items():
             self.assertTrue(
@@ -260,7 +260,7 @@ class TestAuditModeOn(unittest.TestCase):
         gen_class.generate_orders = patched
         try:
             sweep = run_pipeline(config_path)
-            sweep.save(output_path)
+            sweep.save(output_path, catalog=False)
         finally:
             gen_class.generate_orders = original
 
