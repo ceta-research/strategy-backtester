@@ -25,7 +25,7 @@ Port the ORB strategy to a **standalone script** (`scripts/orb_standalone.py`) f
 - **NSE native minute data**: `nse.nse_charting_minute` (2015-02 to 2022-10, then 2026-02 to 2026-03). 2,625 symbols. Columns: symbol, date_epoch, open, close, volume. Full day 09:15-15:30 IST (labeled UTC).
 - **FMP minute data (NSE)**: `fmp.stock_prices_minute` with exchange='NSE' (2022-2026). 2,666 symbols.
 - **FMP minute data (US)**: `fmp.stock_prices_minute` for NASDAQ/NYSE (2020-2026).
-- Count minutes from midnight in the exchange’s local time for both sources.
+- `nse.nse_charting_minute` stores local time labeled as UTC. Do NOT apply AT TIME ZONE to it. For FMP rows, see Important notes.
 
 ### Strategy logic
 
@@ -96,6 +96,6 @@ Compare corrected Calmar to the biased result (5.36). The bias audit on other st
 ### Important notes
 
 - NSE native minute data has a GAP from 2022-10 to 2026-02. Handle this gracefully.
-- For FMP rows with `exchange_tz`, use `trading_date` and convert `dateEpoch` from UTC to that zone. Otherwise, `dateEpoch` already holds the local clock.
+- An FMP minute row with `exchange_tz` holds true UTC in `dateEpoch`; one without it holds local time labeled UTC. `trading_date_sql` and `bar_minute_sql` in `engine/intraday_sql_builder.py` read both.
 - The existing pipeline ORB uses `fmp.stock_prices_minute` (2020-2026 only). Using NSE native gives us 2015-2022 (7 years more data covering 2018 correction + 2020 COVID crash).
 - Use `--market nse` / `--market us` flag pattern with thin wrapper scripts for CR compute (run_remote.py can't pass script args).

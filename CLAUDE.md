@@ -37,10 +37,10 @@ No Python version is pinned. Use 3.12 or later. On 3.11 one more test fails (`te
 
 ```bash
 python3.12 -m venv .venv
-.venv/bin/pip install -r requirements.txt pytest
+.venv/bin/pip install -r requirements.txt pytest duckdb
 ```
 
-- `pytest` is not in `requirements.txt`.
+- `pytest` and `duckdb` are not in `requirements.txt`. The tests that run SQL skip without `duckdb`.
 - `.venv/` is not in `.gitignore`. Stage files by name, never with `git add -A` or `git add .`.
 - `polars==1.37.1` in `requirements.txt` must match `DEFAULT_DEPENDENCIES` in `lib/cloud_orchestrator.py`, which sets the packages of the cloud project.
 - Without a key you can run the tests, `.venv/bin/python run.py --list` and `.venv/bin/python -m py_compile run.py run_remote.py`.
@@ -53,8 +53,8 @@ There is no CI: no `.github/workflows/`, Makefile or pyproject. The gate is the 
 .venv/bin/python -m pytest tests -q
 ```
 
-- It collects 981 tests, needs no key and makes no API calls.
-- Use pytest, not `python -m unittest discover -s tests`. unittest skips the 299 plain `def test_*` functions in nineteen files, `tests/test_charges.py` among them.
+- It collects 1,339 tests, needs no key and makes no API calls.
+- Use pytest, not `python -m unittest discover -s tests`. unittest skips the 320 plain `def test_*` functions in twenty files, `tests/test_charges.py` among them.
 - On `b45c980` two tests fail before any change: `tests/test_determinism.py::TestGroupByMaintainOrderAudit::test_engine_root_group_by_has_maintain_order` and `tests/test_edge_cases.py::TestConfigLoaderFallbacks::test_simulation_config_defaults_for_missing_keys`. Any other failure comes from your change.
 - The four skips are a slow regression: `STRATEGY_BACKTESTER_AUDIT_REGRESSION=1 .venv/bin/python -m pytest tests/test_audit_noninvasive.py` (not run here: needs `CR_API_KEY` and the gitignored `results/<strategy>/champion_pre_audit_baseline.json` files).
 
