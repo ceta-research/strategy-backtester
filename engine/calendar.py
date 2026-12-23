@@ -696,7 +696,7 @@ def load_registry_from_json(raw: str | bytes | dict[str, Any]) -> CalendarRegist
     if unknown_top:
         raise CalendarError(f"unexpected top-level calendar fields: {sorted(unknown_top)}")
     sv = payload.get("schema_version")
-    if isinstance(sv, bool) or sv != 1:
+    if not isinstance(sv, int) or isinstance(sv, bool) or sv != 1:
         raise CalendarError(f"unsupported schema_version: {sv!r}")
 
     raw_sets = payload.get("holiday_sets")

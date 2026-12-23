@@ -346,12 +346,19 @@ def process(context, df_orders, epoch_wise_instrument_stats, current_snapshot, s
 
     # Add open positions to exit tracker (rolling closed exit dates forward under calendar filtering)
     for instrument, positions in current_positions.items():
-        for order_id in positions:
+        for order_id in list(positions.keys()):
             pos = positions[order_id]
             exit_ep = pos["exit_epoch"]
             if calendar_sessions_only and not _is_open_epoch(exit_ep):
                 exit_ep = _next_open_epoch(exit_ep)
                 pos["exit_epoch"] = exit_ep
+                new_order_id = OrderKey.from_order(pos)
+                if new_order_id != order_id:
+                    if new_order_id in positions:
+                        raise ValueError(
+                            f"Duplicate OrderKey {new_order_id} after rolling closed exit_epoch"
+                        )
+                    positions[new_order_id] = positions.pop(order_id)
             order_epochs.add(exit_ep)
             date_orders[exit_ep]["exits"].append(pos)
 

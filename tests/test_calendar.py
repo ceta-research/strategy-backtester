@@ -69,6 +69,7 @@ def test_env_path_override_loads_custom_catalog(tmp_path, monkeypatch):
 @pytest.mark.parametrize("mutator", [
     lambda d: d.update({"schema_version": 2}),
     lambda d: d.update({"schema_version": True}),
+    lambda d: d.update({"schema_version": 1.0}),
     lambda d: d.update({"exchanges": []}),
     lambda d: d["exchanges"][0].update({"timezone": "Invalid/Timezone"}),
     lambda d: d["exchanges"][0].update({"holiday_set": "MISSING"}),
@@ -605,4 +606,121 @@ def test_intraday_breakout_rejects_non_nse_blocks_late_muhurat_entries_and_handl
     )
     assert _utc_epoch(2026, 1, 26) not in sigs
     assert _utc_epoch(2026, 1, 23) in sigs
+
+
+def test_simulator_resumed_snapshot_rekeys_rolled_closed_exit():
+    from engine.order_key import OrderKey
+
+    fri = _utc_epoch(2026, 1, 23)
+    mon_hol = _utc_epoch(2026, 1, 26)  # NSE Republic Day holiday
+    tue = _utc_epoch(2026, 1, 27)
+    wed = _utc_epoch(2026, 1, 28)
+
+    pos = {
+        "instrument": "NSE:TCS",
+        "entry_epoch": fri,
+        "exit_epoch": mon_hol,
+        "entry_price": 100.0,
+        "exit_price": 112.0,
+        "quantity": 1000,
+        "last_close_price": 105.0,
+        "entry_charges": 0.0,
+        "entry_slippage": 0.0,
+        "entry_config_ids": "1",
+        "exit_reason": "natural",
+        "exit_at_close": False,
+    }
+    resumed_snapshot = {
+        "margin_available": 900_000.0,
+        "current_position_value": 105_000.0,
+        "simulation_date": fri,
+        "current_positions_count": 1,
+        "max_account_value": 1_005_000.0,
+        "current_positions": {"NSE:TCS": {OrderKey.from_order(pos): pos}},
+    }
+    stats = {
+        ep: {"NSE:TCS": {"close": 105.0 if ep < wed else 90.0, "avg_txn": 1e9}}
+        for ep in [fri, mon_hol, tue, wed]
+    }
+    ctx = {
+        "exchange": "NSE", "calendar_sessions_only": True,
+        "start_margin": 1_000_000, "start_epoch": fri, "end_epoch": wed, "slippage_rate": 0.0,
+    }
+    _, _, snapshot, _, trade_log = simulator.process(
+        ctx, pl.DataFrame(), stats, resumed_snapshot,
+        {"max_positions": 5, "max_positions_per_instrument": 1}, "resumed_roll",
+    )
+    assert len(trade_log) == 1
+    assert trade_log[0]["exit_reason"] == "natural"
+    assert trade_log[0]["exit_epoch"] == tue
+    assert trade_log[0]["exit_price"] == 112.0
+    assert snapshot["current_positions"] == {}
+
+
+def test_intraday_breakout_month_rollover_and_end_date_cutoff(tmp_path, monkeypatch):
+    import yaml
+
+    # Daily bars: Jan 5-23, 2026 (prior 30d turnover window) + Jan 28-30, 2026 (signal on Fri Jan 30)
+    daily_rows = []
+    for day_offset in range(5, 24):
+        ep = _utc_epoch(2026, 1, day_offset)
+        daily_rows.append({
+            "instrument": "NSE:TCS", "date_epoch": ep,
+            "open": 95.0, "high": 98.0, "low": 94.0, "close": 96.0, "volume": 1e7, "turnover": 1e9,
+        })
+    for d, (o, h, c) in [(28, (96.0, 99.0, 98.0)), (29, (98.0, 101.0, 100.0)), (30, (100.0, 102.0, 101.5))]:
+        daily_rows.append({
+            "instrument": "NSE:TCS", "date_epoch": _utc_epoch(2026, 1, d),
+            "open": o, "high": h, "low": o - 1.0, "close": c, "volume": 1e7, "turnover": 1e9,
+        })
+    df_daily = pl.DataFrame(daily_rows)
+    feb1_bars = pl.DataFrame([
+        {"symbol": "TCS.NS", "bar_minute": 555, "open": 101.0, "high": 103.0, "low": 101.0, "close": 102.5, "volume": 100},
+        {"symbol": "TCS.NS", "bar_minute": 920, "open": 102.5, "high": 104.0, "low": 102.0, "close": 103.0, "volume": 100},
+    ])
+
+    fetched_ranges = []
+    monkeypatch.setattr(IBP, "CetaResearch", lambda: MagicMock())
+    monkeypatch.setattr(IBP, "fetch_daily_data", lambda *a, **kw: df_daily)
+
+    def fake_batch(client, signals, m_start, m_end, exchange="NSE"):
+        fetched_ranges.append((m_start, m_end))
+        return {"2026-02-01": feb1_bars}
+
+    monkeypatch.setattr(IBP, "fetch_minute_bars_batch", fake_batch)
+
+    base_yaml = {
+        "universe": {"top_n": [10], "min_avg_turnover": [100]},
+        "daily_signal": {
+            "n_day_high": [2], "n_day_ma": [2],
+            "internal_regime_sma_period": [2], "internal_regime_threshold": [0.0], "internal_regime_exit_threshold": [0.0],
+        },
+        "intraday_entry": {"max_entry_bar": [120]},
+        "intraday_exit": {"target_pct": [10.0], "stop_pct": [10.0]},
+        "simulation": {"max_positions": [1]},
+    }
+
+    # Case 1: end_date="2026-01-30" must NOT fetch or execute Feb 1 past end_date
+    cfg_cut = tmp_path / "cut.yaml"
+    cfg_cut.write_text(yaml.safe_dump({
+        "static": {"start_date": "2026-01-28", "end_date": "2026-01-30", "initial_capital": 1_000_000, "exchange": "NSE"},
+        **base_yaml,
+    }))
+    fetched_ranges.clear()
+    sweep_cut = IBP.run_intraday_breakout_pipeline(str(cfg_cut))
+    assert all(m_end <= "2026-01-30" for _, m_end in fetched_ranges)
+    assert all(t["exit_epoch"] <= _utc_epoch(2026, 1, 30) for t in sweep_cut.configs[0][1].trades)
+    assert all(ep <= _utc_epoch(2026, 1, 30) for ep, _ in sweep_cut.configs[0][1].equity_curve)
+
+    # Case 2: end_date="2026-02-05" rolls Jan 30 signal into Feb 1 Union Budget special session
+    cfg_roll = tmp_path / "roll.yaml"
+    cfg_roll.write_text(yaml.safe_dump({
+        "static": {"start_date": "2026-01-28", "end_date": "2026-02-05", "initial_capital": 1_000_000, "exchange": "NSE"},
+        **base_yaml,
+    }))
+    fetched_ranges.clear()
+    sweep_roll = IBP.run_intraday_breakout_pipeline(str(cfg_roll))
+    assert any(m_end >= "2026-02-01" for _, m_end in fetched_ranges)
+    assert any(t["entry_epoch"] == _utc_epoch(2026, 2, 1) for t in sweep_roll.configs[0][1].trades)
+
 

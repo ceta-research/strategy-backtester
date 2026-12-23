@@ -29,7 +29,7 @@ import yaml
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_ROOT)
 
-from engine.calendar import get_calendar, try_get_calendar
+from engine.calendar import try_get_calendar
 from engine.charges import intraday_round_trip_charges
 from engine.internal_regime import compute_internal_regime_epochs_hysteresis, compute_internal_regime_epochs
 from lib import provenance
@@ -598,11 +598,12 @@ def run_intraday_breakout_pipeline(config_path: str) -> SweepResult:
                                                           m_start_epoch, m_end_epoch)
 
             # Resolve T+1 execution dates before fetching minute data so month-end
-            # signals rolling into the 1st of the next month (e.g. Feb 1 Budget) are fetched.
+            # signals rolling into the 1st of the next month (e.g. Feb 1 Budget) are fetched,
+            # while never executing past the configured end_date.
             exec_plan = []
             for epoch in sorted(signals.keys()):
                 next_date = _next_trading_day(df_daily, epoch, universe, exchange=exchange)
-                if next_date is None or next_date in executed_dates:
+                if next_date is None or next_date > end_date or next_date in executed_dates:
                     continue
                 executed_dates.add(next_date)
                 exec_plan.append((epoch, next_date))
