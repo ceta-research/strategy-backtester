@@ -32,7 +32,11 @@ def _imported_modules(path):
 
 class TestDiscoverFiles(unittest.TestCase):
 
-<<<<<<< HEAD
+    def test_eod_upload_includes_the_rule_evaluator_and_its_contract(self):
+        files = CloudOrchestrator.__new__(CloudOrchestrator).discover_files("eod")
+        self.assertIn("engine/rule_evaluator.py", files)
+        self.assertIn("engine/signal_contract.py", files)
+
     def test_pipeline_upload_holds_every_repo_module_it_imports(self):
         orch = CloudOrchestrator(cr=None)
         for mode, entry in (("eod", "scripts/cloud_main_eod.py"), ("intraday", "scripts/cloud_main.py")):
@@ -41,17 +45,6 @@ class TestDiscoverFiles(unittest.TestCase):
                 sources = {f for f in files if f.endswith(".py")} | {entry}
                 missing = {m for f in sources for m in _imported_modules(f)} - files
                 self.assertEqual(missing, set())
-=======
-    def test_eod_upload_includes_the_rule_evaluator_and_its_contract(self):
-        files = CloudOrchestrator.__new__(CloudOrchestrator).discover_files("eod")
-        self.assertIn("engine/rule_evaluator.py", files)
-        self.assertIn("engine/signal_contract.py", files)
-
-    def test_eod_upload_holds_every_repo_module_it_imports(self):
-        files = set(CloudOrchestrator.__new__(CloudOrchestrator).discover_files("eod"))
-        missing = {m for f in files for m in _imported_modules(f)} - files - KNOWN_MISSING
-        self.assertEqual(missing, set())
->>>>>>> origin/main
 
 
 if __name__ == "__main__":
