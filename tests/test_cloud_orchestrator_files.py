@@ -36,6 +36,11 @@ def _imported_modules(path):
 
 class TestDiscoverFiles(unittest.TestCase):
 
+    def test_eod_upload_includes_the_rule_evaluator_and_its_contract(self):
+        files = CloudOrchestrator.__new__(CloudOrchestrator).discover_files("eod")
+        self.assertIn("engine/rule_evaluator.py", files)
+        self.assertIn("engine/signal_contract.py", files)
+
     def test_eod_upload_holds_every_repo_module_it_imports(self):
         files = set(CloudOrchestrator.__new__(CloudOrchestrator).discover_files("eod"))
         missing = {m for f in files for m in _imported_modules(f)} - files - KNOWN_MISSING

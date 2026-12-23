@@ -1,0 +1,15 @@
+{
+  "if": {"instrument": "US:AAA", "op": ">=", "threshold": 2},
+  "then": {
+    "if": {"instrument": "US:BBB", "op": ">=", "threshold": 0},
+    "then": [
+      {"instrument": "US:AAA", "weight": 0.5},
+      {"instrument": "US:BBB", "weight": 0.5}
+    ],
+    "else": [
+      {"instrument": "US:BBB", "weight": 0.25},
+      {"instrument": "US:AAA", "weight": 0.75}
+    ]
+  },
+  "else": []
+}

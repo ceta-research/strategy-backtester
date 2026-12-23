@@ -44,6 +44,8 @@ docs/               Development guide and output schema
 
 ## Writing a strategy
 
+[Evaluate a JSON rule at a historical close](templates/rules/README.md) to see the target weights and which branches the rule took.
+
 To try a signal offline, [package a Python function and run it on as-of inputs](templates/python_signal/README.md). The example returns typed target weights and needs no API key.
 
 See [docs/BACKTEST_GUIDE.md](docs/BACKTEST_GUIDE.md) for the full guide: architecture, writing strategies (standalone and pipeline), execution rules, output schema, and metrics reference.
