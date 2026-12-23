@@ -168,6 +168,56 @@ SLIPPAGE = 0.0005
 slippage_cost = order_value * SLIPPAGE
 ```
 
+### Named EOD execution profiles
+
+For a local EOD backtest and the observe-only paper runner, use the same YAML
+file with `run.py --config` and `scripts/momentum_cascade_daily.py --config`.
+The daily runner uses the momentum cascade strategy. Set the profile under
+`static` and remove any conflicting `slippage_rate`.
+
+```yaml
+static:
+  execution_profile: stress_v1
+```
+
+| Profile | Extra fee per side | Full spread | Slippage per side | Entry filled |
+| --- | ---: | ---: | ---: | ---: |
+| `delivery_v1` | 0 bps | 0 bps | 5 bps | 100% |
+| `stress_v1` | 2 bps | 10 bps | 10 bps | 50% |
+
+Both use the exchange's delivery charges on the executed value. The stress
+case adds a fee to that schedule. Buys pay half the spread plus slippage
+above the quote and sells receive that much below it. After sizing and caps,
+entries round down to whole shares and cancel the remainder. For example,
+`stress_v1` fills 5 of 11 shares at 100.15 for a quote of 100. A zero fill
+uses no cash or slot. Exits sell the entire holding, including at the end of a run.
+
+The sweep's `meta.execution_profile` records the assumptions. Trades keep
+reference quotes in `entry_price` and `exit_price`. Each of `fills.entry` and
+`fills.exit` gives the requested and filled quantities, execution price, fees
+and slippage cost. The trade's `slippage` includes the spread, so subtract
+it only when computing P&L from reference quotes.
+
+With a profile, paper proposals use `static.start_margin` unless you pass
+`--capital`. Each proposal shows an `estimated_fill` at today's close. If
+that estimate rounds down to zero, the next candidate gets a chance.
+The ledger uses the backtest's actual simulated `fill` for each observed leg
+and tracks first sightings separately by profile. Changing `--capital` affects
+only the proposals. The ledger follows the portfolio in the YAML file.
+
+For an order at a known quote, use the same calculator directly.
+
+```python
+from engine.execution import execution_profile
+
+profile = execution_profile("stress_v1")
+buy = profile.fill("NSE", "BUY_SIDE", 100, 11)
+sell = profile.fill("NSE", "SELL_SIDE", 110, buy.quantity)
+```
+
+Omitting the profile keeps full fills, delivery charges on the reference
+value and the configured `static.slippage_rate` (5 bps by default).
+
 ### Integer Quantities
 
 No fractional shares.

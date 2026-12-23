@@ -22,13 +22,14 @@ Limitations:
 import bisect
 import copy
 from collections import defaultdict
+from dataclasses import asdict
 from datetime import datetime, timezone
 
 import polars as pl
 
 from engine.calendar import ExchangeCalendar, provider_clock_shift, try_get_calendar
 from engine.constants import SECONDS_IN_ONE_DAY
-from engine.charges import calculate_charges
+from engine.execution import DEFAULT_SLIPPAGE_RATE, execution_profile
 from engine.order_key import OrderKey
 
 
@@ -75,8 +76,30 @@ def _base_order_value(sim_config, current_account_value, margin_available, max_p
     return order_value
 
 
+def _settle_exit(position, epoch, price, reason, profile, trade_log):
+    """Record a scheduled sale or a final liquidation and return its net proceeds."""
+    exchange = position["instrument"].split(":")[0]
+    fill = profile.fill(exchange, "SELL_SIDE", price, position["quantity"])
+    trade = {
+        "instrument": position["instrument"],
+        "entry_epoch": position["entry_epoch"],
+        "exit_epoch": epoch,
+        "entry_price": position["entry_price"],
+        "exit_price": price,
+        "quantity": fill.quantity,
+        "entry_charges": position.get("entry_charges", 0),
+        "sell_charges": fill.charges,
+        "slippage": position.get("entry_slippage", 0) + fill.slippage,
+        "exit_reason": reason,
+    }
+    if profile.name:
+        trade["fills"] = {"entry": position["entry_fill"], "exit": asdict(fill)}
+    trade_log.append(trade)
+    return fill.quantity * price - fill.charges - fill.slippage
+
+
 def _process_exits(orders, current_positions, current_positions_count, margin_available, trade_log,
-                    slippage_rate=0.0005, skip_close_exits=False):
+                   profile, skip_close_exits=False):
     """Process exit orders for a given epoch. Returns updated state.
 
     When skip_close_exits is True, exits flagged with exit_at_close=True stay open
@@ -91,39 +114,11 @@ def _process_exits(orders, current_positions, current_positions_count, margin_av
             and order_id in current_positions[exit_order["instrument"]]
         ):
             position = current_positions[exit_order["instrument"]][order_id]
-            exchange = exit_order["instrument"].split(":")[0]
             current_positions_count -= 1
-            sell_charges = calculate_charges(
-                exchange,
-                position["quantity"] * position["exit_price"],
-                segment="EQUITY",
-                trade_type="DELIVERY",
-                which_side="SELL_SIDE",
+            margin_available += _settle_exit(
+                position, position["exit_epoch"], position["exit_price"],
+                exit_order.get("exit_reason", "natural"), profile, trade_log,
             )
-            sell_slippage = position["quantity"] * position["exit_price"] * slippage_rate
-            margin_available += position["quantity"] * position["exit_price"] - sell_charges - sell_slippage
-
-            # NOTE: `exit_order` and `position` are the same Python dict
-            # object. The `this_order` built in `_process_entries` is
-            # appended to both `date_orders[exit_epoch]["exits"]` (yielding
-            # `exit_order` here, via orders["exits"]) and
-            # `current_positions[instrument][order_id]` (yielding `position`).
-            # Python's list.append stores a reference, not a copy. We read
-            # `exit_reason` from `exit_order` because the reason semantically
-            # belongs to the exit event; reading from `position` would be
-            # equivalent. See docs/sessions/2026-04-21_code_review.md for the trace.
-            trade_log.append({
-                "instrument": position["instrument"],
-                "entry_epoch": position["entry_epoch"],
-                "exit_epoch": position["exit_epoch"],
-                "entry_price": position["entry_price"],
-                "exit_price": position["exit_price"],
-                "quantity": position["quantity"],
-                "entry_charges": position.get("entry_charges", 0),
-                "sell_charges": sell_charges,
-                "slippage": position.get("entry_slippage", 0) + sell_slippage,
-                "exit_reason": exit_order.get("exit_reason", "natural"),
-            })
 
             del current_positions[exit_order["instrument"]][order_id]
             if len(current_positions[exit_order["instrument"]]) == 0:
@@ -135,7 +130,7 @@ def _process_exits(orders, current_positions, current_positions_count, margin_av
 def _process_entries(orders, current_positions, current_positions_count, margin_available,
                      order_value, current_account_value, max_positions, max_positions_per_instrument,
                      sim_config, epoch_wise_instrument_stats, simulation_date_epoch,
-                     config_order_ids, date_orders, slippage_rate=0.0005,
+                     config_order_ids, date_orders, profile,
                      missing_avg_txn_policy="no_cap", missing_avg_txn_log=None):
     """Process all entry orders for a given epoch. Returns updated state.
 
@@ -213,20 +208,14 @@ def _process_entries(orders, current_positions, current_positions_count, margin_
         # than a bug. If a future strategy needs fractional simulation
         # (e.g. US ETF/fractional brokerages), introduce a sim_config flag
         # and branch here.
-        order_quantity = int(_order_value / entry_order["entry_price"])
+        requested = int(_order_value / entry_order["entry_price"])
+        if requested <= 0:
+            continue
         exchange = entry_order["instrument"].split(":")[0]
-        charges = calculate_charges(
-            exchange,
-            order_quantity * entry_order["entry_price"],
-            segment="EQUITY",
-            trade_type="DELIVERY",
-            which_side="BUY_SIDE",
-        )
+        fill = profile.fill(exchange, "BUY_SIDE", entry_order["entry_price"], requested)
+        required_margin_for_entry = fill.quantity * entry_order["entry_price"] + fill.charges + fill.slippage
 
-        slippage = order_quantity * entry_order["entry_price"] * slippage_rate
-        required_margin_for_entry = order_quantity * entry_order["entry_price"] + charges + slippage
-
-        if margin_available >= required_margin_for_entry and order_quantity > 0:
+        if fill.quantity and margin_available >= required_margin_for_entry:
             current_positions_count += 1
             margin_available -= required_margin_for_entry
             # Layer 2 (audit P0 #7): structured identity. Tiered strategies
@@ -248,10 +237,10 @@ def _process_entries(orders, current_positions, current_positions_count, margin_
                 "exit_epoch": entry_order["exit_epoch"],
                 "entry_price": entry_order["entry_price"],
                 "exit_price": entry_order["exit_price"],
-                "quantity": order_quantity,
+                "quantity": fill.quantity,
                 "last_close_price": entry_order["entry_price"],
-                "entry_charges": charges,
-                "entry_slippage": slippage,
+                "entry_charges": fill.charges,
+                "entry_slippage": fill.slippage,
                 # Preserve entry_config_ids so the exit-side OrderKey matches
                 # the entry-side OrderKey (tiered strategies depend on this).
                 "entry_config_ids": entry_order.get("entry_config_ids", ""),
@@ -263,6 +252,9 @@ def _process_entries(orders, current_positions, current_positions_count, margin_
                 "exit_at_close": bool(entry_order.get("exit_at_close") or False),
             }
 
+            if profile.name:
+                this_order["execution_profile"] = profile.name
+                this_order["entry_fill"] = asdict(fill)
             current_positions.setdefault(entry_order["instrument"], {})[order_id] = this_order
             config_order_ids.append(order_id)
             date_orders[entry_order["exit_epoch"]]["exits"].append(this_order)
@@ -288,9 +280,10 @@ def process(context, df_orders, epoch_wise_instrument_stats, current_snapshot, s
     max_positions = sim_config["max_positions"]
     max_positions_per_instrument = sim_config["max_positions_per_instrument"]
     exit_before_entry = sim_config.get("exit_before_entry", False)
-    # 5bps per side; override via context["slippage_rate"] for
-    # small-cap / large-size / non-NSE which see wider effective spreads.
-    slippage_rate = context.get("slippage_rate", 0.0005)
+    profile = execution_profile(
+        context.get("execution_profile", ""),
+        slippage_rate=context.get("slippage_rate", DEFAULT_SLIPPAGE_RATE),
+    )
     # Phase 2.2: policy for missing avg_txn when max_order_value uses
     # percentage_of_instrument_avg_txn. Default "no_cap" preserves pre-fix
     # behavior exactly (historical results remain byte-identical). Opt into
@@ -348,6 +341,8 @@ def process(context, df_orders, epoch_wise_instrument_stats, current_snapshot, s
     for instrument, positions in current_positions.items():
         for order_id in list(positions.keys()):
             pos = positions[order_id]
+            if pos.get("execution_profile", "") != profile.name:
+                raise ValueError("execution_profile must match the open position's entry profile")
             exit_ep = pos["exit_epoch"]
             if calendar_sessions_only and not _is_open_epoch(exit_ep):
                 exit_ep = _next_open_epoch(exit_ep)
@@ -465,7 +460,7 @@ def process(context, df_orders, epoch_wise_instrument_stats, current_snapshot, s
                 # the post-entry pass so they can't free slots or cash at the morning open.
                 current_positions_count, margin_available = _process_exits(
                     orders, current_positions, current_positions_count, margin_available, trade_log,
-                    slippage_rate=slippage_rate, skip_close_exits=True)
+                    profile=profile, skip_close_exits=True)
 
                 # Recompute order value with freed capital
                 current_position_value = sum(
@@ -484,14 +479,14 @@ def process(context, df_orders, epoch_wise_instrument_stats, current_snapshot, s
                 orders, current_positions, current_positions_count, margin_available,
                 order_value, current_account_value, max_positions, max_positions_per_instrument,
                 sim_config, epoch_wise_instrument_stats, simulation_date_epoch,
-                config_order_ids, date_orders, slippage_rate=slippage_rate,
+                config_order_ids, date_orders, profile=profile,
                 missing_avg_txn_policy=missing_avg_txn_policy,
                 missing_avg_txn_log=missing_avg_txn_log)
             # Settle remaining exits for this epoch (under exit_before_entry=True,
             # this settles close-filled exits skipped above and same-day entry+exit orders).
             current_positions_count, margin_available = _process_exits(
                 orders, current_positions, current_positions_count, margin_available, trade_log,
-                slippage_rate=slippage_rate)
+                profile=profile)
 
         # MTM update
         if simulation_date_epoch in mtm_epochs:
@@ -584,32 +579,12 @@ def process(context, df_orders, epoch_wise_instrument_stats, current_snapshot, s
 
         for instrument in list(current_positions.keys()):
             positions = current_positions[instrument]
-            exchange = instrument.split(":")[0]
             for order_id in list(positions.keys()):
                 pos = positions[order_id]
-                exit_price = pos["last_close_price"]
-                sell_charges = calculate_charges(
-                    exchange,
-                    pos["quantity"] * exit_price,
-                    segment="EQUITY",
-                    trade_type="DELIVERY",
-                    which_side="SELL_SIDE",
+                margin_available += _settle_exit(
+                    pos, effective_end_epoch, pos["last_close_price"], "end_of_sim", profile, trade_log,
                 )
-                sell_slippage = pos["quantity"] * exit_price * slippage_rate
-                margin_available += pos["quantity"] * exit_price - sell_charges - sell_slippage
                 current_positions_count -= 1
-                trade_log.append({
-                    "instrument": pos["instrument"],
-                    "entry_epoch": pos["entry_epoch"],
-                    "exit_epoch": effective_end_epoch,
-                    "entry_price": pos["entry_price"],
-                    "exit_price": exit_price,
-                    "quantity": pos["quantity"],
-                    "entry_charges": pos.get("entry_charges", 0),
-                    "sell_charges": sell_charges,
-                    "slippage": pos.get("entry_slippage", 0) + sell_slippage,
-                    "exit_reason": "end_of_sim",
-                })
                 del positions[order_id]
             if not positions:
                 del current_positions[instrument]

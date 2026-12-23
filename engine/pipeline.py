@@ -13,6 +13,7 @@ or when the user interprets results as "portfolio in mixed local currencies."
 import sys
 import os
 import time
+from dataclasses import asdict
 
 import polars as pl
 
@@ -33,6 +34,7 @@ from engine.data_provider import (CRDataProvider, BhavcopyDataProvider, NseChart
                                   NseChartingRepairedProvider)
 from engine import simulator
 from engine.benchmark import Benchmark
+from engine.execution import DEFAULT_SLIPPAGE_RATE, execution_profile
 from engine.ranking import sort_orders
 from engine.utils import create_epoch_wise_instrument_stats, create_config_df_loc_lookup
 from lib import provenance
@@ -52,7 +54,8 @@ def build_context(config):
         "end_epoch": static["end_epoch"],
         "prefetch_days": static["prefetch_days"],
         "total_exit_configs": sweep_sizes(config)["exit"],
-        "slippage_rate": static.get("slippage_rate", 0.0005),
+        "slippage_rate": static.get("slippage_rate", DEFAULT_SLIPPAGE_RATE),
+        "execution_profile": static.get("execution_profile", ""),
         "multiprocessing_workers": static.get("multiprocessing_workers", 4),
         "anomalous_drop_threshold_pct": static.get("anomalous_drop_threshold_pct", 20),
     }
@@ -108,6 +111,10 @@ def run_pipeline(config_path, data_provider=None):
                         description=f"EOD {strategy_type} sweep")
 
     context = build_context(config)
+    if context["execution_profile"]:
+        profile = execution_profile(context["execution_profile"])
+        sweep.meta["execution_profile"] = asdict(profile)
+        sweep.meta["slippage_bps"] = profile.slippage_rate * 10_000
 
     # Fetch data
     print("\n--- Fetching Data ---")
@@ -230,7 +237,10 @@ def run_pipeline(config_path, data_provider=None):
 
                     # Build BacktestResult
                     params = {"config_id": config_id}
-                    br = BacktestResult(strategy_type, params, "PORTFOLIO", exchange, start_margin)
+                    br = BacktestResult(strategy_type, params, "PORTFOLIO", exchange, start_margin,
+                                        slippage_bps=sweep.meta["slippage_bps"])
+                    if "execution_profile" in sweep.meta:
+                        br.strategy["execution_profile"] = sweep.meta["execution_profile"]
 
                     # Anchor equity curve at simulation start so the first
                     # period return captures inception-to-first-MTM-day.
@@ -256,7 +266,8 @@ def run_pipeline(config_path, data_provider=None):
                                      t["quantity"], charges=total_charges,
                                      slippage=t.get("slippage", 0),
                                      symbol=t.get("instrument", ""),
-                                     exit_reason=t.get("exit_reason", ""))
+                                     exit_reason=t.get("exit_reason", ""),
+                                     fills=t.get("fills"))
 
                     values = row_values(scanner_cfg, entry_cfg, exit_cfg, sim_cfg)
                     sweep.add_config(params, br, provenance.json_copy(values))
