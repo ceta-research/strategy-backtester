@@ -13,20 +13,44 @@ from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timedelta, timezone
 
-from engine.charges import nse_intraday_charges, us_intraday_charges
+from engine.calendar import get_calendar, try_get_calendar
+from engine.charges import lse_intraday_charges, nse_intraday_charges, us_intraday_charges
 
 
 def _get_charges_fn(exchange: str):
     """Return the charge calculator for the given exchange."""
-    if exchange in ("NASDAQ", "NYSE", "AMEX"):
+    code = exchange.upper() if isinstance(exchange, str) else ""
+    if code in ("NASDAQ", "NYSE", "AMEX", "US"):
         return us_intraday_charges
+    if code == "LSE":
+        return lse_intraday_charges
     return nse_intraday_charges
 
 
-def _date_to_epoch(date_str: str) -> int:
-    """Convert YYYY-MM-DD string to Unix epoch (midnight UTC)."""
-    dt = datetime.strptime(date_str[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
-    return int(dt.timestamp())
+def _date_to_epoch(date_str: str, exchange: str | None = None, *, event: str = "midnight") -> int:
+    """Convert YYYY-MM-DD string to Unix epoch.
+
+    With default `event="midnight"` (or `exchange=None`), returns 00:00 UTC on that date.
+    When `exchange` is given and `event` is `"open"`, `"close"`, or `"square_off"`, returns
+    the exchange's DST-aware session timestamp from `engine.calendar`.
+    """
+    day_str = date_str[:10]
+    if exchange is None or event == "midnight":
+        dt = datetime.strptime(day_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        return int(dt.timestamp())
+    cal = get_calendar(exchange)
+    sess = cal.session_for_date(day_str)
+    if not sess.is_trading_day:
+        raise ValueError(f"{day_str} is not a trading day for {cal.code} ({sess.reason})")
+    if event == "open" and sess.open_epoch is not None:
+        return sess.open_epoch
+    if event == "close" and sess.close_epoch is not None:
+        return sess.close_epoch
+    if event == "square_off":
+        sq_epoch = cal.square_off_epoch(day_str)
+        if sq_epoch is not None:
+            return sq_epoch
+    raise ValueError(f"unsupported session event: {event!r}")
 
 
 def simulate_intraday_v2(signal_matrix: list, config: dict) -> dict:
@@ -112,9 +136,36 @@ def simulate_intraday_v2(signal_matrix: list, config: dict) -> dict:
     trade_count = 0
     win_count = 0
     symbol_pnl_history = defaultdict(list)  # symbol -> [(date_str, pnl_pct)]
+    cal = try_get_calendar(exchange)
 
     for d in sorted(entries_by_date.keys()):
+        day_exit_config = exit_config
+        day_session_bars = None
+        day_session_window = None
+        if cal is not None:
+            sess = cal.session_for_date(d[:10])
+            if not sess.is_trading_day:
+                continue
+            day_session_window = (sess.open_minute, sess.close_minute)
+            day_exit_config = {**exit_config, "session_window": day_session_window}
+            if sess.is_half_day or sess.is_special:
+                day_session_bars = sess.duration_minutes
+                day_exit_config["session_bars"] = day_session_bars
         day_entries = entries_by_date[d]
+        if day_session_window is not None or day_session_bars is not None:
+            filtered_entries = []
+            for e in day_entries:
+                entry_bars = e.get("bars") or []
+                first_min = entry_bars[0].get("bar_minute") if entry_bars else None
+                if first_min is not None and day_session_window is not None:
+                    if not (day_session_window[0] <= first_min < day_session_window[1]):
+                        continue
+                elif day_session_bars is not None and (e.get("entry_bar") or 0) > day_session_bars:
+                    continue
+                filtered_entries.append(e)
+            day_entries = filtered_entries
+            if not day_entries:
+                continue
 
         # Rank entries based on ranking mode
         symbol_scores = {}
@@ -160,7 +211,7 @@ def simulate_intraday_v2(signal_matrix: list, config: dict) -> dict:
 
             margin_used += ov
 
-            exit_result = _resolve_exit(entry, exit_config)
+            exit_result = _resolve_exit(entry, day_exit_config)
             exit_price = exit_result["exit_price"]
 
             pnl = (exit_price - entry_price) / entry_price * ov - charges
@@ -318,6 +369,7 @@ def _build_entry_signals(signal_matrix: list) -> dict:
             "bars": [
                 {
                     "bar_num": r["bar_num"],
+                    **({"bar_minute": r["bar_minute"]} if r.get("bar_minute") is not None else {}),
                     "open": r["bar_open"],
                     "high": r["bar_high"],
                     "low": r["bar_low"],
@@ -365,6 +417,22 @@ def _resolve_exit(entry: dict, config: dict) -> dict:
         {"exit_bar": int, "exit_price": float, "exit_type": str}
     """
     bars = entry["bars"]
+    session_window = config.get("session_window")
+    session_bars = config.get("session_bars")
+    if session_window is not None and any(b.get("bar_minute") is not None for b in bars):
+        open_min, close_min = session_window
+        session_scoped = [
+            b for b in bars
+            if b.get("bar_minute") is None or (open_min <= b["bar_minute"] < close_min)
+        ]
+        if not session_scoped:
+            return {"exit_bar": bars[0]["bar_num"], "exit_price": bars[0]["close"], "exit_type": "eod"}
+        bars = session_scoped
+    elif session_bars is not None and session_bars > 0:
+        session_scoped = [b for b in bars if b["bar_num"] <= session_bars]
+        if not session_scoped:
+            return {"exit_bar": bars[0]["bar_num"], "exit_price": bars[0]["close"], "exit_type": "eod"}
+        bars = session_scoped
     entry_price = entry["entry_price"]
 
     # Target: 0 means disabled (trail-only mode)

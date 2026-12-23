@@ -22,11 +22,13 @@ import bisect
 import io
 import itertools
 import re
+from datetime import datetime, timezone
 from typing import NamedTuple
 
 import polars as pl
 
 from engine import charting_repairs
+from engine.calendar import PROVIDER_CLOCK_SHIFT, default_registry, try_get_calendar
 from engine.config_loader import benchmark_ref
 from engine.constants import SECONDS_IN_ONE_DAY as DAY
 from engine.data_provider import CRDataProvider, _epoch_to_date_str, midnight
@@ -38,11 +40,11 @@ SESSION_SHARE = 0.5    # a day is a session when the provider holds at least thi
 SESSION_WINDOW = 21    # the days around a day whose median row count is its usual
 
 # Each provider's stamp for a session, less 00:00 UTC on its trade date.
-CLOCK = {"nse_charting": 0, "nse_charting_repaired": 0, "cr": 0, "bhavcopy": -DAY}
+CLOCK = dict(PROVIDER_CLOCK_SHIFT)
 TABLE = {"nse_charting": "nse.nse_charting_day", "nse_charting_repaired": "nse.nse_charting_day",
          "bhavcopy": "nse.nse_bhavcopy_historical", "cr": "fmp.stock_eod"}
 INDEX_TABLE = "fmp.index_prices_daily"
-EXCHANGE_CURRENCY = {"NSE": "INR", "BSE": "INR", "NASDAQ": "USD", "NYSE": "USD", "AMEX": "USD", "US": "USD"}
+EXCHANGE_CURRENCY = default_registry().exchange_currencies()
 US_PROFILE_EXCHANGES = ("AMEX", "NASDAQ", "NYSE")
 _CURRENCY = re.compile(r"[A-Z]{3}")
 
@@ -119,9 +121,18 @@ def has_calendar(provider, exchange):
     )
 
 
+def calendar_sessions(exchange, lo, hi, provider="cr"):
+    """Trading-day epochs from the shared exchange calendar in provider's clock, or None if unknown."""
+    cal = try_get_calendar(exchange)
+    if cal is None or provider not in CLOCK:
+        return None
+    return cal.trading_day_epochs(lo, hi, clock_shift=CLOCK[provider])
+
+
 def fetch_sessions(provider, exchange, lo, hi):
     """The provider's session epochs from lo to hi, in its clock. fmp stamps some cr days a few minutes before
-    their midnight; they count on their own day."""
+    their midnight; they count on their own day. Drops dates the shared calendar marks closed when the
+    calendar covers that year."""
     if provider == "cr" and exchange in CRDataProvider.US_EXCHANGES:
         exchanges = ", ".join(f"'{e}'" for e in _us_profile_exchanges(exchange))
         sql = CR_US_CALENDAR_SQL.format(exchanges=exchanges, lo=lo - DAY, hi=hi + DAY)
@@ -132,7 +143,18 @@ def fetch_sessions(provider, exchange, lo, hi):
     if provider == "cr" and not counts.is_empty():
         counts = (counts.with_columns(midnight(pl.col("epoch")).alias("epoch"))
                         .group_by("epoch", maintain_order=True).agg(pl.col("n").sum()))
-    return [e for e in sessions(counts) if lo <= e <= hi]
+    found = [e for e in sessions(counts) if lo <= e <= hi]
+    cal = try_get_calendar(exchange)
+    if cal is None:
+        return found
+    shift = CLOCK[provider]
+    kept = []
+    for ep in found:
+        trade_date = datetime.fromtimestamp(ep - shift, tz=timezone.utc).date()
+        if cal.has_holiday_coverage(trade_date.year) and not cal.is_trading_day(trade_date):
+            continue
+        kept.append(ep)
+    return kept
 
 
 def index_window(provider, start_epoch, end_epoch):
@@ -245,6 +267,9 @@ class Benchmark:
         if kind == "symbol" and source != exchange:
             return cls(info, reason=OTHER_EXCHANGE)
         run_currency = EXCHANGE_CURRENCY.get(exchange)
+        if run_currency is None:
+            cal = try_get_calendar(exchange)
+            run_currency = cal.currency if cal is not None else None
         if run_currency is None:
             return cls(info, reason=NO_CURRENCY)
         lo, hi = index_window(provider, start_epoch, end_epoch)

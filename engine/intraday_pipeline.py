@@ -17,6 +17,7 @@ import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from engine.calendar import try_get_calendar
 from engine.intraday_sql_builder import (
     build_orb_signal_sql, build_rvol_atr_sql, build_vwap_mr_signal_sql,
 )
@@ -36,7 +37,7 @@ SQL_BUILDERS_V2 = {
 # The query keys scripts/cloud_sweep.py batches on. The pipeline itself sends every key outside SIM_KEYS_V2
 # to the query, and SIM_KEYS_V2 only to the simulation, which reuses the query's rows.
 SQL_KEYS_V2 = {"min_volume", "min_price", "min_range_pct", "or_window", "max_entry_bar",
-               "min_rvol", "warmup_bars", "dip_pct"}
+               "min_rvol", "warmup_bars", "dip_pct", "filter_session_hours"}
 
 SIM_KEYS_V2 = {"max_positions", "order_value", "target_pct", "stop_pct", "max_hold_bars",
                "trailing_stop_pct", "min_hold_bars", "use_bar_hilo",
@@ -49,9 +50,12 @@ SIM_KEYS_V2 = {"max_positions", "order_value", "target_pct", "stop_pct", "max_ho
 # Exchange-specific SQL defaults for symbol/exchange filtering
 EXCHANGE_SQL_DEFAULTS = {
     "NSE":    {"symbol_filter": "symbol LIKE '%.NS'",    "exchange_filter": "m.exchange = 'NSE'"},
+    "BSE":    {"symbol_filter": "symbol LIKE '%.BO'",    "exchange_filter": "m.exchange = 'BSE'"},
+    "LSE":    {"symbol_filter": "symbol LIKE '%.L'",     "exchange_filter": "m.exchange = 'LSE'"},
     "NASDAQ": {"symbol_filter": "symbol NOT LIKE '%.%'", "exchange_filter": "m.exchange = 'NASDAQ'"},
     "NYSE":   {"symbol_filter": "symbol NOT LIKE '%.%'", "exchange_filter": "m.exchange = 'NYSE'"},
     "AMEX":   {"symbol_filter": "symbol NOT LIKE '%.%'", "exchange_filter": "m.exchange = 'AMEX'"},
+    "US":     {"symbol_filter": "symbol NOT LIKE '%.%'", "exchange_filter": "m.exchange IN ('NASDAQ', 'NYSE', 'AMEX')"},
 }
 
 
@@ -121,6 +125,7 @@ def run_intraday_pipeline(config_path: str) -> SweepResult:
         full_sql_cfg = {
             "start_date": static["start_date"],
             "end_date": static["end_date"],
+            "exchange": exchange,
             **exchange_defaults,
             **sql_cfg,
         }
@@ -178,12 +183,17 @@ def run_intraday_pipeline(config_path: str) -> SweepResult:
             for day in sim_result["day_wise_log"]:
                 br.add_equity_point(day["log_date_epoch"], day["margin_available"])
 
-            # Feed trades
+            # Feed trades (use DST-aware calendar session open/square-off timestamps when registered)
+            cal = try_get_calendar(exchange)
             for t in sim_result["trade_log"]:
-                trade_epoch = _date_to_epoch(t["trade_date"])
+                if cal is not None:
+                    entry_epoch = _date_to_epoch(t["trade_date"], exchange=exchange, event="open")
+                    exit_epoch = _date_to_epoch(t["trade_date"], exchange=exchange, event="square_off")
+                else:
+                    entry_epoch = exit_epoch = _date_to_epoch(t["trade_date"])
                 ov = t.get("order_value") or full_sim_cfg.get("order_value", initial_capital)
                 qty = max(int(ov / t["entry_price"]), 1) if t["entry_price"] > 0 else 1
-                br.add_trade(trade_epoch, trade_epoch, t["entry_price"], t["exit_price"],
+                br.add_trade(entry_epoch, exit_epoch, t["entry_price"], t["exit_price"],
                              qty, charges=t.get("charges", 0))
 
             sweep.add_config(params, br)
@@ -324,6 +334,8 @@ def _enrich_entries_rvol_atr(client, all_entries: dict, full_sql_cfg: dict) -> d
         end_date=full_sql_cfg["end_date"],
         symbol_filter=full_sql_cfg.get("symbol_filter", "symbol NOT LIKE '%.%'"),
         exchange_filter=full_sql_cfg.get("exchange_filter", "m.exchange = 'NASDAQ'"),
+        exchange=full_sql_cfg.get("exchange", "NASDAQ"),
+        filter_session_hours=bool(full_sql_cfg.get("filter_session_hours", False)),
     )
 
     try:

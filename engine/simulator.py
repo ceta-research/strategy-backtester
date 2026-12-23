@@ -11,20 +11,52 @@ Limitations:
   - **Linear slippage**: ``slippage_rate`` (default 5 bps) scales linearly
     with notional. Real slippage follows a concave (square-root) law;
     large orders or illiquid names will understate actual slippage.
-  - **All epochs are UTC**: no timezone or DST conversion. NSE close
-    (15:30 IST = 10:00 UTC) and US close (16:00 ET) both map to
-    end-of-day UTC epochs. Daily granularity avoids DST edge cases.
+  - **Session dates from shared calendar**: when `context` names a single
+    registered exchange (or passes a `calendar` instance), non-midnight
+    `start_epoch` timestamps resolve in that exchange's IANA time zone via
+    `engine.calendar`, and `calendar_sessions_only=True` restricts MTM
+    processing to trading days from the shared calendar. Midnight-UTC date
+    keys keep backward-compatible daily behavior.
 """
 
 import bisect
 import copy
 from collections import defaultdict
+from datetime import datetime, timezone
 
 import polars as pl
 
+from engine.calendar import ExchangeCalendar, provider_clock_shift, try_get_calendar
 from engine.constants import SECONDS_IN_ONE_DAY
 from engine.charges import calculate_charges
 from engine.order_key import OrderKey
+
+
+def _resolve_context_calendar(context: dict) -> ExchangeCalendar | None:
+    """Resolve the shared ExchangeCalendar for a single-exchange simulation context."""
+    cal = context.get("calendar")
+    if isinstance(cal, ExchangeCalendar):
+        return cal
+    if context.get("exchange"):
+        return try_get_calendar(context["exchange"])
+    scanner_input = context.get("scanner_config_input")
+    if isinstance(scanner_input, dict):
+        exchanges = set()
+        for group in scanner_input.get("instruments", []):
+            if isinstance(group, list):
+                for inst in group:
+                    if isinstance(inst, dict) and inst.get("exchange"):
+                        exchanges.add(inst["exchange"])
+        if len(exchanges) == 1:
+            return try_get_calendar(next(iter(exchanges)))
+    return None
+
+
+def _resolve_clock_shift(context: dict) -> int:
+    if context.get("clock_shift") is not None:
+        return int(context["clock_shift"])
+    provider = context.get("data_provider") or context.get("static_config", {}).get("data_provider")
+    return provider_clock_shift(provider)
 
 
 def _base_order_value(sim_config, current_account_value, margin_available, max_positions):
@@ -268,11 +300,30 @@ def process(context, df_orders, epoch_wise_instrument_stats, current_snapshot, s
     missing_avg_txn_policy = context.get("missing_avg_txn_policy", "no_cap")
     missing_avg_txn_log = []
 
+    cal = _resolve_context_calendar(context)
+    clock_shift = _resolve_clock_shift(context)
+    calendar_sessions_only = bool(cal is not None and context.get("calendar_sessions_only"))
+
+    def _trade_date(ep: int):
+        resolved = cal.resolve_session_date_epoch(ep)
+        return datetime.fromtimestamp(resolved - clock_shift, tz=timezone.utc).date()
+
+    def _is_open_epoch(ep: int) -> bool:
+        return cal.is_trading_day(_trade_date(ep))
+
+    def _next_open_epoch(ep: int) -> int:
+        return cal.session_date_epoch(cal.next_trading_day(_trade_date(ep))) + clock_shift
+
     if not current_snapshot:
+        sim_start_date = (
+            cal.resolve_session_date_epoch(context["start_epoch"])
+            if cal is not None
+            else context["start_epoch"] - (context["start_epoch"] % SECONDS_IN_ONE_DAY)
+        )
         current_snapshot = {
             "margin_available": context["start_margin"],
             "current_position_value": 0,
-            "simulation_date": context["start_epoch"] - (context["start_epoch"] % SECONDS_IN_ONE_DAY),
+            "simulation_date": sim_start_date,
             "current_positions_count": 0,
             "max_account_value": context["start_margin"],
             "current_positions": {},
@@ -293,11 +344,23 @@ def process(context, df_orders, epoch_wise_instrument_stats, current_snapshot, s
     order_epochs = set()
     date_orders = defaultdict(lambda: {"entries": [], "exits": []})
 
-    # Add open positions to exit tracker
+    # Add open positions to exit tracker (rolling closed exit dates forward under calendar filtering)
     for instrument, positions in current_positions.items():
-        for order_id in positions:
-            order_epochs.add(positions[order_id]["exit_epoch"])
-            date_orders[positions[order_id]["exit_epoch"]]["exits"].append(positions[order_id])
+        for order_id in list(positions.keys()):
+            pos = positions[order_id]
+            exit_ep = pos["exit_epoch"]
+            if calendar_sessions_only and not _is_open_epoch(exit_ep):
+                exit_ep = _next_open_epoch(exit_ep)
+                pos["exit_epoch"] = exit_ep
+                new_order_id = OrderKey.from_order(pos)
+                if new_order_id != order_id:
+                    if new_order_id in positions:
+                        raise ValueError(
+                            f"Duplicate OrderKey {new_order_id} after rolling closed exit_epoch"
+                        )
+                    positions[new_order_id] = positions.pop(order_id)
+            order_epochs.add(exit_ep)
+            date_orders[exit_ep]["exits"].append(pos)
 
     # Layer 3 (audit P0 #6): simulation window is authoritative from context.
     # Pre-fix, `end_epoch = df_orders.entry_epoch.max()` when orders existed,
@@ -307,21 +370,25 @@ def process(context, df_orders, epoch_wise_instrument_stats, current_snapshot, s
     end_epoch = context["end_epoch"]
 
     if len(df_orders) > 0:
-        # SIM-1 fix (code review 2026-04-21): union-assign (`|=`) instead of
-        # replace (`=`). Pre-fix, open-position exit_epochs added at lines
-        # 203-206 were discarded when df_orders was non-empty. In practice
-        # the `mtm_epochs` union on line 218 covered those days, but a
-        # chunked/resumed sim with an open-position exit_epoch landing on a
-        # data-gap day (holiday, delisting) would have silently skipped the
-        # exit. Now preserved.
-        order_epochs |= set(df_orders["entry_epoch"].unique().to_list()) | set(df_orders["exit_epoch"].unique().to_list())
+        records = df_orders.to_dicts()
+        if calendar_sessions_only:
+            valid_records = []
+            for record in records:
+                if not _is_open_epoch(record["entry_epoch"]):
+                    continue
+                if not _is_open_epoch(record["exit_epoch"]):
+                    record = {**record, "exit_epoch": _next_open_epoch(record["exit_epoch"])}
+                valid_records.append(record)
+            records = valid_records
+        for record in records:
+            order_epochs.add(record["entry_epoch"])
+            order_epochs.add(record["exit_epoch"])
+            date_orders[record["entry_epoch"]]["entries"].append(record)
 
     mtm_epochs = set(epoch_wise_instrument_stats.keys())
+    if calendar_sessions_only:
+        mtm_epochs = {e for e in mtm_epochs if _is_open_epoch(e)}
     processing_dates = sorted(mtm_epochs | order_epochs)
-
-    if len(df_orders) > 0:
-        for record in df_orders.to_dicts():
-            date_orders[record["entry_epoch"]]["entries"].append(record)
 
     day_wise_log = []
     config_order_ids = []

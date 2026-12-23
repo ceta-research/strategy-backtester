@@ -13,16 +13,41 @@ present in the tick-data DataFrame are included.
 
 import polars as pl
 
+from engine.calendar import date_grid_epochs
 from engine.config_loader import get_scanner_config_iterator
 
 
-def fill_missing_dates(df_tick_data: pl.DataFrame) -> pl.DataFrame:
-    """Fill missing trading dates per instrument so rolling windows work correctly."""
+def fill_missing_dates(
+    df_tick_data: pl.DataFrame,
+    *,
+    exchange: str | None = None,
+    calendar_only: bool = False,
+    provider: str | None = None,
+    clock_shift: int | None = None,
+) -> pl.DataFrame:
+    """Fill missing trading dates per instrument so rolling windows work correctly.
+
+    When `calendar_only=True`, fills only trading days from the shared exchange calendar
+    (inferred from `exchange` or a single-exchange frame, honoring provider `clock_shift`)
+    instead of every UTC calendar day.
+    """
     min_epoch = df_tick_data["date_epoch"].min()
     max_epoch = df_tick_data["date_epoch"].max()
 
-    # Generate all daily epochs
-    all_epochs = list(range(min_epoch, max_epoch + 86400, 86400))
+    resolved_exchange = exchange
+    if resolved_exchange is None and calendar_only and "exchange" in df_tick_data.columns:
+        exchanges = df_tick_data["exchange"].drop_nulls().unique().to_list()
+        if len(exchanges) == 1:
+            resolved_exchange = exchanges[0]
+
+    all_epochs = date_grid_epochs(
+        min_epoch,
+        max_epoch,
+        exchange=resolved_exchange,
+        calendar_only=calendar_only,
+        provider=provider,
+        clock_shift=clock_shift,
+    )
     epoch_df = pl.DataFrame({"date_epoch": all_epochs}).cast({"date_epoch": pl.Int64})
 
     instruments = df_tick_data.select("instrument").unique()

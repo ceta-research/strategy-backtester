@@ -35,6 +35,8 @@ EOD_ENGINE_FILES = [
     "engine/charting_repairs.py",
     "engine/hosted.py",
     "engine/benchmark.py",
+    "engine/calendar.py",
+    "engine/data/calendars.json",
 ]
 
 INTRADAY_ENGINE_FILES = [
@@ -44,6 +46,8 @@ INTRADAY_ENGINE_FILES = [
     "engine/intraday_simulator_v2.py",
     "engine/charges.py",
     "engine/constants.py",
+    "engine/calendar.py",
+    "engine/data/calendars.json",
 ]
 
 LIB_FILES = [

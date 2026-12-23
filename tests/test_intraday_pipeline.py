@@ -172,7 +172,7 @@ class TestV2KeyClassification(unittest.TestCase):
 
     def test_v2_sql_keys_content(self):
         expected = {"min_volume", "min_price", "min_range_pct", "or_window", "max_entry_bar",
-                    "min_rvol", "warmup_bars", "dip_pct"}
+                    "min_rvol", "warmup_bars", "dip_pct", "filter_session_hours"}
         self.assertEqual(SQL_KEYS_V2, expected)
 
     def test_v2_sim_keys_content(self):

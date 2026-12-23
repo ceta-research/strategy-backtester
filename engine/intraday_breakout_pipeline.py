@@ -29,7 +29,8 @@ import yaml
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_ROOT)
 
-from engine.charges import nse_intraday_charges
+from engine.calendar import try_get_calendar
+from engine.charges import intraday_round_trip_charges
 from engine.internal_regime import compute_internal_regime_epochs_hysteresis, compute_internal_regime_epochs
 from lib import provenance
 from lib.backtest_result import BacktestResult, SweepResult
@@ -37,6 +38,18 @@ from lib.cr_client import CetaResearch
 from lib.equity_curve import Frequency
 
 SECONDS_IN_ONE_DAY = 86400
+
+_FMP_SUFFIX = {"NSE": ".NS", "BSE": ".BO", "LSE": ".L"}
+
+
+def _to_fmp_symbol(instrument: str, exchange: str = "NSE") -> str:
+    bare = instrument.split(":", 1)[1] if ":" in instrument else instrument
+    suffix = _FMP_SUFFIX.get(exchange.upper(), "")
+    return f"{bare}{suffix}" if suffix and not bare.endswith(suffix) else bare
+
+
+def _intraday_charges_fn(exchange: str):
+    return lambda order_value: intraday_round_trip_charges(exchange, order_value)
 
 
 # ── Data fetching ────────────────────────────────────────────────────────
@@ -81,14 +94,24 @@ def fetch_daily_data(client: CetaResearch, start_date: str, end_date: str,
 
 
 def fetch_minute_bars(client: CetaResearch, symbols: list[str],
-                      date_str: str) -> pl.DataFrame:
+                      date_str: str, exchange: str = "NSE") -> pl.DataFrame:
     """Fetch minute bars for specific symbols on a specific date.
 
     FMP minute data: timestamps are LOCAL time labeled UTC.
-    NSE session: 09:15 - 15:30 (375 bars).
+    Session open/close hours come from the shared exchange calendar (`engine.calendar`).
     """
     if not symbols:
         return pl.DataFrame()
+
+    cal = try_get_calendar(exchange)
+    if cal is not None:
+        session_mins = cal.session_minutes(date_str)
+        if session_mins is None:
+            return pl.DataFrame()
+        open_hour = session_mins[0] // 60
+        close_hour = (session_mins[1] + 59) // 60
+    else:
+        open_hour, close_hour = 9, 16
 
     # Build symbol list for SQL
     sym_list = ", ".join(f"'{s}'" for s in symbols)
@@ -102,8 +125,8 @@ def fetch_minute_bars(client: CetaResearch, symbols: list[str],
     FROM fmp.stock_prices_minute
     WHERE symbol IN ({sym_list})
       AND CAST(date AS DATE) = '{date_str}'
-      AND EXTRACT(HOUR FROM date) >= 9
-      AND EXTRACT(HOUR FROM date) < 16
+      AND EXTRACT(HOUR FROM date) >= {open_hour}
+      AND EXTRACT(HOUR FROM date) < {close_hour}
     ORDER BY symbol, date
     """
     try:
@@ -118,11 +141,12 @@ def fetch_minute_bars(client: CetaResearch, symbols: list[str],
 
 def fetch_minute_bars_batch(client: CetaResearch,
                             daily_signals: dict[int, list[str]],
-                            month_start: str, month_end: str) -> dict:
+                            month_start: str, month_end: str,
+                            exchange: str = "NSE") -> dict:
     """Fetch minute bars for all eligible stocks in a month, one query.
 
     FMP minute data schema: dateEpoch, symbol, open, high, low, close, volume.
-    Timestamps are LOCAL time labeled UTC (NSE: 09:15-15:30 IST stored as UTC).
+    Timestamps are LOCAL time labeled UTC; session minute bounds come from `engine.calendar`.
 
     Returns dict of {date_str: pl.DataFrame with columns: symbol, bar_minute, OHLCV}.
     """
@@ -130,8 +154,7 @@ def fetch_minute_bars_batch(client: CetaResearch,
     all_symbols = set()
     for epoch, symbols in daily_signals.items():
         for s in symbols:
-            fmp_sym = s.replace("NSE:", "") + ".NS"
-            all_symbols.add(fmp_sym)
+            all_symbols.add(_to_fmp_symbol(s, exchange))
 
     if not all_symbols:
         return {}
@@ -144,8 +167,12 @@ def fetch_minute_bars_batch(client: CetaResearch,
     m_end_epoch = int(datetime.strptime(month_end, "%Y-%m-%d")
                       .replace(tzinfo=timezone.utc).timestamp()) + SECONDS_IN_ONE_DAY
 
-    # Compute bar_minute from dateEpoch: (epoch % 86400) / 60
-    # NSE session: 555 (09:15) to 930 (15:30) in "UTC" minutes (= IST)
+    cal = try_get_calendar(exchange)
+    if cal is not None:
+        open_min, close_min = cal.minute_range_for_dates(month_start, month_end)
+    else:
+        open_min, close_min = 555, 930
+
     sql = f"""
     SELECT
         symbol,
@@ -156,7 +183,7 @@ def fetch_minute_bars_batch(client: CetaResearch,
     FROM fmp.stock_prices_minute
     WHERE symbol IN ({sym_list})
       AND dateEpoch BETWEEN {m_start_epoch} AND {m_end_epoch}
-      AND CAST((dateEpoch % 86400) / 60 AS INTEGER) BETWEEN 555 AND 930
+      AND CAST((dateEpoch % 86400) / 60 AS INTEGER) BETWEEN {open_min} AND {close_min}
     ORDER BY symbol, dateEpoch
     """
     print(f"    Fetching minute bars: {len(all_symbols)} symbols, {month_start} to {month_end}")
@@ -223,13 +250,22 @@ def compute_daily_signals(
     regime_sma_period: int = 50,
     regime_entry_threshold: float = 0.4,
     regime_exit_threshold: float = 0.35,
+    exchange: str = "NSE",
 ) -> dict[int, list[str]]:
     """Compute breakout + regime signals on daily data.
 
     Returns dict mapping date_epoch -> list of eligible instruments.
-    Only dates within [start_epoch, end_epoch] are returned.
+    Only dates within [start_epoch, end_epoch] are returned; closed calendar
+    dates are dropped before indicator calculation.
     """
     df = df_daily.filter(pl.col("instrument").is_in(universe))
+    cal = try_get_calendar(exchange)
+    if cal is not None and not df.is_empty():
+        open_epochs = [
+            ep for ep in df["date_epoch"].unique().to_list()
+            if cal.is_trading_day(datetime.fromtimestamp(cal.resolve_session_date_epoch(ep), tz=timezone.utc).date())
+        ]
+        df = df.filter(pl.col("date_epoch").is_in(open_epochs))
     df = df.sort(["instrument", "date_epoch"])
 
     # Compute indicators
@@ -305,11 +341,15 @@ def simulate_intraday_day(
     signal_day_highs: dict[str, float],
     config: dict,
     margin: float,
+    *,
+    trade_date: str | None = None,
+    exchange: str = "NSE",
 ) -> tuple[list[dict], float]:
     """Simulate one trading day on minute bars.
 
-    Entry: price breaks above the signal day's high (prior day from
-    execution perspective).
+    Session open, close, and default square-off times are read from the shared
+    exchange calendar (`engine.calendar`), honoring half days and special sessions.
+    Entry: price breaks above the signal day's high (prior day from execution perspective).
     Exit: target/stop/trailing/time-stop/EOD close.
 
     Returns (trade_list, day_pnl).
@@ -318,12 +358,29 @@ def simulate_intraday_day(
     stop_pct = config.get("stop_pct", 0.75) / 100
     trailing_stop_pct = config.get("trailing_stop_pct", 0) / 100
     max_entry_bar = config.get("max_entry_bar", 120)  # bars from session start
-    max_entry_minute = 555 + max_entry_bar  # 555 = 09:15, so +120 = 11:15
-    eod_exit_minute = config.get("eod_exit_minute", 925)  # 15:25 = 925
+    cal = try_get_calendar(exchange)
+    if cal is not None:
+        session_mins = cal.session_minutes(trade_date)
+        if session_mins is None:
+            return [], 0.0
+        open_minute, close_minute = session_mins
+        default_exit_minute = cal.square_off_minute(trade_date, buffer_minutes=5)
+        if default_exit_minute is None:
+            default_exit_minute = close_minute - 5
+    else:
+        open_minute, close_minute = 555, 930
+        default_exit_minute = 925
+
+    if config.get("eod_exit_minute") is not None:
+        eod_exit_minute = min(config["eod_exit_minute"], close_minute - 1)
+    else:
+        eod_exit_minute = min(default_exit_minute, close_minute - 1)
+    max_entry_minute = min(open_minute + max_entry_bar, eod_exit_minute - 1)
     max_positions = config.get("max_positions", 5)
     order_value = margin / max_positions if max_positions > 0 else 0
+    charges_fn = _intraday_charges_fn(exchange)
 
-    if order_value <= 0 or minute_df.is_empty():
+    if order_value <= 0 or minute_df.is_empty() or max_entry_minute < open_minute:
         return [], 0.0
 
     trades = []
@@ -335,13 +392,18 @@ def simulate_intraday_day(
             break
 
         # Get instrument's FMP symbol
-        fmp_sym = inst.replace("NSE:", "") + ".NS"
+        fmp_sym = _to_fmp_symbol(inst, exchange)
         prior_high = signal_day_highs.get(inst)
         if prior_high is None or prior_high <= 0:
             continue
 
-        # Get this instrument's minute bars, sorted by time
-        inst_bars = minute_df.filter(pl.col("symbol") == fmp_sym).sort("bar_minute")
+        # Get this instrument's minute bars within the half-open calendar session [open, close)
+        inst_bars = minute_df.filter(pl.col("symbol") == fmp_sym)
+        if trade_date is not None:
+            inst_bars = inst_bars.filter(
+                (pl.col("bar_minute") >= open_minute) & (pl.col("bar_minute") < close_minute)
+            )
+        inst_bars = inst_bars.sort("bar_minute")
         if inst_bars.is_empty():
             continue
 
@@ -413,7 +475,7 @@ def simulate_intraday_day(
             continue
 
         # Compute P&L with intraday charges
-        charges = nse_intraday_charges(order_value)
+        charges = charges_fn(order_value)
         pnl = (exit_price - entry_price) / entry_price * order_value - charges
 
         trades.append({
@@ -448,6 +510,11 @@ def run_intraday_breakout_pipeline(config_path: str) -> SweepResult:
     start_date = static["start_date"]
     end_date = static["end_date"]
     initial_capital = static.get("initial_capital", 1_000_000)
+    exchange = static.get("exchange", "NSE")
+    if exchange.upper() != "NSE":
+        raise ValueError(
+            f"intraday_breakout_pipeline only supports exchange='NSE' (daily data reads nse.nse_charting_day); got {exchange!r}"
+        )
     chunk_months = static.get("chunk_months", 1)
 
     universe_cfg = raw.get("universe", {})
@@ -469,7 +536,7 @@ def run_intraday_breakout_pipeline(config_path: str) -> SweepResult:
     combos = list(_cartesian(sweep_params))
     print(f"  Config combinations: {len(combos)}")
 
-    sweep = SweepResult("intraday_breakout", "PORTFOLIO", "NSE",
+    sweep = SweepResult("intraday_breakout", "PORTFOLIO", exchange,
                         initial_capital, description="Intraday breakout sweep")
     sweep.provenance = provenance.Run(raw, None)
 
@@ -498,6 +565,7 @@ def run_intraday_breakout_pipeline(config_path: str) -> SweepResult:
         all_trades = []
         equity_points = []  # (epoch, value)
         equity_points.append((start_epoch, margin))
+        executed_dates: set[str] = set()
 
         for month_start, month_end, month_epoch in months:
             # Phase 1: Universe selection
@@ -518,6 +586,7 @@ def run_intraday_breakout_pipeline(config_path: str) -> SweepResult:
                 regime_sma_period=params.get("internal_regime_sma_period", 50),
                 regime_entry_threshold=params.get("internal_regime_threshold", 0.4),
                 regime_exit_threshold=params.get("internal_regime_exit_threshold", 0.35),
+                exchange=exchange,
             )
 
             if not signals:
@@ -528,23 +597,30 @@ def run_intraday_breakout_pipeline(config_path: str) -> SweepResult:
             signal_day_highs = _compute_signal_day_highs(df_daily, universe,
                                                           m_start_epoch, m_end_epoch)
 
+            # Resolve T+1 execution dates before fetching minute data so month-end
+            # signals rolling into the 1st of the next month (e.g. Feb 1 Budget) are fetched,
+            # while never executing past the configured end_date.
+            exec_plan = []
+            for epoch in sorted(signals.keys()):
+                next_date = _next_trading_day(df_daily, epoch, universe, exchange=exchange)
+                if next_date is None or next_date > end_date or next_date in executed_dates:
+                    continue
+                executed_dates.add(next_date)
+                exec_plan.append((epoch, next_date))
+
+            if not exec_plan:
+                continue
+
+            fetch_end = max(month_end, max(d for _, d in exec_plan))
+
             # Phase 3: Fetch minute data for eligible stocks
             minute_data = fetch_minute_bars_batch(
-                client, signals, month_start, month_end
+                client, signals, month_start, fetch_end, exchange=exchange
             )
 
             # Phase 4: Simulate each day
             month_trades = 0
-            for epoch in sorted(signals.keys()):
-                dt = datetime.fromtimestamp(epoch, tz=timezone.utc)
-                date_str = dt.strftime("%Y-%m-%d")
-
-                # The signal fires on day T. We trade on day T+1.
-                # Find the next trading day's date
-                next_date = _next_trading_day(df_daily, epoch, universe)
-                if next_date is None:
-                    continue
-
+            for epoch, next_date in exec_plan:
                 minute_df = minute_data.get(next_date, pl.DataFrame())
                 if minute_df.is_empty():
                     continue
@@ -553,6 +629,8 @@ def run_intraday_breakout_pipeline(config_path: str) -> SweepResult:
                     minute_df, signals[epoch],
                     signal_day_highs.get(epoch, {}),
                     params, margin,
+                    trade_date=next_date,
+                    exchange=exchange,
                 )
 
                 margin += day_pnl
@@ -572,7 +650,7 @@ def run_intraday_breakout_pipeline(config_path: str) -> SweepResult:
             gc.collect()
 
         # Build BacktestResult
-        br = BacktestResult("intraday_breakout", params, "PORTFOLIO", "NSE",
+        br = BacktestResult("intraday_breakout", params, "PORTFOLIO", exchange,
                             initial_capital, risk_free_rate=0.065,
                             equity_curve_frequency=Frequency.DAILY_TRADING)
 
@@ -657,8 +735,18 @@ def _compute_signal_day_highs(df_daily: pl.DataFrame, universe: list[str],
 
 
 def _next_trading_day(df_daily: pl.DataFrame, epoch: int,
-                       universe: list[str]) -> str | None:
-    """Find the next trading day after epoch for any instrument in universe."""
+                       universe: list[str], exchange: str = "NSE") -> str | None:
+    """Find the next trading day after epoch.
+
+    Uses the shared exchange calendar when `exchange` is registered (so T+1 follows the
+    exchange schedule even if a daily row is missing, such as a weekend special session).
+    Falls back to the next daily row in `df_daily` for unregistered exchanges.
+    """
+    cal = try_get_calendar(exchange)
+    if cal is not None:
+        signal_date = datetime.fromtimestamp(cal.resolve_session_date_epoch(epoch), tz=timezone.utc).date()
+        return cal.next_trading_day(signal_date).isoformat()
+
     next_days = (df_daily
                  .filter(
                      (pl.col("date_epoch") > epoch)
