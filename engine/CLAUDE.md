@@ -24,6 +24,7 @@ The backtest pipelines. Strategy logic lives in `signals/` (see `signals/CLAUDE.
 - A new knob defaults to the old behaviour, so existing configs reproduce byte for byte (see the comments in `config_loader.py`). Two deliberate exceptions: the 2026-10-09 `ranking_nulls_last` flip, and 2026-12's exit fill, exit order and fundamentals lag (the section below).
 - Pass `maintain_order=True` to every polars `group_by`. `tests/test_determinism.py` scans `engine/*.py` and `engine/signals/*.py` for it.
 - Audit hooks in `scanner.py`, `order_generator.py` and `signals/eod_breakout.py` stay behind an `audit_mode and audit_collector is not None` check (with `self.` inside `OrderGenerationUtil`). `tests/test_audit_noninvasive.py` greps the source for these guards.
+- SQL on `fmp.stock_prices_minute` takes a bar's trading day and local minute from `trading_date_sql` and `bar_minute_sql` in `intraday_sql_builder.py`, never from `dateEpoch` itself. A row with `exchange_tz` holds true UTC, and one without it holds the exchange's local time labeled UTC. The helpers read both, but one symbol and day must not hold both, or each minute counts twice.
 - `tests/test_charges.py` pins every fee constant in `charges.py`. A rate change edits both in the same commit, with a rate-vintage note in the `charges.py` docstring. `prod_runner/` holds hand copies of code from `charges.py`, `internal_regime.py` and `intraday_breakout_pipeline.py` that a change here doesn't reach: see `prod_runner/CLAUDE.md`.
 
 ## Exit fill, exit order, fundamentals lag

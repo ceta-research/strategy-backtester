@@ -38,7 +38,7 @@ from intraday_breakout_prod import (
     nse_intraday_charges, SECONDS_IN_ONE_DAY,
 )
 
-OR_OFFSET = 555      # 09:15 IST as bar_minute (timestamps are local-as-UTC)
+OR_OFFSET = 555      # The NSE opens at 09:15 IST, 555 minutes after local midnight.
 NSE_CLOSE_MINUTE = 930  # 15:30 IST
 
 

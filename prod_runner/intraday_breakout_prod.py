@@ -98,6 +98,29 @@ def load_daily_data(start_epoch: int, end_epoch: int) -> pl.DataFrame:
     return df
 
 
+def add_session_clock(df: pl.DataFrame) -> pl.DataFrame:
+    """Add the exchange-local minute and trading day to each bar."""
+    epoch = pl.col("dateEpoch")
+    local_epoch = epoch
+    date_key = (epoch // SECONDS_IN_ONE_DAY).cast(pl.Int32)
+    if "exchange_tz" in df.columns:
+        df = df.with_columns(pl.col("exchange_tz", "trading_date").cast(pl.String))
+        trading_date = pl.col("trading_date").str.to_date("%Y-%m-%d")
+        date_key = pl.coalesce(trading_date.cast(pl.Int32), date_key)
+        utc = pl.from_epoch(epoch, time_unit="s")
+        local_epoch = pl.coalesce(
+            *(pl.when(pl.col("exchange_tz") == zone)
+              .then(utc.dt.convert_time_zone(zone).dt.replace_time_zone(None).dt.epoch("s"))
+              for zone in df["exchange_tz"].drop_nulls().unique()),
+            epoch,
+        )
+
+    return df.with_columns(
+        ((local_epoch % SECONDS_IN_ONE_DAY) // 60).cast(pl.Int32).alias("bar_minute"),
+        date_key.alias("date_key"),
+    ).drop("trading_date", "exchange_tz", strict=False)
+
+
 def load_minute_data(symbols: set[str] | None = None) -> pl.DataFrame:
     """Load NSE minute OHLCV from local parquet files.
 
@@ -115,12 +138,7 @@ def load_minute_data(symbols: set[str] | None = None) -> pl.DataFrame:
         df = pl.read_parquet(f)
         if symbols:
             df = df.filter(pl.col("symbol").is_in(list(symbols)))
-        # Compute bar_minute from dateEpoch (timestamps are local time labeled UTC)
-        # NSE session: 09:15 (555) to 15:30 (930)
-        df = df.with_columns(
-            ((pl.col("dateEpoch") % 86400) // 60).cast(pl.Int32).alias("bar_minute"),
-            (pl.col("dateEpoch") // 86400).cast(pl.Int32).alias("date_key"),
-        )
+        df = add_session_clock(df)
         # Filter to trading hours
         df = df.filter(
             (pl.col("bar_minute") >= 555)

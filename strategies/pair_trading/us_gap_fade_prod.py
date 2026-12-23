@@ -81,7 +81,9 @@ CONFIGS = {
     },
 }
 
-# US market hours (ET, stored as "local-time-labeled-UTC" in FMP)
+FMP_MINUTE_BASE = "/opt/insydia/data/data_source=fmp/tick_data/stock/granularity=1min"
+
+# US session minutes count from midnight Eastern time.
 US_OPEN_MINUTE = 570    # 09:30 ET
 US_CLOSE_MINUTE = 960   # 16:00 ET
 
@@ -91,29 +93,25 @@ US_CLOSE_MINUTE = 960   # 16:00 ET
 def load_us_minute(symbols: list[str]) -> pl.DataFrame:
     """Load US minute bars from FMP parquet on prod."""
     import glob
+    from intraday_breakout_prod import add_session_clock
     t0 = time.time()
-    base = "/opt/insydia/data/data_source=fmp/tick_data/stock/granularity=1min"
     target_set = set(symbols)
     dfs = []
 
     for exchange in ["NYSE", "NASDAQ"]:
-        path = f"{base}/exchange={exchange}/"
+        path = f"{FMP_MINUTE_BASE}/exchange={exchange}/"
         files = sorted(glob.glob(path + "*.parquet"))
         for f in files:
             df = pl.scan_parquet(f).filter(
                 pl.col("symbol").is_in(list(target_set))
             ).collect()
             if df.height > 0:
-                dfs.append(df)
+                dfs.append(add_session_clock(df))
 
     if not dfs:
         raise FileNotFoundError(f"No data found for {symbols}")
 
-    full = pl.concat(dfs)
-    full = full.with_columns([
-        ((pl.col("dateEpoch") % 86400) // 60).cast(pl.Int32).alias("bar_minute"),
-        (pl.col("dateEpoch") // 86400).cast(pl.Int32).alias("date_key"),
-    ]).filter(
+    full = pl.concat(dfs).filter(
         (pl.col("bar_minute") >= US_OPEN_MINUTE)
         & (pl.col("bar_minute") < US_CLOSE_MINUTE)
     ).sort(["symbol", "dateEpoch"])
