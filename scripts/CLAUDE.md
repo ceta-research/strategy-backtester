@@ -7,7 +7,7 @@ Research harnesses (walk-forward, R4 validation, sweeps), result analysis, the a
 
 ## Conventions
 - Run every script from the repo root as `.venv/bin/python scripts/<name>.py`. Several shell out to `run.py` by relative path, `backtest_main.py` and `cloud_main*.py` put the working directory on `sys.path`, and 18 of the 51 use relative `results/` or `strategies/` paths.
-- `--help` is safe only on scripts that use argparse. The rest don't parse it and may start work: `scripts/rebuild_leaderboard.py --help` rewrites `docs/LEADERBOARD.md`.
+- Scripts that don't parse arguments may start work when passed `--help`.
 - These analysis tools need no key: `analyze_*.py`, `decode_config_id.py`, `optimization_status.py`, `recompute_metrics.py`, `run_ensemble.py`, `audit_sanity_checks.py`, `pattern_queries.py`, `spot_check_audits.py`. All but `decode_config_id.py` read earlier output under `results/`.
 - `decode_config_id.py <config.yaml> <config_id>` maps an id such as `1_1_1_2` in a sweep result back to its parameter values. Runs offline.
 
@@ -26,6 +26,6 @@ Research harnesses (walk-forward, R4 validation, sweeps), result analysis, the a
 - `draw_us_universe.py` redraws the pinned symbol list of `strategies/low_pe/us_rule/config.yaml` and prints the count, date and sha256 for a new revision in its `rule.json`. It rewrites that config in place. Not run here: needs `CR_API_KEY`.
 
 ## Gotchas
-- `rebuild_leaderboard.py` overwrites all of `docs/LEADERBOARD.md` from result JSONs under `results/`. It drops the hand-written 2026-10-09 re-run banner, and without `results/` every row is `—`. Don't run it to refresh the leaderboard. If you must, restore the banner by hand.
+- `rebuild_leaderboard.py --help` prints usage without writing anything. With no arguments, the script replaces `docs/LEADERBOARD.md` using cached JSON files under `results/`. Without them every row lacks metrics. A rebuild drops the hand-written 2026-10-09 re-run banner, so restore it by hand if you rebuild.
 - `analyze_feature_pnl.py`, `pattern_queries.py`, `audit_sanity_checks.py` and `spot_check_audits.py` write their reports into `docs/inspection/`.
 - `quality_dip_buy_lib.py` is a library, not a script, for standalone dip-buy experiments; no file in the repo imports it now.

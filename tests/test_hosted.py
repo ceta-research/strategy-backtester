@@ -295,7 +295,7 @@ def run_main(tmp_path, monkeypatch, cfg, is_hosted=True):
     result path)."""
     monkeypatch.setenv("PIPELINE_CONFIG", "")  # so a value set here is undone after the test
     monkeypatch.setattr(sys, "argv", list(sys.argv))
-    out = tmp_path / "result.json"
+    out = tmp_path / ("result.json" if is_hosted else "results/new/result.json")
     code = 0
     try:
         if is_hosted:
@@ -428,7 +428,7 @@ def test_no_result_exits_1_and_says_why(setup, reason, tmp_path, monkeypatch, ca
 
 def test_a_local_run_with_no_result_still_exits_0(tmp_path, monkeypatch, stub_data):
     code, out = run_main(tmp_path, monkeypatch, empty_data(stub_data, monkeypatch), is_hosted=False)
-    assert code == 0 and not out.exists()
+    assert code == 0 and not out.parent.exists()
 
 
 @pytest.fixture
@@ -581,7 +581,8 @@ def test_a_hosted_run_writes_only_its_result(tmp_path, monkeypatch, stub_data, c
     assert not catalog_file.exists()
 
 
-def test_a_local_run_still_appends_to_the_catalog(tmp_path, monkeypatch, stub_data, catalog_file):
+def test_local_run_creates_output_folders_and_updates_the_catalog(tmp_path, monkeypatch, stub_data, catalog_file):
     code, out = run_main(tmp_path, monkeypatch, synthetic_config(), is_hosted=False)
-    assert code == 0 and out.exists()
-    assert catalog_file.exists()
+    assert code == 0
+    assert json.loads(out.read_text())["total_configs"] == 1
+    assert json.loads(catalog_file.read_text())["result_file"] == str(out)

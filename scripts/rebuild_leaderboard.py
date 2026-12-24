@@ -13,6 +13,7 @@ Output:
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import sys
@@ -213,6 +214,12 @@ def extract_summary(entry: dict) -> dict | None:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Rebuild docs/LEADERBOARD.md from cached results in results/. "
+                    "This replaces the entire file, including the hand-written banner."
+    )
+    parser.parse_args()
+
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
     active_rows = []

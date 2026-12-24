@@ -11,7 +11,7 @@ import run_remote
 from engine.config_loader import load_config, read_config
 from engine.intraday_pipeline import SQL_BUILDERS_V2
 from engine.signals.base import get_signal_generator
-from scripts import analyze_feature_pnl
+from scripts import analyze_feature_pnl, rebuild_leaderboard
 from scripts.run_ensemble import load_ensemble_config
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,6 +47,22 @@ def test_documented_commands_use_available_scripts_and_configs(monkeypatch, caps
             assert raw["static"]["strategy_name"] in SQL_BUILDERS_V2
         else:
             get_signal_generator(load_config(path)["static_config"]["strategy_type"])
+
+
+@pytest.mark.parametrize("flag,code", [("--help", 0), ("--unknown", 2)])
+def test_leaderboard_usage_leaves_the_report_untouched(tmp_path, monkeypatch, capsys, flag, code):
+    report = tmp_path / "docs" / "LEADERBOARD.md"
+    report.parent.mkdir()
+    report.write_text("Hand-written banner\n")
+    monkeypatch.setattr(rebuild_leaderboard, "REPO_ROOT", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["rebuild_leaderboard.py", flag])
+
+    with pytest.raises(SystemExit) as exc:
+        rebuild_leaderboard.main()
+    assert exc.value.code == code
+    captured = capsys.readouterr()
+    assert "usage:" in (captured.err if code else captured.out)
+    assert report.read_text() == "Hand-written banner\n"
 
 
 @pytest.mark.parametrize("strategy", analyze_feature_pnl.DRILL_DIRS)
