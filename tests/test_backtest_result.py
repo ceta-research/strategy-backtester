@@ -6,6 +6,7 @@ yearly bucketing. These methods were read & resolved during the
 initial audit, but lacked direct regression coverage.
 """
 
+import json
 import os
 import sys
 import unittest
@@ -327,6 +328,15 @@ class TestNoBenchmark(unittest.TestCase):
         d = r.to_dict()
         self.assertIsNotNone(d["benchmark"]["cagr"])
         self.assertIsNotNone(d["comparison"]["tracking_error"])
+
+
+def test_sweep_saves_the_same_json_to_new_folders_and_a_bare_filename(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    sweep = SweepResult("test", "NSE:TEST", "NSE", 1_000_000)
+    nested = tmp_path / "new" / "run" / "sweep.json"
+    assert sweep.save(nested, catalog=False) == nested
+    sweep.save(catalog=False)
+    assert json.loads(nested.read_text()) == json.loads((tmp_path / "result.json").read_text())
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ YAML configs for the engine, one folder per active strategy, plus each strategy'
 - Defaults live in `engine/config_loader.py` and the signal classes. `engine/params_export.py` exports them, and these champion configs, as JSON (`engine/CLAUDE.md`). The old `schema.yaml` files, which nothing read, are gone.
 
 ## Run and check (from the repo root)
-- Run: `mkdir -p results/eod_breakout && .venv/bin/python run.py --config strategies/eod_breakout/config_champion.yaml --output results/eod_breakout/champion.json` (not run here: needs `CR_API_KEY`). `run.py` doesn't create the output folder, so without the `mkdir` the save fails after the whole backtest.
+- Run `.venv/bin/python run.py --config strategies/eod_breakout/config_champion.yaml --output results/eod_breakout/champion.json` with `CR_API_KEY` set. `--output` creates missing folders when it saves the sweep.
 - Check an EOD config offline (parses it and resolves its `strategy_type`, no key needed). It doesn't cover `intraday` or `intraday_breakout` configs:
   `.venv/bin/python -c "import sys, yaml; from engine.config_loader import load_config; from engine.signals.base import get_signal_generator; p = sys.argv[1]; load_config(p); get_signal_generator(yaml.safe_load(open(p))['static'].get('strategy_type', 'eod_technical')); print('ok', p)" strategies/eod_breakout/config_champion.yaml`
 

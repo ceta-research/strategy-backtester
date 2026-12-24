@@ -1,6 +1,6 @@
 # tests/
 
-Unit tests for `engine/` and `lib/`, plus the regression snapshot tool and verification scripts. The suite command, the slow regression and the known failures are in the root CLAUDE.md.
+Unit tests for `engine/` and `lib/`, plus the regression snapshot tool and verification scripts. The root CLAUDE.md covers the suite command and the slow regression.
 
 - `verification/` holds cross-checks against other implementations. Neither test runner collects them. Not run here: they need `CR_API_KEY` or code and data outside the repo, and `download_data.py` fetches from the API and writes outside the repo.
 

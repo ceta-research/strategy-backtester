@@ -597,12 +597,13 @@ class SweepResult:
         """Save consolidated sweep result.
 
         Args:
-            path: Output file path.
+            path: Output file path. Missing parent directories are created.
             top_n: Number of configs to include full detail for.
             sort_by: Metric key to sort configs by (descending).
             catalog: Also append the top summaries to results/catalog.jsonl in the repo.
         """
         output = self._to_dict(top_n, sort_by)
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         with open(path, "w") as f:
             json.dump(output, f)  # no indent for sweeps (size)
         size_mb = os.path.getsize(path) / (1024 * 1024)
