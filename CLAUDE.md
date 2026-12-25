@@ -29,6 +29,7 @@ A position-level backtester for trading strategies. A YAML config drives a pipel
 - `studies/`: research write-ups with their scripts and logs (`bluechip_derating`, `catalog_realism`, `long_window`, `momentum_cascade_audit`). The scripts read cached data the repo doesn't hold, and nothing outside imports them except `scripts/momentum_cascade_daily.py --snapshot`, which loads `studies/long_window/providers.py`.
 - `templates/`: starter configs (`eod/config.yaml`, `intraday/config.yaml`).
 - `run.py`: local CLI, `python run.py --list | --strategy <name> | --config <yaml> [--output <json>]` (`--strategy` and `--config` not run here: need `CR_API_KEY`). It sends `static.strategy_type: intraday` to `engine/intraday_pipeline.py` and everything else to `engine/pipeline.py`. With `PIPELINE_CONFIG` set, as the platform's run wrapper sets it, the run is hosted: it checks the config before fetching (`engine/hosted.py`), exits 2 on a refusal and 1 when there is no result, with the reason as the last stderr line, and doesn't append to `results/catalog.jsonl`. A local run with no result still exits 0.
+- `ALARM_AUDIT.md`: the engine's silent failure paths, each with a verdict on whether it needs an alarm. Update its row when you change one of those paths.
 - `run_remote.py`: runs a script or pipeline YAML on Ceta Research cloud compute. It writes the gitignored `.remote_project.json` and `.remote_hashes.json`.
 
 ## Setup from a fresh clone
