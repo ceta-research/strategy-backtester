@@ -102,6 +102,16 @@ def test_a_split_after_the_window_adjusts_the_warm_up_too(monkeypatch):
     assert bars["volume"].to_list() == pytest.approx([SHARES] * bars.height)
 
 
+@pytest.mark.parametrize("split", [RAIN, BEL], ids=["fell that day", "rose that day"])
+def test_a_listed_split_the_table_already_has_right_is_left_alone(split, monkeypatch):
+    symbol, ex, ratio, move = split
+    table = raw_table((symbol, ex, 1.0, move), ex - 40 * DAY, ex + 30 * DAY)  # printed at a ratio of 1: adjusted
+    serve(monkeypatch, table, symbol, ex, ratio)
+    bars = NseChartingRepairedProvider().fetch_ohlcv(["NSE"], None, ex, ex + 30 * DAY, 40)
+    for column in ["date_epoch", *PRICE_COLS, "volume"]:
+        assert bars[column].to_list() == pytest.approx(table[column].to_list()), column
+
+
 def test_a_run_over_a_raw_split_trades_as_on_an_adjusted_table(tmp_path, monkeypatch):
     """A 50% gain filter over 360 days: S6 passes it on adjusted prices, and a raw 2:1 split hides the gain."""
     symbol, ex, ratio = "S6", synth.day(350), 2.0  # 15 days before the first tradeable one
@@ -125,7 +135,5 @@ def test_a_run_over_a_raw_split_trades_as_on_an_adjusted_table(tmp_path, monkeyp
     first_day = min(day for _, day, _ in entries)
     assert (f"NSE:{symbol}", first_day) in [e[:2] for e in entries]
     assert result("repaired", raw, "nse_charting_repaired") == (entries, curve)
-    # A listed split the table already has right is left alone.
-    assert result("listed", adjusted, "nse_charting_repaired") == (entries, curve)
     raw_entries, raw_curve = result("raw", raw, "nse_charting")
     assert (f"NSE:{symbol}", first_day) not in [e[:2] for e in raw_entries] and raw_curve != curve
