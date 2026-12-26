@@ -162,6 +162,11 @@ def test_a_buy_with_no_price_at_the_fill_is_dropped():
     assert [(t["symbol"], t["quantity"]) for t in account.trades] == [("B", 500)]
 
 
+def test_a_holding_with_no_price_is_not_added_to():
+    account = run([(0, hold(A=0.2)), (1, hold(A=0.8))], {"A": [100, None, 100, 100]})
+    assert [(t["quantity"], t["entry_epoch"]) for t in account.trades] == [(20, DAYS[0])]
+
+
 @pytest.mark.parametrize("gap", [None, (None, 90), (0, 90)])
 def test_a_sale_with_no_price_waits_for_the_next_session(gap):
     prices = {"A": [(100, 100), (100, 100), gap, (80, 85)]}

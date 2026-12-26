@@ -298,6 +298,14 @@ def test_a_bar_on_a_closed_day_is_not_a_session(market, run_rule):
     assert "2025-04-18" not in {p["date"] for p in curve}
 
 
+def test_a_day_most_symbols_miss_is_no_session_whatever_follows(market, run_rule):
+    """Coverage falls for good on 2 June. A window that looked ahead would call that day normal."""
+    kept = pl.col("symbol").is_in(["SPY", "QQQ", "TLT", "XLP"])
+    market(us_market().filter(kept | (pl.col("date_epoch") < epoch("2025-06-02"))))
+    dates = {p["date"] for p in detail(run_rule(US_RUN))["equity_curve"]}
+    assert "2025-05-30" in dates and "2025-06-02" not in dates
+
+
 # --- runs with no result -------------------------------------------------------------------------
 
 def no_result(cfg, tmp_path, monkeypatch, capsys):

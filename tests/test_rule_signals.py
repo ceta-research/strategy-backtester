@@ -66,7 +66,7 @@ def test_rsi_at_its_ends():
 def test_a_flat_series_has_zero_volatility():
     """Exactly zero, with no residue of an earlier jump: a tiny one would take the whole inverse-volatility share."""
     assert column(closes("AAA", [5.0] * 4), "volatility", 2)[2:] == [0.0, 0.0]
-    assert column(closes("AAA", [0.1, 7.3, 2.9, 1.7] + [3.3] * 8), "volatility", 3)[-5:] == [0.0] * 5
+    assert column(closes("AAA", [1174.8, 1060.91] + [3.3] * 6), "volatility", 2)[4:] == [0.0] * 4
 
 
 ALL = {name: (name, n) for name, n in [("close", None), ("sma", 3), ("ema", 3), ("total_return", 2),
