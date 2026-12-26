@@ -101,6 +101,14 @@ def test_sales_close_the_oldest_lot_first_and_split_its_costs():
     assert last["rule"] == {"entry": leg(1, "two"), "exit": None}
 
 
+def test_a_full_switch_pays_for_the_buy_with_the_sale():
+    """Day 0 buys 98 A for 9,947. Day 1 sells them for 9,653, and the 9,706 in hand buys 95 of the 98 B wanted."""
+    account = run([(0, hold(A=1.0)), (1, hold(B=1.0))], {"A": [100] * 4, "B": [100] * 4})
+    assert [(t["symbol"], t["quantity"], t["exit_epoch"]) for t in account.trades] == [
+        ("A", 98, DAYS[1]), ("B", 95, DAYS[3])]
+    assert account.cash[1] == pytest.approx(9706 - 9642.5)
+
+
 def test_a_rebalance_already_on_target_trades_nothing():
     account = run([(0, hold(A=0.5)), (1, hold(A=0.5038))], {"A": [100] * 4})  # 4,925 + 5,000 = 9,925: 50 shares
     assert [t["quantity"] for t in account.trades] == [50]

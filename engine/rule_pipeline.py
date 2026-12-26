@@ -82,9 +82,9 @@ def _fetch(provider, static, universe, named, history):
     if bars.is_empty():
         return bars, set()
     members = set(bars["symbol"].unique())
-    # Named instruments can be listed elsewhere. Only the exchange fetch establishes membership.
+    # A name can be listed on another US exchange. Only the exchange fetch establishes membership.
     missing = named - members
-    if missing:
+    if missing and listed == "US":
         more = fetch(sorted(missing))
         if not more.is_empty():
             bars = pl.concat([bars, more.filter(pl.col("symbol").is_in(missing))])
@@ -125,8 +125,7 @@ def _decisions(config, bars, sessions, due, members, named, needed):
     return decisions
 
 
-def _prices(bars, decided, start):
-    held = {s for _, decision in decided if decision is not None for s in decision.weights}
+def _prices(bars, held, start):
     prices, instruments = {}, {}
     used = bars.select("date_epoch", "symbol", "instrument", "open", "close").filter(
         (pl.col("date_epoch") >= start) & pl.col("symbol").is_in(held))
@@ -171,7 +170,7 @@ def _record(sweep, config, account, instruments, decided, comparison):
 
 
 @provenance.finishes_run
-def run_rule_pipeline(config_path, data_provider=None):
+def run_rule_pipeline(config_path):
     config, profile = check_request(read_config(config_path))
     static, rule = config["static"], config["rule"]
     exchange = rule["universe"]["exchange"]
@@ -184,7 +183,7 @@ def run_rule_pipeline(config_path, data_provider=None):
     needed = rule_signals.needed(rule, config["parameters"])
     history = rule_signals.history_days(needed)
     try:
-        provider, data_provider = resolve_provider(static, data_provider)
+        provider, data_provider = resolve_provider(static)
         sweep.provenance = provenance.Run(config, type(data_provider).__name__)
         bars, members = _fetch(data_provider, static, rule["universe"], named, history)
     except DataFetchError as exc:
@@ -195,8 +194,6 @@ def run_rule_pipeline(config_path, data_provider=None):
     # Read from the whole exchange, so one suspended symbol never closes a day.
     sessions = benchmark.fetch_sessions(provider, exchange, start - history * DAY, end, centered=False)
     window = [s for s in sessions if start <= s <= end]
-    # Decisions read bars, since judging a bar bad takes later closes. Fills, marks and the benchmark read clean.
-    clean = remove_price_oscillations(bars)
     bars = bars.filter(pl.col("date_epoch").is_in(sessions))
     priced = bars.filter(_priced("close") | _priced("open"))
     if priced.filter(pl.col("date_epoch").is_in(window)).is_empty():
@@ -212,7 +209,11 @@ def run_rule_pipeline(config_path, data_provider=None):
     if all(d is None for _, d in decided):
         return sweep.stop("no rebalance could be decided, the rule needs more price history")
 
-    prices, instruments = _prices(clean, decided, start)
+    # Judging a bar bad takes later closes, so only fills, marks and the benchmark leave bad bars out.
+    held = {s for _, decision in decided if decision is not None for s in decision.weights}
+    _, compared = benchmark_ref(static.get("benchmark", "")) or (None, None)
+    clean = remove_price_oscillations(bars.filter(pl.col("symbol").is_in(held | {compared})))
+    prices, instruments = _prices(clean, held, start)
     account = simulate(decided, prices, window, exchange=exchange, execution=rule["rebalance"]["execution"],
                        capital=capital, profile=profile)
     comparison = benchmark.Benchmark.fetch(static.get("benchmark", ""), provider, data_provider, clean,

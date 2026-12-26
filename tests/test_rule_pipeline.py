@@ -11,7 +11,7 @@ from engine import benchmark, data_provider, hosted, strategy_rule
 from engine.calendar import get_calendar
 from engine.config_loader import ConfigError
 from engine.signals.base import DataFetchError
-from lib import provenance
+from lib import backtest_result, provenance
 from lib.backtest_result import BacktestResult
 from tests.api_stub import stub_queries
 from tests.rule_bars import DAY, DELETE, cash_rule, edited, epoch, frame, momentum, request, rotation
@@ -85,6 +85,8 @@ def market(monkeypatch):
 @pytest.fixture
 def run_rule(tmp_path, monkeypatch):
     """Run a request through the platform wrapper's steps and return its result, which must exist."""
+    monkeypatch.setattr(backtest_result, "CATALOG_PATH", str(tmp_path / "catalog.jsonl"))
+
     def run(cfg, name="run", is_hosted=True):
         folder = tmp_path / name
         folder.mkdir()
@@ -309,9 +311,33 @@ def test_a_bar_on_a_closed_day_is_not_a_session(market, run_rule):
     df = us_market()
     stray = df.filter(pl.col("date_epoch") == epoch("2025-04-17")).with_columns(
         pl.lit(epoch("2025-04-18")).cast(pl.Int64).alias("date_epoch"))  # Good Friday, a full row of bars
+    market(df)
+    clean = run_rule(US_RUN, "clean")
     market(pl.concat([df, stray]))
-    curve = detail(run_rule(US_RUN))["equity_curve"]
-    assert "2025-04-18" not in {p["date"] for p in curve}
+    assert provenance.outputs(run_rule(US_RUN, "stray")) == provenance.outputs(clean)
+
+
+@pytest.mark.parametrize("close", [None, 0.0])
+def test_a_bar_with_no_close_inside_a_lookback_counts_as_no_bar(close, market, run_rule):
+    df = us_market()
+    hit = pl.col("symbol").is_in(["SPY", "XLB", "XLK"]) & (pl.col("date_epoch") == epoch("2025-05-06"))
+    market(df.filter(~hit))
+    gone = run_rule(US_RUN, "gone")
+    market(df.with_columns(pl.when(hit).then(pl.lit(close, pl.Float64)).otherwise(pl.col("close")).alias("close")))
+    assert provenance.outputs(run_rule(US_RUN, "blank")) == provenance.outputs(gone)
+
+
+@pytest.mark.parametrize("exchange,listed", [("NSE", "NSE"), ("BSE", "BSE"), ("LSE", "LSE"), ("NYSE", "US"),
+                                             ("NASDAQ", "US")])
+def test_a_rule_runs_on_every_exchange(exchange, listed, market, run_rule):
+    days = get_calendar(exchange).trading_day_epochs(epoch("2025-01-02"), epoch("2025-05-30"))
+    prices = {s: [wave(i, k, 0.001 * k) for i in range(len(days))] for k, s in enumerate(["AAA", "BBB", "CCC"])}
+    market(frame(bars(prices, days), exchange=listed))
+    rule = cash_rule(universe={"exchange": exchange}, allocation={"asset": {"id": "a", "symbol": "BBB"}},
+                     rebalance={"frequency": "monthly", "on": "last_trading_day", "execution": "next_open"})
+    result = run_rule(request(rule, "2025-02-03", "2025-05-30"))
+    assert {t["symbol"] for t in detail(result)["trades"]} == {f"{listed}:BBB"}
+    assert result["meta"]["rule"]["rebalances"] == {"due": 4, "made": 3, "undecided": []}
 
 
 @pytest.mark.parametrize("next_close,bought", [(250, "XLB"), (100, None)], ids=["it holds", "it reverts"])
@@ -381,6 +407,13 @@ def no_result(cfg, tmp_path, monkeypatch, capsys):
 def test_a_named_symbol_with_no_prices_ends_the_run(last, market, tmp_path, monkeypatch, capsys):
     market(us_market().filter((pl.col("symbol") != "TLT") | (pl.col("date_epoch") <= epoch(last))))
     assert "TLT" in no_result(US_RUN, tmp_path, monkeypatch, capsys)
+
+
+def test_a_mistyped_name_on_a_whole_nse_rule_ends_the_run_after_one_fetch(market, tmp_path, monkeypatch, capsys):
+    calls = market(nse_market())
+    rule = cash_rule(allocation={"asset": {"id": "gold", "symbol": "GOLDBEE"}})
+    assert "GOLDBEE" in no_result(request(rule, "2025-01-01", "2025-06-30"), tmp_path, monkeypatch, capsys)
+    assert len(calls) == 1
 
 
 def test_no_prices_at_all_ends_the_run(market, tmp_path, monkeypatch, capsys):

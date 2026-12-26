@@ -93,6 +93,12 @@ def test_operands_read_signals_parameters_and_values():
     assert taken(compare({"param": "p"}, "lt", {"signal": "price", "symbol": "SPY"}), named, {"p": 6}) == "YES"
 
 
+def test_an_undecided_if_under_a_weight_leaves_the_whole_rebalance_undecided():
+    unknown = branch(compare({"signal": "price", "symbol": "GONE"}, "gt", 1))
+    tree = split("half", "fixed", [asset("AAA"), unknown], weights=[0.5, 0.5])
+    assert choose(rule(tree), {}, {}, {"AAA": {"price": 2}}) is None
+
+
 def test_a_branch_not_taken_may_be_undecidable():
     other = branch(UNKNOWN, node_id="inner")
     assert weights(choose(rule(branch(T, other=other)), {}, {}, {})) == {"YES": 1.0}
