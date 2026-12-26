@@ -106,8 +106,10 @@ def sessions(counts, centered=True):
     if counts.is_empty():
         return []
     usual = pl.col("n").cast(pl.Float64).rolling_median(SESSION_WINDOW, center=centered, min_samples=1)
-    return (counts.sort("epoch").with_columns(usual.alias("usual"))
-                  .filter(pl.col("n") >= SESSION_SHARE * pl.col("usual"))["epoch"].to_list())
+    kept = counts.sort("epoch").filter(pl.col("n") >= SESSION_SHARE * usual)
+    if centered and kept.height < counts.height:  # at a window's edge a cluster of stray days can set the usual count
+        return sessions(kept)
+    return kept["epoch"].to_list()
 
 
 def _us_profile_exchanges(exchange):

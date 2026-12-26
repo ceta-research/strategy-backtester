@@ -66,6 +66,16 @@ def test_a_stray_day_at_either_edge_of_the_window_goes():
     assert sorted(kept["date_epoch"].unique()) == WEEKS
 
 
+@pytest.mark.parametrize("edge", ["start", "end"])
+def test_a_cluster_of_stray_days_at_either_edge_goes(edge):
+    # Christmas and New Year closed, each with a stray bar: 6 of the 11 days that set the usual count at the edge.
+    closed = [epoch(d) for d in ("2023-12-23", "2023-12-24", "2023-12-25", "2023-12-30", "2023-12-31", "2024-01-01")]
+    around = weekdays("2023-11-01", 43) if edge == "end" else weekdays("2023-12-26", 43)
+    days = [d for d in around if d not in closed]
+    kept = keep(stacked(bars(days), bars(closed, FEW)))
+    assert sorted(kept["date_epoch"].unique()) == days
+
+
 def test_a_weekday_holiday_with_stray_bars_goes():
     df = bars(WEEKS).filter((pl.col("date_epoch") != WEEKS[12]) | pl.col("symbol").is_in(FEW))
     assert sorted(keep(df)["date_epoch"].unique()) == [d for d in WEEKS if d != WEEKS[12]]
@@ -142,6 +152,19 @@ def test_a_listed_symbols_bar_on_a_closed_day_goes_in_a_year_the_calendar_covers
     stub_queries(monkeypatch, lambda sql, fmt: parquet_bytes(counts(dict.fromkeys(sorted([*COVERED, CLOSED]), 2000))))
     kept = keep(bars(sorted([*COVERED, CLOSED]), ["S0"]), "cr", CRDataProvider(), ["S0"], COVERED[0], COVERED[-1])
     assert kept["date_epoch"].to_list() == COVERED
+
+
+def test_listed_symbols_on_two_exchanges_each_take_their_own_trading_days(monkeypatch):
+    nse_holiday, lse_holiday = WEEKS[10], WEEKS[20]
+
+    def answer(sql, fmt):
+        holiday = lse_holiday if "%.L'" in sql else nse_holiday
+        return parquet_bytes(counts({**dict.fromkeys(WEEKS, 2000), holiday: 30}))
+    sent = stub_queries(monkeypatch, answer)
+    df = stacked(bars(WEEKS, ["S0"], "LSE"), bars(WEEKS, ["S0"]))
+    kept = keep(df, "cr", CRDataProvider(), ["S0"])
+    days = {ex: set(kept.filter(pl.col("exchange") == ex)["date_epoch"]) for ex in ("NSE", "LSE")}
+    assert days == {"NSE": set(WEEKS) - {nse_holiday}, "LSE": set(WEEKS) - {lse_holiday}} and len(sent) == 2
 
 
 def test_a_session_query_that_fails_ends_the_run(monkeypatch):
