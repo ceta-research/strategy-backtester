@@ -132,18 +132,46 @@ def test_a_benchmark_reads_its_own_symbols_rows(monkeypatch):
     assert benchmark.fetch_splits("US", "NEW").is_empty() and len(sent) == 1
 
 
+def an_older_company(shift, level):
+    """Sixty daily bars at level, over a year before the newer history for a shift of 500."""
+    return pl.concat([falling_to(1.0).with_columns(pl.col("date_epoch") - (shift + n) * DAY) for n in (59, 39, 19)]
+                     ).with_columns([pl.lit(level).alias(c) for c in R.PRICE_COLS])
+
+
+def instruments(older, newer, *calendar):
+    """The repaired bars by instrument, in date order."""
+    df, _ = R.repair(pl.concat([older, newer]), run_sql(R.SPLITS_SQL, calendar))
+    return {s: df.filter(pl.col("symbol") == s).sort("date_epoch") for s in sorted(df["symbol"].unique())}
+
+
 def test_a_split_leaves_an_older_company_with_the_ticker_as_it_was():
-    """Two histories over a year apart are two instruments: the split adjusts its own, prices and volume."""
-    older = falling_to(1.0).with_columns(pl.col("date_epoch") - 500 * DAY, pl.lit(7.0).alias("close"))
-    df, _ = R.repair(pl.concat([older, falling_to(0.1)]), run_sql(R.SPLITS_SQL, [("AAA.NS", 10.0, 1.0)]))
-    by = {s: df.filter(pl.col("symbol") == s).sort("date_epoch") for s in ("AAA~0", "AAA")}
-    assert by["AAA~0"]["close"].to_list() == [7.0] * 20 and by["AAA~0"]["volume"].to_list() == [1000.0] * 20
+    """Two histories over a year apart are two instruments: a split adjusts its own, prices and volume."""
+    by = instruments(an_older_company(500, 7.0), falling_to(0.1), ("AAA.NS", 10.0, 1.0))
+    assert list(by) == ["AAA", "AAA~0"]
+    assert by["AAA~0"]["close"].to_list() == pytest.approx([7.0] * 60)
+    assert by["AAA~0"]["volume"].to_list() == pytest.approx([1000.0] * 60)
     assert by["AAA"]["close"].to_list() == pytest.approx([10.0] * 20)
     assert by["AAA"]["volume"].to_list() == pytest.approx([10000.0] * 10 + [1000.0] * 10)
 
 
-def test_a_change_of_level_between_two_companies_is_no_split():
-    older = pl.concat([falling_to(1.0).with_columns(pl.col("date_epoch") - n * DAY) for n in (440, 420, 400)])
-    newer = falling_to(1.0).filter(pl.col("date_epoch") >= EX).with_columns(pl.lit(10.0).alias("close"))
-    df, info = R.repair(pl.concat([older, newer]), run_sql(R.SPLITS_SQL, [("AAA.NS", 10.0, 1.0)]))
-    assert info["events"].is_empty() and df["volume"].to_list() == [1000.0] * 70
+def test_an_older_company_keeps_its_own_split():
+    older = falling_to(0.5).with_columns(pl.col("date_epoch") - 500 * DAY)
+    by = instruments(older, falling_to(0.1), ("AAA.NS", 2.0, 1.0, -500), ("AAA.NS", 10.0, 1.0))
+    assert by["AAA~0"]["close"].to_list() == pytest.approx([50.0] * 20)
+    assert by["AAA"]["close"].to_list() == pytest.approx([10.0] * 20)
+
+
+def test_a_stray_bar_in_the_gap_does_not_join_two_companies():
+    """The stray is dropped first, so the gap it sat in still parts them."""
+    stray = falling_to(1.0).head(1).with_columns(
+        pl.col("date_epoch") - 250 * DAY, *[pl.lit(7.0).alias(c) for c in R.PRICE_COLS])
+    by = instruments(pl.concat([an_older_company(500, 100.0), stray]), falling_to(0.1), ("AAA.NS", 10.0, 1.0))
+    assert {s: len(b) for s, b in by.items()} == {"AAA": 20, "AAA~0": 60}
+    assert by["AAA~0"]["close"].to_list() == pytest.approx([100.0] * 60)
+
+
+def test_a_new_listing_just_split_keeps_its_bars_beside_an_older_company():
+    newer = falling_to(0.1).filter(pl.col("date_epoch").is_between(EX - 2 * DAY, EX + 5 * DAY))
+    by = instruments(an_older_company(500, 100.0), newer, ("AAA.NS", 10.0, 1.0))
+    assert by["AAA"]["close"].to_list() == pytest.approx([10.0] * 8)
+    assert by["AAA~0"]["close"].to_list() == pytest.approx([100.0] * 60)

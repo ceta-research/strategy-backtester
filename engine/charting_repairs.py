@@ -10,12 +10,13 @@ date_epoch, close, volume) to `repair()`.
   1. detect_raw_events / back_adjust repair splits the feed left raw or adjusted twice.
      If no jump matches within five days of the ex-date, raw splits of 2:1 or larger
      get a wider match, up to seven days early with log error under 0.25, if the fall came in one
-     session and the next bars stay down. A split leaves bars from before a >1-year gap alone.
+     session and the next bars stay down.
   2. drop_interleaved: a second thin price series interleaved into a symbol's history
      (TATASTEEL 2018-20 partly-paid shares at Rs 7 vs the stock at Rs 55), listing stubs on
      another scale (IDEAFORGE x551), and two quarantined stretches.
   3. split_stitches: an older company's history keyed to a recycled ticker (AWL, INDIGO,
-     RATEGAIN ...) is split at any >1-year gap into separate instruments ("AWL~0").
+     RATEGAIN ...) is split at any >1-year gap into separate instruments ("AWL~0"), and the splits
+     that came after an instrument's last bar are taken back off it.
 """
 import math
 
@@ -147,8 +148,7 @@ def scale_breaks(df: pl.DataFrame, prints: pl.DataFrame) -> pl.DataFrame:
 
 
 def detect_raw_events(df: pl.DataFrame, splits: pl.DataFrame) -> pl.DataFrame:
-    """Split events whose jump is visible in df, with the bar it lands on, its kind and the instrument's first bar.
-    The first bar after a gap of over a year is never a jump because it compares two instruments."""
+    """Split events whose jump is visible in df, with the bar it lands on and its kind."""
     # Sub-5% factors (FMP files rights issues as 1017:1000 splits) are skipped: too small to
     # move a stop, and an ordinary down day near the ex-date matches them by chance.
     raw = (splits.with_columns((pl.col("den") / pl.col("num")).alias("raw_ratio"), pl.lit("raw").alias("kind"))
@@ -156,22 +156,19 @@ def detect_raw_events(df: pl.DataFrame, splits: pl.DataFrame) -> pl.DataFrame:
     dbl = (splits.with_columns((pl.col("num") / pl.col("den")).alias("raw_ratio"), pl.lit("double").alias("kind"))
                  .filter(pl.col("raw_ratio").log().abs() >= DOUBLE_MIN_EFFECT))
     ev = pl.concat([raw, dbl])
-    start = pl.when(_after_gap().fill_null(True)).then(pl.col("date_epoch"))
     bars = (df.select(["symbol", "date_epoch", "close"])
               .join(ev.select("symbol").unique(), on="symbol", how="semi")
               .sort(["symbol", "date_epoch"])
               .with_columns((pl.col("close") / pl.col("close").shift(1).over("symbol")).alias("bar_ratio"),
                             (_next_high() / pl.col("close").shift(1).over("symbol")).alias("next_high"),
-                            pl.col("date_epoch").cast(pl.Int64).diff().over("symbol").alias("gap"),
-                            start.forward_fill().over("symbol").alias("from_epoch"))
-              .filter(pl.col("date_epoch") > pl.col("from_epoch"))
+                            pl.col("date_epoch").cast(pl.Int64).diff().over("symbol").alias("gap"))
               .drop_nulls("bar_ratio"))
     hits = _match_jumps(ev, bars)
     # The calendar has duplicate rows. Prefer a tight match even when two events claim the same bar.
     return (hits.sort(["symbol", "date_epoch", "priority", "err", "ex_epoch"])
                 .group_by(["symbol", "date_epoch"], maintain_order=True).first()
                 .select(["symbol", "ex_epoch", "ex_date", "num", "den", "raw_ratio", "kind",
-                         "from_epoch", pl.col("date_epoch").alias("jump_epoch"), "bar_ratio"]))
+                         pl.col("date_epoch").alias("jump_epoch"), "bar_ratio"]))
 
 
 def _match_jumps(events: pl.DataFrame, bars: pl.DataFrame) -> pl.DataFrame:
@@ -281,6 +278,14 @@ def split_stitches(df: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
     return df, splits
 
 
+def _later_splits_undone(events: pl.DataFrame, stitches: pl.DataFrame) -> pl.DataFrame:
+    """back_adjust's events for the older instruments: each split after an instrument's last bar, inverted."""
+    return (stitches.join(events.select("symbol", "jump_epoch", "raw_ratio"), on="symbol")
+                    .filter(pl.col("jump_epoch") > pl.col("to"))
+                    .select(pl.col("symbol") + "~" + pl.col("_seg").cast(pl.Utf8), "jump_epoch",
+                            pl.col("raw_ratio").pow(-1)))
+
+
 def repair(df: pl.DataFrame, splits: pl.DataFrame, prints: pl.DataFrame | None = None) -> tuple[pl.DataFrame, dict]:
     """Apply all repairs in order to the full frame and report the rows changed by each step."""
     info = {}
@@ -292,7 +297,7 @@ def repair(df: pl.DataFrame, splits: pl.DataFrame, prints: pl.DataFrame | None =
     df = back_adjust(df, info["events"])
     df, info["dropped"] = drop_interleaved(df)
     df, info["stitches"] = split_stitches(df)
-    return df, info
+    return back_adjust(df, _later_splits_undone(info["events"], info["stitches"])), info
 
 
 REPAIR_BATCHES = 16
