@@ -411,8 +411,10 @@ def test_a_day_most_symbols_miss_is_no_session_whatever_follows(market, run_rule
 
 
 def test_a_benchmark_reads_the_same_whether_or_not_the_rule_names_it(market, run_rule):
-    """The curve starts on Sunday, so the base is the last bar before it: a stray one on Good Friday, 18 April."""
-    df = us_market()
+    """The curve starts on Sunday, so the base is the last bar before it: a stray one on Good Friday, 18 April.
+    SPY's price on 7 May is bad, and the benchmark leaves it out either way."""
+    bad = (pl.col("symbol") == "SPY") & (pl.col("date_epoch") == epoch("2025-05-07"))
+    df = us_market().with_columns(pl.when(bad).then(pl.col("close") * 3).otherwise(pl.col("close")).alias("close"))
     stray = df.filter(pl.col("date_epoch") == epoch("2025-04-17")).with_columns(
         pl.lit(epoch("2025-04-18")).cast(pl.Int64).alias("date_epoch"), pl.col("close") * 1.1)
     market(pl.concat([df, stray]))
