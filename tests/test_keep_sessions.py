@@ -76,6 +76,13 @@ def test_a_cluster_of_stray_days_at_either_edge_goes(edge):
     assert sorted(kept["date_epoch"].unique()) == days
 
 
+def test_days_that_go_one_at_a_time_all_go():
+    # Each pass leaves the next low day short of its neighbours, over a thousand times in a row.
+    n = [10] * 20 + ([2] * 10 + [10]) * 110
+    days = pl.DataFrame({"epoch": range(len(n)), "n": n})
+    assert benchmark.sessions(days) == [i for i, count in enumerate(n) if count == 10]
+
+
 def test_a_weekday_holiday_with_stray_bars_goes():
     df = bars(WEEKS).filter((pl.col("date_epoch") != WEEKS[12]) | pl.col("symbol").is_in(FEW))
     assert sorted(keep(df)["date_epoch"].unique()) == [d for d in WEEKS if d != WEEKS[12]]

@@ -107,8 +107,9 @@ def sessions(counts, centered=True):
         return []
     usual = pl.col("n").cast(pl.Float64).rolling_median(SESSION_WINDOW, center=centered, min_samples=1)
     kept = counts.sort("epoch").filter(pl.col("n") >= SESSION_SHARE * usual)
-    if centered and kept.height < counts.height:  # at a window's edge a cluster of stray days can set the usual count
-        return sessions(kept)
+    # At a window's edge a cluster of stray days can set the usual count, so judge the kept days until none goes.
+    while centered and kept.height < counts.height:
+        counts, kept = kept, kept.filter(pl.col("n") >= SESSION_SHARE * usual)
     return kept["epoch"].to_list()
 
 
