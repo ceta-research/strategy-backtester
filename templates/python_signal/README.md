@@ -64,5 +64,6 @@ in the source file.
 **Only run artifacts you trust.** `run` rechecks the package, executes
 Python with your permissions and checks the returned weights. The cutoff
 applies to the supplied observations. It can't prevent code from reading
-other data. This harness stops at target weights. It doesn't submit orders
-or run the portfolio simulator.
+other data. This tool stops at target weights and submits no orders. To
+trade the weights over a date range, see
+[Backtest a Python signal](../../docs/PYTHON_SIGNALS.md).

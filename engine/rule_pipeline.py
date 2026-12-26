@@ -11,6 +11,7 @@ from lib import provenance
 
 
 def check_request(raw):
+    """Check all sections before building a provider and resolve defaults for the run."""
     strategy_rule.fields(raw, "", ("static", "rule"), ("parameters", "revision"))
     static, profile = rebalance_run.check_static(raw["static"], "strategy_rule")
     rule = raw["rule"]

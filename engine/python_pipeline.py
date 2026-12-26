@@ -75,7 +75,7 @@ def check_request(raw):
 
 
 def _close(calendar, at):
-    """A provider session can be missing from the exchange calendar."""
+    """The session's close, or the regular one for a session the calendar doesn't know."""
     day = session_date_for_epoch(at)
     close = calendar.session_close_epoch(day)
     if close is None:

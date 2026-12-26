@@ -186,6 +186,7 @@ def call(code: CodeType, entry_point: str, inputs: AsOfInputs) -> list[TargetWei
 
 
 def run_signal(artifact: dict, data: dict) -> list[TargetWeight]:
+    """Run trusted source on one snapshot and check its actual return value."""
     code = validate_package(artifact)
     inputs = build_snapshot(data)
     name = artifact["entry_point"]

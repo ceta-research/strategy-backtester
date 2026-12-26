@@ -21,11 +21,13 @@ from lib.equity_curve import Frequency
 
 PROVIDERS = ("cr", "nse_charting", "nse_charting_repaired")
 MAX_EPOCH = 4_102_444_800  # 2100-01-01, so an epoch in milliseconds is refused
-MAX_BAR_AGE = 5  # sessions after the last valid close
+MAX_BAR_AGE = 5  # sessions a carried close stays good for (docs/STRATEGY_RULES.md, docs/PYTHON_SIGNALS.md)
 
 
 @dataclass
 class Strategy:
+    """What differs between a rule and a Python signal. A named symbol with no prices ends the run."""
+
     kind: str
     name: str
     universe: dict
@@ -181,7 +183,7 @@ def _sessions(provider, exchange, start, end):
     # Read from the whole exchange, so one suspended symbol never closes a day.
     with reading("the session query"):
         sessions = benchmark.fetch_sessions(provider, exchange, start, end, centered=False)
-    if not sessions:
+    if not sessions:  # the history alone spans months, so this is never a window with no trading day
         raise DataFetchError("the session query returned no sessions")
     return sessions
 
@@ -219,6 +221,7 @@ def run(spec, profile):
     if bars.is_empty():
         return sweep.stop(spec.no_prices)
     sessions = _sessions(provider, exchange, start - spec.history_days * DAY, end)
+    # Nothing reads a day that is no session, so a stray bar there is nothing to report.
     traded = bars.filter(pl.col("date_epoch").is_in(sessions))
     run_checks.check_prices(traded, provider, [exchange], spec.universe.get("symbols"), start, end)
     window = [s for s in sessions if start <= s <= end]
