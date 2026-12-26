@@ -270,7 +270,7 @@ def test_the_session_query_uses_the_providers_own_key(monkeypatch):
     (BhavcopyDataProvider, "bhavcopy"), (NseChartingRepairedProvider, "nse_charting_repaired"),
     (NseChartingDataProvider, "nse_charting"), (CRDataProvider, "cr")])
 def test_a_provider_passed_in_keeps_its_own_clock_whatever_the_config_names(build, name):
-    given = build()
+    given = build(api_key="test-only")
     assert resolve_provider({}, given) == (name, given)
     assert resolve_provider({"data_provider": "nse_charting"}, given) == (name, given)
 
