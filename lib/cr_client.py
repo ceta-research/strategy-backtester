@@ -37,10 +37,11 @@ import requests
 
 DEFAULT_BASE_URL = "https://api.cetaresearch.com/api/v1"
 DEFAULT_POLL_INTERVAL = 5.0  # seconds
-# Seconds after the first check of a query, or of its file, at which to check again. A client makes only so many
-# of these a minute: a key's calls to one route share a limit a minute, and passing it costs a 60 s wait.
-QUICK_CHECKS = (0.5, 1, 2, 3, 4, 5, 7.5, 10)
-QUICK_CHECKS_A_MINUTE = 16
+# Quick checks of a query, or of its file, come this many seconds after the first; the rest come every 5 s. A key's
+# calls to one route share a limit a minute, and passing it costs a 60 s wait. So a client makes a quick check only
+# while it has made fewer than this many checks on the route in the last minute, and none after a 429 there.
+QUICK_CHECKS = (0.5, 1, 2, 3, 4, 7.5)
+QUICK_BELOW = 16
 DEFAULT_TIMEOUT = 300  # seconds
 REQUEST_TIMEOUT = (10, 120)  # connect, read
 MAX_WAIT = 120
@@ -155,7 +156,8 @@ class CetaResearch:
             "Content-Type": "application/json",
         })
         self._limits_cache = _UNSET
-        self._quick_checks = []  # when the last minute's were asked for
+        self._checks = {}  # route -> when the last minute's checks were made
+        self._limited = set()  # the routes that answered 429
 
     # ------------------------------------------------------------------ #
     # SQL / Data Explorer API
@@ -324,15 +326,24 @@ class CetaResearch:
             return None, resp.status_code
         return resp, None
 
-    def _quick_wait(self, start):
-        """Seconds to the next quick check after start, or None when none is left."""
+    def _check(self, url, route, remaining, retry):
+        """_get_within for a check of a query or its file, counted for _next_check."""
         now = time.monotonic()
-        self._quick_checks = [t for t in self._quick_checks if now - t < 60]
-        at = next((start + c for c in QUICK_CHECKS if start + c > now), None)
-        if at is None or len(self._quick_checks) >= QUICK_CHECKS_A_MINUTE:
-            return None
-        self._quick_checks.append(now)
-        return at - now
+        self._checks[route] = [t for t in self._checks.get(route, ()) if now - t < 60] + [now]
+        resp, error = self._get_within(url, remaining, retry)
+        if resp is not None and resp.status_code == 429:
+            self._limited.add(route)
+        return resp, error
+
+    def _next_check(self, start, route):
+        """Seconds to the next check on a route, and whether it is a quick one."""
+        now = time.monotonic()
+        mark = start + ((now - start) // DEFAULT_POLL_INTERVAL + 1) * DEFAULT_POLL_INTERVAL
+        quick = next((start + c for c in QUICK_CHECKS if start + c > now), mark)
+        recent = sum(now - t < 60 for t in self._checks.get(route, ()))
+        if quick < mark and recent < QUICK_BELOW and route not in self._limited:
+            return quick - now, True
+        return mark - now, False
 
     def _poll(self, task_id, timeout=300, verbose=False):
         """Poll task status until completion or timeout."""
@@ -343,7 +354,7 @@ class CetaResearch:
         failures = 0
         retry = False
         while (remaining := deadline - time.monotonic()) > 0:
-            resp, error = self._get_within(url, remaining, retry)
+            resp, error = self._check(url, "poll", remaining, retry)
             if error:
                 failures += 1
                 if failures >= 5:
@@ -373,8 +384,8 @@ class CetaResearch:
 
             if verbose:
                 print(f"  Status: {status}...")
-            quick = self._quick_wait(start) if backoff == DEFAULT_POLL_INTERVAL else None  # none after a 429
-            _sleep_within(quick or backoff, deadline)
+            wait = self._next_check(start, "poll")[0] if backoff == DEFAULT_POLL_INTERVAL else backoff  # after a 429
+            _sleep_within(wait, deadline)
 
         return {"status": "poll_timeout"}
 
@@ -412,7 +423,7 @@ class CetaResearch:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            resp, error = self._get_within(url, remaining, retry)
+            resp, error = self._check(url, "download", remaining, retry)
             retry = error is not None or resp.status_code == 429
             if error:
                 if attempt == max_retries - 1:
@@ -423,6 +434,8 @@ class CetaResearch:
                 attempt += 1
                 continue
             if retry:
+                if attempt == max_retries - 1:
+                    raise CetaResearchError(f"Download failed (rate limited) after {max_retries} attempts")
                 wait = _wait_seconds(resp.headers.get("Retry-After"), 60)
                 print(f"  Rate limited on download, waiting {wait}s (attempt {attempt+1}/{max_retries})...")
                 _sleep_within(wait, deadline)
@@ -446,9 +459,12 @@ class CetaResearch:
                 # Being uploaded, or converted to JSON/CSV. The server asks for 5 s whatever is left to do, so the
                 # first checks come sooner and don't count as attempts; a longer wait it asks for is kept.
                 wait = _wait_seconds(body.get("retryAfter"), wait_time)
-                if wait <= DEFAULT_POLL_INTERVAL and (quick := self._quick_wait(start)):
-                    _sleep_within(quick, deadline)
-                    continue
+                if wait <= DEFAULT_POLL_INTERVAL:
+                    until_next, quick = self._next_check(start, "download")
+                    if quick:
+                        _sleep_within(until_next, deadline)
+                        continue
+                    wait = min(wait, until_next)
                 if attempt == max_retries - 1:
                     raise CetaResearchError(f"File still preparing after {max_retries} attempts")
                 if attempt == 0:

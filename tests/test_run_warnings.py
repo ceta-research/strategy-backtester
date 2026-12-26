@@ -260,12 +260,15 @@ def polled(client, clock, done_at, latency=0):
 
 @pytest.mark.parametrize("latency", [0, 0.1, 0.4])
 @pytest.mark.parametrize("done_at,within", [(0.3, 1), (0.9, 1), (1.9, 1), (2.5, 1), (4.4, 1), (4.9, 1), (7, 2.5)])
-def test_a_finished_query_is_collected_soon_and_never_later_than_a_5_second_poll_would(done_at, within, latency, serve):
+def test_a_finished_query_is_collected_soon(done_at, within, latency, serve):
     client, _, clock = serve(DONE)
-    collected = polled(client, clock, done_at, latency)[-1]
-    assert collected <= done_at + within + latency
-    checks = math.ceil(done_at / (5 + latency))  # the old client's, 5 s after each answer
-    assert collected <= checks * (5 + latency) + latency + 1e-6
+    assert polled(client, clock, done_at, latency)[-1] <= done_at + within + latency
+
+
+@pytest.mark.parametrize("done_at", [0.3, 1.9, 4.4, 5.5, 8, 15])
+def test_no_query_in_a_row_is_collected_later_than_a_check_every_5_seconds_would(done_at, serve):
+    client, _, clock = serve(DONE)
+    assert max(polled(client, clock, done_at)[-1] for _ in range(20)) <= math.ceil(done_at / 5) * 5
 
 
 def test_a_long_query_soon_polls_every_five_seconds(serve):
@@ -277,7 +280,18 @@ def test_a_long_query_soon_polls_every_five_seconds(serve):
 
 def test_the_quick_checks_come_back_after_a_minute(serve):
     client, _, clock = serve(DONE)
-    assert [polled(client, clock, 60)[1] for _ in range(4)] == [0.5] * 4
+    assert [polled(client, clock, 90)[1] for _ in range(4)] == [0.5] * 4
+
+
+def test_a_client_that_was_rate_limited_makes_no_more_quick_checks_on_that_route(serve, file_ok):
+    client, _, clock = serve(Reply(429), DONE)
+    client._poll("t1")
+    clock.now += 3600
+    assert polled(client, clock, 12) == [0, 5, 10, 15]
+    client.session.get = lambda url, timeout: next(replies)
+    replies, clock.slept = iter([PREPARING, LINK]), []
+    client._fetch_with_retry("https://example.invalid/x", "parquet")
+    assert clock.slept == [0.5]
 
 
 def busiest_minute(times):
@@ -318,7 +332,7 @@ def test_repeated_rate_limits_slow_the_checks_to_30_seconds_at_most(serve):
 def test_a_failed_check_waits_as_long_as_ever(failure, serve):
     client, _, clock = serve(RUNNING, failure, RUNNING, RUNNING, DONE)
     assert client._poll("t1", timeout=900)["status"] == "completed"
-    assert clock.slept == [0.5, FAILED_WAIT, 5, 5]
+    assert clock.slept == [0.5, FAILED_WAIT, 4.5, 5]
 
 
 def test_five_failed_checks_take_as_long_as_ever_to_end_a_poll(serve, current):
@@ -395,7 +409,7 @@ def test_a_file_that_is_never_stored_ends_the_download(serve):
     client, server, clock = serve(PREPARING)
     with pytest.raises(CetaResearchError, match="still preparing after 20 attempts"):
         client._fetch_with_retry("https://example.invalid/x", "json")
-    assert clock.slept == [0.5, 0.5, 1, 1, 1, 1, 2.5, 2.5, *[5] * 19] and len(server.calls) == 28
+    assert clock.slept == [0.5, 0.5, 1, 1, 1, 1, 2.5, 2.5, *[5] * 17] and len(server.calls) == 26
 
 
 @pytest.mark.parametrize("headers,slept", [({}, 60), ({"Retry-After": "7"}, 7)])
@@ -405,13 +419,20 @@ def test_a_rate_limited_download_link_waits_and_counts_it(headers, slept, serve,
     assert clock.slept == [slept] and len(server.calls) == 2 and codes(current) == {"api_retried": 1}
 
 
+def test_a_download_link_limited_to_the_last_attempt_says_so(serve):
+    client, server, clock = serve(Reply(429, headers={"Retry-After": "7"}))
+    with pytest.raises(CetaResearchError, match="rate limited.*after 20 attempts"):
+        client._fetch_with_retry("https://example.invalid/x", "json")
+    assert len(server.calls) == 20 and clock.slept == [7] * 19
+
+
 @pytest.mark.parametrize("reply", [PREPARING, TIMED_OUT, Reply(503), Reply(429)])
 def test_a_download_gives_up_within_its_budget(reply, serve):
     client, server, clock = serve(reply)
     start = clock.now
     with pytest.raises(CetaResearchError):
         client._fetch_with_retry("https://example.invalid/x", "json")
-    assert len(server.calls) <= 28 and clock.now - start <= cr_client.DOWNLOAD_BUDGET + 1e-6
+    assert len(server.calls) <= 26 and clock.now - start <= cr_client.DOWNLOAD_BUDGET + 1e-6
 
 
 # --- DataFetchError ------------------------------------------------------------------------------
