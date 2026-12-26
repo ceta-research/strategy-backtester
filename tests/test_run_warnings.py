@@ -275,6 +275,11 @@ def test_a_long_query_soon_polls_every_five_seconds(serve):
     assert 3 * busiest_minute(checks) <= KEY_LIMIT
 
 
+def test_the_quick_checks_come_back_after_a_minute(serve):
+    client, _, clock = serve(DONE)
+    assert [polled(client, clock, 60)[1] for _ in range(4)] == [0.5] * 4
+
+
 def busiest_minute(times):
     return max(sum(start <= t < start + 60 for t in times) for start in times)
 
