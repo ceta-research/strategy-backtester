@@ -1,13 +1,7 @@
 # eod_technical champion variant: drop `close > n_day_ma` clause.
 #
-# Phase 4 hypothesis test (2026-04-28). The Phase-3 audit found
-# `clause_close_gt_ma` has conditional_fail_rate 0.13% on the
-# champion config — when the other entry clauses pass, the MA
-# clause additionally rejects only ~0.13% of rows. Hypothesis:
-# removing it should leave performance ~unchanged.
-#
-# Compares against `config_champion.yaml` (CAGR 19.63%, MDD -25.9%,
-# Calmar 0.757, Sharpe ~1.07).
+# Everything else matches `config_champion.yaml`, which it compares
+# against. Question and result: `../NO_MA_FILTER_2026-04-28.md`.
 
 static:
   strategy_type: eod_technical

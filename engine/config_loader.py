@@ -58,6 +58,7 @@ def param_name(key):
 
 
 def check_param(section, key, known):
+    """Refuse a section's key that nothing reads, which would otherwise drop out without a word."""
     if key not in known:
         raise ConfigError(f"{section}.{param_name(key)}", "a param this strategy reads")
 
