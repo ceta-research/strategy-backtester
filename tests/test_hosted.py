@@ -489,7 +489,7 @@ def test_a_hosted_run_on_the_repaired_provider_records_its_repairs(tmp_path, mon
     block = json.loads(out.read_text())["provenance"]
     assert code == 0 and block["provider"] == "NseChartingRepairedProvider"
     assert block["repairs"] == {"split_events": {"raw": 1, "double": 0}, "dropped_bars": 0, "split_symbols": 0}
-    assert [f["tables"] for f in block["fetches"]][:2] == [["nse.nse_charting_day"], ["fmp.splits_calendar"]]
+    assert [f["tables"] for f in block["fetches"]][:2] == [["nse.nse_charting_day"], ["fmp.splits_calendar", "fmp.profile"]]
 
 
 def test_a_symbol_list_keeps_its_symbols_and_the_whole_tables_repairs(stub_http):
