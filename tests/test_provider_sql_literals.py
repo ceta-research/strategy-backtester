@@ -43,7 +43,7 @@ def fetch(name, symbols, folder="/bars"):
 @pytest.mark.parametrize("name", PROVIDERS)
 @pytest.mark.parametrize("symbols,literals", [
     (["O'X"], "'O''X{0}'"),
-    (["X') OR 1=1 --"], "'X'') OR 1=1 --{0}'"),
+    (["X') OR ('a'='a"], "'X'') OR (''a''=''a{0}'"),
     (["RELIANCE", "M&M", "BAJAJ-AUTO"], "'RELIANCE{0}', 'M&M{0}', 'BAJAJ-AUTO{0}'"),
     (["aBc"], "'aBc{0}'"),
     ([532540], "'532540{0}'"),
