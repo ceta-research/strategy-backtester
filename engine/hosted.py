@@ -14,7 +14,7 @@ import os
 import re
 
 from engine.config_loader import (EXCHANGE, SWEEP_SECTIONS, SYMBOL, UNREAD_STATIC, ConfigError, build_config,
-                                  combinations, is_number, param_name, sections)
+                                  check_param, combinations, is_number, param_name, sections)
 
 STRATEGIES = ("eod_breakout", "eod_technical", "factor_composite", "low_pe", "momentum_cascade",
               "quality_dip_tiered", "trending_value")
@@ -64,8 +64,7 @@ def check(raw):
         _check_value(f"static.{key}", static[key], static_defaults[key])
     for sec in SWEEP_SECTIONS:
         for key in sorted(raw.get(sec, {}), key=str):
-            if key not in defaults[sec]:
-                raise ConfigError(f"{sec}.{param_name(key)}", "a param this strategy reads")
+            check_param(sec, key, defaults[sec])
             _check_sweep(f"{sec}.{key}", raw[sec][key], defaults[sec][key])
     if static.get("data_provider", defaults["static"]["data_provider"]) not in PROVIDERS:
         raise ConfigError("static.data_provider", "one of " + ", ".join(PROVIDERS))

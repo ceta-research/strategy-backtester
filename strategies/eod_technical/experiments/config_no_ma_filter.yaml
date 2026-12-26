@@ -12,11 +12,12 @@
 static:
   strategy_type: eod_technical
   start_margin: 10000000
-  start_epoch: 1262304000      # 2010-01-01
-  end_epoch: 1773878400        # 2026-03-30
-  prefetch_days: 500
+  start_epoch: 1338508800      # 2012-06-01
+  end_epoch: 1773878400        # 2026-03-19
+  prefetch_days: 517           # fetches from 2011-01-01: nse_charting prints most splits raw before 2011
   data_granularity: day
   data_provider: nse_charting
+  benchmark: INDEX:NSEI        # the NIFTY 50 price index
 
 scanner:
   instruments:

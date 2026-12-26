@@ -330,6 +330,8 @@ class EodTechnicalSignalGenerator:
             "direction_score": entry_cfg.get("direction_score", [
                 {"n_day_ma": 3, "score": 0.54}
             ]),
+            # Skip only the close > moving average test, keeping the direction score.
+            "disable_close_gt_ma": entry_cfg.get("disable_close_gt_ma", [False]),
             # Optional external regime gate (entries only).
             # Empty string / 0 = disabled. Mirrors eod_breakout schema.
             "regime_instrument": entry_cfg.get("regime_instrument", [""]),
