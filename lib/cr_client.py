@@ -422,6 +422,7 @@ class CetaResearch:
         wait_time = initial_wait
         retry = quick = False
         attempt = 0
+        quick_failures = 0  # no attempts, but later waits grow as if they were
         while attempt < max_retries:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -432,10 +433,11 @@ class CetaResearch:
             if error:
                 if attempt == max_retries - 1:
                     raise CetaResearchError(f"Download failed ({error}) after {max_retries} attempts")
-                wait = min(2 ** (attempt + 1), 30)
+                wait = min(2 ** (attempt + quick_failures + 1), 30)
                 print(f"  Download error {error}, retrying in {wait}s (attempt {attempt+1}/{max_retries})...")
                 _sleep_within(wait, deadline)
                 attempt += not was_quick
+                quick_failures += was_quick
                 continue
             if retry:
                 if attempt == max_retries - 1:
@@ -444,6 +446,7 @@ class CetaResearch:
                 print(f"  Rate limited on download, waiting {wait}s (attempt {attempt+1}/{max_retries})...")
                 _sleep_within(wait, deadline)
                 attempt += not was_quick
+                quick_failures += was_quick
                 continue
             if resp.status_code != 200:
                 raise CetaResearchError(f"Download failed ({resp.status_code}): {resp.text[:500]}")

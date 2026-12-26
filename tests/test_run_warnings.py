@@ -439,9 +439,19 @@ def test_a_file_is_collected_soon_after_it_is_stored(ready_at, within, serve, fi
 
 @pytest.mark.parametrize("failure", [Reply(503), Reply(429, headers={"Retry-After": "2"})])
 def test_a_failed_quick_check_takes_no_patience_from_a_slow_file(failure, serve, file_ok):
-    client, _, clock = serve(PREPARING, failure, lambda: LINK if clock.now - start >= 91 else PREPARING)
+    client, _, clock = serve(PREPARING, failure, lambda: LINK if clock.now - start >= 95 else PREPARING)
     start = clock.now
     assert client._fetch_with_retry("https://example.invalid/x", "parquet") is file_ok
+
+
+def test_failures_from_a_quick_check_on_wait_longer_each_time(serve, file_ok):
+    def busy():
+        clock.now += 0.25
+        return Reply(503)
+    client, _, clock = serve(PREPARING, busy, busy, busy, lambda: LINK if clock.now - start >= 95 else PREPARING)
+    start = clock.now
+    assert client._fetch_with_retry("https://example.invalid/x", "parquet") is file_ok
+    assert clock.slept[:5] == [0.5, 2, 4, 8, 4.75]
 
 
 def test_a_file_that_is_never_stored_ends_the_download(serve):
