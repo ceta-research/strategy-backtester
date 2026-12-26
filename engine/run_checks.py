@@ -38,9 +38,9 @@ def _exchange_days(df):
               .group_by("exchange", "date_epoch", maintain_order=True).agg(pl.col("priced").sum().alias("n")))
 
 
-def _query_sessions(provider, exchange, start, end):
+def _query_sessions(provider, exchange, start, end, client):
     with errors.reading("the session query"):
-        sessions = benchmark.fetch_sessions(provider, exchange, start, end)
+        sessions = benchmark.fetch_sessions(provider, exchange, start, end, client=client)
     if not sessions:
         raise errors.DataFetchError("the session query returned no sessions")
     return sessions
@@ -48,14 +48,14 @@ def _query_sessions(provider, exchange, start, end):
 
 def keep_sessions(df, provider, data_provider, symbols, start, end):
     """Keep each exchange's bars on its sessions, judging listed symbols by the whole exchange."""
-    api = isinstance(data_provider, API_PROVIDERS)
+    api = isinstance(data_provider, tuple(API_PROVIDERS.values()))
     if df.is_empty() or (symbols and not api):
         return df
 
     days, on_session = _exchange_days(df), []
     for (exchange,), counts in days.group_by("exchange", maintain_order=True):
         if symbols:
-            sessions = _query_sessions(provider, exchange, start, end)
+            sessions = _query_sessions(provider, exchange, start, end, data_provider.client)
         else:
             sessions = sorted(_split_days(counts.rename({"date_epoch": "epoch"}))[1])
             if api:

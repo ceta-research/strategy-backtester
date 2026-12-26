@@ -791,12 +791,14 @@ class NseChartingRepairedProvider(NseChartingDataProvider):
         return df
 
 
-# The providers whose exchange the data API can count.
-API_PROVIDERS = (CRDataProvider, BhavcopyDataProvider, NseChartingDataProvider)
+# The providers whose exchange the data API can count, by config name; a subclass comes before its base.
+API_PROVIDERS = {"cr": CRDataProvider, "bhavcopy": BhavcopyDataProvider,
+                 "nse_charting_repaired": NseChartingRepairedProvider, "nse_charting": NseChartingDataProvider}
 
 
 def resolve_provider(static, data_provider=None):
-    """(name, provider) for static.data_provider; a provider passed in is the one it names."""
+    """(name, provider) for static.data_provider. A provider passed in is used as it is, under its own name when it
+    is an API provider, since the name sets the clock its bars are read in."""
     provider_type = static.get("data_provider", "cr")
     if data_provider is None:
         if provider_type == "bhavcopy":
@@ -817,4 +819,7 @@ def resolve_provider(static, data_provider=None):
                 mild_threshold=static.get("price_oscillation_mild", 1.3),
                 min_mild_count=static.get("price_oscillation_min_count", 5),
             )
+    else:
+        provider_type = next((name for name, cls in API_PROVIDERS.items() if isinstance(data_provider, cls)),
+                             provider_type)
     return provider_type, data_provider

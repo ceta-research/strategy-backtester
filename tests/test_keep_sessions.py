@@ -8,7 +8,7 @@ import pytest
 from engine import benchmark, pipeline, run_checks
 from engine.constants import SECONDS_IN_ONE_DAY as DAY
 from engine.data_provider import (BhavcopyDataProvider, CRDataProvider, NseChartingDataProvider,
-                                  NseChartingRepairedProvider)
+                                  NseChartingRepairedProvider, resolve_provider)
 from engine.errors import DataFetchError
 from lib import provenance
 from tests import synth
@@ -247,8 +247,52 @@ def test_a_run_asks_for_the_sessions_of_everything_it_fetched(tmp_path, monkeypa
     cfg["scanner"]["instruments"] = [[{"exchange": "NSE", "symbols": ["SYM1", "SYM2"]}]]
     code, _ = run_main(tmp_path, monkeypatch, cfg)
     static = cfg["static"]
-    assert asked == [(("nse_charting", "NSE", static["start_epoch"] - 30 * DAY, static["end_epoch"]), {})]
+    assert [args for args, _ in asked] == [
+        ("nse_charting", "NSE", static["start_epoch"] - 30 * DAY, static["end_epoch"])]
     assert code == 0
+
+
+def test_the_session_query_uses_the_providers_own_key(monkeypatch):
+    for name in ("CR_API_KEY", "TS_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("lib.cr_client._read_dotenv_key", lambda name: None)
+    keys = []
+
+    def query(self, sql, **kw):
+        keys.append(self.api_key)
+        return parquet_bytes(counts(dict.fromkeys(WEEKS, 2000)))
+    monkeypatch.setattr("lib.cr_client.CetaResearch.query", query)
+    keep(bars(WEEKS, ["S0"]), "cr", CRDataProvider(api_key="mine"), ["S0"])
+    assert keys == ["mine"]
+
+
+@pytest.mark.parametrize("build,name", [
+    (BhavcopyDataProvider, "bhavcopy"), (NseChartingRepairedProvider, "nse_charting_repaired"),
+    (NseChartingDataProvider, "nse_charting"), (CRDataProvider, "cr")])
+def test_a_provider_passed_in_keeps_its_own_clock_whatever_the_config_names(build, name):
+    given = build()
+    assert resolve_provider({}, given) == (name, given)
+    assert resolve_provider({"data_provider": "nse_charting"}, given) == (name, given)
+
+
+def test_a_local_provider_passed_in_goes_by_the_configs_name():
+    given = synth.Provider(bars(WEEKS))
+    assert resolve_provider({"data_provider": "bhavcopy"}, given) == ("bhavcopy", given)
+
+
+def test_a_stray_bar_does_not_hide_a_symbol_benchmarks_split(monkeypatch):
+    monday = SUNDAY + DAY
+    split = pl.DataFrame({"symbol": ["ETF"], "ex_epoch": [monday], "ex_date": ["2024-03-18"], "num": [2.0],
+                          "den": [1.0]})
+
+    def answer(sql, fmt):
+        return parquet_bytes(split if "splits_calendar" in sql else counts({**dict.fromkeys(WEEKS, 2000), SUNDAY: 30}))
+    stub_queries(monkeypatch, answer)
+    price = pl.when(pl.col("date_epoch") < SUNDAY).then(100.0).when(pl.col("date_epoch") == SUNDAY).then(75.0)
+    df = bars(sorted([*WEEKS, SUNDAY]), ["ETF"]).with_columns(price.otherwise(50.0).alias("close"))
+    got = benchmark.Benchmark.fetch("NSE:ETF", "nse_charting", synth.Provider(df), bars(WEEKS), ["NSE"],
+                                    WEEKS[0], WEEKS[-1])
+    assert monday in dict(got.bars) and {c for _, c in got.bars} == {50.0}
 
 
 @pytest.mark.parametrize("held", [True, False])
