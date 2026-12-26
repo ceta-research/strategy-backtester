@@ -425,6 +425,14 @@ def test_a_named_symbol_with_no_prices_ends_the_run(last, market, tmp_path, monk
     assert "TLT" in no_result(US_RUN, tmp_path, monkeypatch, capsys)
 
 
+def test_a_named_symbol_with_only_a_closed_days_bar_ends_the_run(market, tmp_path, monkeypatch, capsys):
+    df = us_market()
+    stray = df.filter((pl.col("symbol") == "TLT") & (pl.col("date_epoch") == epoch("2025-04-17"))).with_columns(
+        pl.lit(epoch("2025-04-18")).cast(pl.Int64).alias("date_epoch"))
+    market(pl.concat([df.filter(pl.col("symbol") != "TLT"), stray]))
+    assert "TLT" in no_result(request(rotation(), "2025-04-14", "2025-05-30"), tmp_path, monkeypatch, capsys)
+
+
 def test_a_mistyped_name_on_a_whole_nse_rule_ends_the_run_after_one_fetch(market, tmp_path, monkeypatch, capsys):
     calls = market(nse_market())
     rule = cash_rule(allocation={"asset": {"id": "gold", "symbol": "GOLDBEE"}})
