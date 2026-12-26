@@ -37,6 +37,8 @@ import requests
 
 DEFAULT_BASE_URL = "https://api.cetaresearch.com/api/v1"
 DEFAULT_POLL_INTERVAL = 5.0  # seconds
+# A query's first waits. They end soon: a key's checks share one limit a minute, and passing it costs 60 s.
+POLL_WAITS = (0.5, 0.5, 1, 1, 1, 1, 2.5, 2.5)
 DEFAULT_TIMEOUT = 300  # seconds
 REQUEST_TIMEOUT = (10, 120)  # connect, read
 MAX_WAIT = 120
@@ -323,6 +325,7 @@ class CetaResearch:
         """Poll task status until completion or timeout."""
         deadline = time.monotonic() + timeout + 30  # extra buffer for poll overhead
         url = f"{self.base_url}/data-explorer/tasks/{task_id}"
+        quick_waits = iter(POLL_WAITS)
         backoff = DEFAULT_POLL_INTERVAL
         failures = 0
         retry = False
@@ -345,6 +348,7 @@ class CetaResearch:
                 if verbose:
                     print(f"  Rate limited on poll, waiting {wait}s...")
                 _sleep_within(wait, deadline)
+                quick_waits = iter(())
                 backoff = min(backoff * 2, 30)
                 continue
             if resp.status_code != 200:
@@ -357,7 +361,7 @@ class CetaResearch:
 
             if verbose:
                 print(f"  Status: {status}...")
-            _sleep_within(backoff, deadline)
+            _sleep_within(next(quick_waits, backoff), deadline)
 
         return {"status": "poll_timeout"}
 

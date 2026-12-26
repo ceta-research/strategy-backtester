@@ -21,3 +21,4 @@ From the repo root: `.venv/bin/python -m pytest tests/test_metrics.py tests/test
 
 - `cr_client` clamps each query's timeout, memory, threads and disk to the key's tier caps, fetched once per client. A larger `cr_api_*` value in a config is cut down with a printed note, and the server rejects values above the caps.
 - Every call on the client's `session` has a default timeout, and a server's wait is capped. Make new calls through that session, not with bare `requests`. A submit that times out raises and is never sent again: the server may have taken it.
+- `_poll` checks a query quickly at first (`POLL_WAITS`), then every 5 s. A key's checks share one limit a minute, 60 by default, and passing it costs a 60 s wait, so don't add quick checks without counting the queries a user runs side by side.
