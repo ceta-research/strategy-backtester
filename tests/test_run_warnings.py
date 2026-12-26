@@ -1,0 +1,364 @@
+"""The warnings a run records (lib/provenance.warn), the API client's part in them, and DataFetchError.
+
+ALARM_AUDIT.md lists the failures behind each code. The generators' codes are in test_signal_warnings.py
+and the price checks' in test_run_checks.py.
+"""
+
+import json
+import os
+import re
+
+import polars as pl
+import pytest
+import requests
+
+from engine import errors
+from engine.data_provider import CRDataProvider, NseChartingDataProvider
+from engine.signals import base, factor_composite, low_pe, trending_value
+from lib import cr_client, provenance
+from lib.cr_client import CetaResearch, CetaResearchError
+from tests.api_stub import parquet_bytes, stub_queries
+from tests.test_hosted import (last_stderr_line, low_pe_on_synthetic_data, run_main, stub_data,  # noqa: F401
+                               stub_http, synthetic_config)
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+@pytest.fixture(autouse=True)
+def no_current_run():
+    provenance._current = None
+    yield
+    provenance._current = None
+
+
+@pytest.fixture
+def current():
+    return provenance.Run({}, "P")
+
+
+# --- the list ------------------------------------------------------------------------------------
+
+def test_a_clean_run_lists_no_warnings(tmp_path, monkeypatch, stub_http):  # noqa: F811
+    code, out = run_main(tmp_path, monkeypatch, synthetic_config())
+    assert code == 0 and json.loads(out.read_text())["provenance"]["warnings"] == []
+
+
+def test_warnings_add_up_and_keep_the_codes_order(current):
+    last, first = provenance.WARNING_CODES[-1], provenance.WARNING_CODES[0]
+    provenance.warn(last)
+    provenance.warn(first, 3)
+    provenance.warn(last, 2)
+    provenance.warn(provenance.WARNING_CODES[1], 0)
+    block = json.loads(json.dumps(current.to_dict()["warnings"]))
+    assert block == [{"code": first, "count": 3}, {"code": last, "count": 3}]
+
+
+def test_a_warning_with_no_run_or_after_its_end_changes_nothing(current):
+    current.finish()
+    provenance.warn("api_retried")
+    assert current.to_dict()["warnings"] == []
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_an_unknown_code_is_refused(running):
+    if running:
+        provenance.Run({}, "P")
+    with pytest.raises(ValueError):
+        provenance.warn("no_such_code")
+
+
+def test_every_code_is_raised_somewhere_and_listed_in_the_audit():
+    source = ""
+    for folder in ("engine", "engine/signals", "lib"):
+        for name in os.listdir(os.path.join(ROOT, folder)):
+            if name.endswith(".py"):
+                with open(os.path.join(ROOT, folder, name)) as f:
+                    source += f.read()
+    with open(os.path.join(ROOT, "ALARM_AUDIT.md")) as f:
+        rows = [line for line in f if line.startswith("| BT-") and "| alarm-now |" in line]
+    audited = {code for row in rows for code in re.findall(r"`([a-z]+(?:_[a-z]+)+)`", row.rsplit("|", 2)[1])}
+    codes = set(provenance.WARNING_CODES)
+    assert len(codes) == len(provenance.WARNING_CODES)
+    assert {c for c in codes if re.search(rf"warn\(\s*[\"']{c}[\"']", source)} == codes
+    assert codes <= audited
+
+
+# --- fetches -------------------------------------------------------------------------------------
+
+def codes(run):
+    return {w["code"]: w["count"] for w in run.to_dict()["warnings"]}
+
+
+def test_a_cut_fetch_and_an_unreadable_one_warn(current):
+    provenance.record_fetch("SELECT * FROM fmp.profile", [{}], 1, "t1", {})
+    provenance.record_fetch("SELECT * FROM fmp.profile", b"not parquet", 1000, "t2", {})
+    provenance.record_fetch("SELECT * FROM fmp.profile", [{}], 10, "t3", {"rowLimitApplied": False})
+    assert codes(current) == {"fetch_truncated": 1, "fetch_unrecorded": 1}
+
+
+def test_a_fetch_its_hook_cant_record_warns_and_still_returns(monkeypatch, current):
+    def broken(*a):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(provenance, "fetch_record", broken)
+    stub_queries(monkeypatch, lambda sql, format: [{"a": 1}])
+    assert CetaResearch().query("SELECT * FROM fmp.profile") == [{"a": 1}]
+    assert codes(current) == {"fetch_unrecorded": 1}
+
+
+def test_a_failing_warning_hook_never_fails_the_query(monkeypatch, current):
+    def broken(*a):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(cr_client, "WARNING_HOOKS", [broken])
+    monkeypatch.setattr(provenance, "fetch_record", broken)
+    stub_queries(monkeypatch, lambda sql, format: [{"a": 1}])
+    assert CetaResearch().query("SELECT * FROM fmp.profile") == [{"a": 1}]
+
+
+# --- the client ----------------------------------------------------------------------------------
+
+class Reply:
+    def __init__(self, status=200, body=None, headers=None):
+        self.status_code, self._body, self.headers = status, body or {}, headers or {}
+        self.text = json.dumps(self._body)
+
+    def json(self):
+        return self._body
+
+
+class Clock:
+    """time as the client sees it: sleeps and slow requests move it, nothing waits."""
+
+    def __init__(self):
+        self.now, self.slept = 1000.0, []
+
+    def time(self):
+        return self.now
+
+    monotonic = time
+
+    def sleep(self, seconds):
+        assert seconds >= 0
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+class Server:
+    """Answers each session call with the next scripted reply; an exception in the script is raised after
+    the request's own read timeout has passed."""
+
+    def __init__(self, clock, replies):
+        self.clock, self.replies, self.calls = clock, list(replies), []
+
+    def request(self, session, method, url, **kwargs):
+        self.calls.append((method.upper(), url, kwargs.get("timeout")))
+        reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        if isinstance(reply, Exception):
+            timeout = kwargs["timeout"]
+            self.clock.now += timeout[1] if isinstance(timeout, tuple) else timeout
+            raise reply
+        return reply
+
+
+@pytest.fixture
+def serve(monkeypatch):
+    """serve(*replies): a client whose session gets those replies, the last one for good."""
+    clock = Clock()
+    monkeypatch.setattr(cr_client, "time", clock)
+    monkeypatch.setattr(CetaResearch, "_tier_limits", lambda self: None)
+
+    def start(*replies):
+        server = Server(clock, replies)
+        monkeypatch.setattr(requests.Session, "request", lambda session, *a, **k: server.request(session, *a, **k))
+        return CetaResearch(api_key="test-only"), server, clock
+    return start
+
+
+TIMED_OUT = requests.exceptions.ReadTimeout("read timed out")
+RESET = requests.exceptions.ConnectionError("Read timed out.")
+ACCEPTED = Reply(202, {"taskId": "t1"})
+DONE = Reply(200, {"status": "completed"})
+
+
+def test_every_session_request_has_a_timeout_and_the_callers_own_wins(serve):
+    client, server, _ = serve(Reply(200, {}))
+    client.session.get("https://example.invalid/a")
+    client.session.post("https://example.invalid/b", json={})
+    client.session.request("DELETE", "https://example.invalid/c")
+    client.session.get("https://example.invalid/d", timeout=7)
+    assert [t for _, _, t in server.calls] == [cr_client.REQUEST_TIMEOUT] * 3 + [7]
+
+
+@pytest.mark.parametrize("header,slept", [
+    ("99999", cr_client.MAX_WAIT), ("7", 7), ("0", 1), ("-5", 1), ("nan", 60), ("inf", 60),
+    ("Wed, 21 Oct 2026 07:28:00 GMT", 60), (None, 60)])
+def test_a_rate_limited_submit_waits_what_it_is_asked_within_the_cap(header, slept, serve, current):
+    headers = {} if header is None else {"Retry-After": header}
+    client, _, clock = serve(Reply(429, headers=headers), ACCEPTED)
+    assert client._submit("SELECT 1") == "t1"
+    assert clock.slept == [slept] and codes(current) == {"api_retried": 1}
+
+
+def test_a_submit_gives_up_without_a_last_wait(serve, current):
+    client, server, clock = serve(Reply(429, headers={"Retry-After": "5"}))
+    with pytest.raises(CetaResearchError):
+        client._submit("SELECT 1")
+    assert len(server.calls) == 5 and clock.slept == [5] * 4 and codes(current) == {"api_retried": 4}
+
+
+@pytest.mark.parametrize("failure", [TIMED_OUT, RESET])
+def test_a_submit_that_times_out_is_never_sent_twice(failure, serve, current):
+    client, server, _ = serve(failure, ACCEPTED)
+    with pytest.raises(requests.exceptions.RequestException):
+        client._submit("SELECT 1")
+    assert len(server.calls) == 1 and codes(current) == {}
+
+
+@pytest.mark.parametrize("failure", [Reply(429), Reply(502), TIMED_OUT, RESET])
+def test_a_poll_retries_and_counts_it(failure, serve, current):
+    client, server, _ = serve(failure, failure, DONE)
+    assert client._poll("t1", timeout=600)["status"] == "completed"
+    assert len(server.calls) == 3 and codes(current) == {"api_retried": 2}
+
+
+def test_a_poll_raises_after_five_failures_in_a_row(serve):
+    client, server, _ = serve(TIMED_OUT)
+    with pytest.raises(CetaResearchError):
+        client._poll("t1", timeout=3000)
+    assert len(server.calls) == 5
+
+
+@pytest.mark.parametrize("reply", [Reply(429, headers={"Retry-After": "100"}), TIMED_OUT, Reply(200, {"status": "running"})])
+def test_a_poll_never_runs_past_its_deadline(reply, serve):
+    client, _, clock = serve(reply)
+    start = clock.now
+    assert client._poll("t1", timeout=60)["status"] == "poll_timeout"
+    assert clock.now - start <= 60 + 30 + 1
+
+
+LINK = Reply(200, {"available": True, "url": "https://example.invalid/file"})
+PREPARING = Reply(200, {"available": False, "retryAfter": 5})
+
+
+@pytest.fixture
+def file_ok(monkeypatch):
+    got = Reply(200, {"ok": True})
+    monkeypatch.setattr(cr_client.requests, "get", lambda url, timeout: got)
+    return got
+
+
+@pytest.mark.parametrize("failure", [Reply(503), TIMED_OUT, RESET])
+def test_a_download_link_retries_and_counts_it(failure, serve, current, file_ok):
+    client, server, _ = serve(failure, LINK)
+    assert client._fetch_with_retry("https://example.invalid/x", "parquet") is file_ok
+    assert len(server.calls) == 2 and codes(current) == {"api_retried": 1}
+
+
+def test_waiting_for_a_file_being_prepared_is_no_retry(serve, current, file_ok):
+    client, _, clock = serve(PREPARING, Reply(200, {"available": False, "retryAfter": 99999}), LINK)
+    assert client._fetch_with_retry("https://example.invalid/x", "json") is file_ok
+    assert clock.slept == [5, cr_client.MAX_WAIT] and codes(current) == {}
+
+
+@pytest.mark.parametrize("reply", [PREPARING, TIMED_OUT, Reply(503)])
+def test_a_download_gives_up_within_its_budget(reply, serve):
+    client, server, clock = serve(reply)
+    start = clock.now
+    with pytest.raises(CetaResearchError):
+        client._fetch_with_retry("https://example.invalid/x", "json")
+    assert len(server.calls) <= 20 and clock.now - start <= cr_client.DOWNLOAD_BUDGET + 1
+
+
+# --- DataFetchError ------------------------------------------------------------------------------
+
+def test_reading_names_the_failure_on_one_line():
+    with pytest.raises(errors.DataFetchError) as e:
+        with errors.reading("the price query"):
+            raise CetaResearchError("Poll failed (500): " + "x" * 400 + "\nsecond line")
+    assert str(e.value).startswith("the price query failed (CetaResearchError: Poll failed (500): xxx")
+    assert "\n" not in str(e.value) and len(str(e.value)) < 200
+    assert isinstance(e.value.__cause__, CetaResearchError)
+
+
+def test_reading_passes_a_fetch_error_and_an_interrupt_through():
+    for raised in (errors.DataFetchError("no rows"), KeyboardInterrupt()):
+        with pytest.raises(type(raised)) as e:
+            with errors.reading("the price query"):
+                raise raised
+        assert e.value is raised
+
+
+def test_reading_catches_a_polars_panic():
+    with pytest.raises(errors.DataFetchError):
+        with errors.reading("the price query"):
+            raise pl.exceptions.PanicException("boom")
+
+
+def test_there_is_one_fetch_error():
+    assert base.DataFetchError is errors.DataFetchError is factor_composite.DataFetchError
+
+
+@pytest.mark.parametrize("provider", [CRDataProvider, NseChartingDataProvider])
+@pytest.mark.parametrize("answer", [CetaResearchError("Submit failed (403): forbidden"), TIMED_OUT, b"garbage",
+                                    parquet_bytes(pl.DataFrame({"other": [1]}))],
+                         ids=["client", "timeout", "garbage", "columns"])
+def test_a_provider_that_cant_read_prices_raises_a_fetch_error(provider, answer, monkeypatch):
+    def answers(sql, format):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    stub_queries(monkeypatch, answers)
+    source = provider(format="parquet") if provider is CRDataProvider else provider()
+    with pytest.raises(errors.DataFetchError, match=r"^the price query failed \("):
+        source.fetch_ohlcv(["NSE"], None, 1577836800, 1582934400, 0)
+
+
+FUNDAMENTALS = [low_pe.fetch_pe_fundamentals, trending_value.fetch_quality_growth_data,
+                factor_composite.fetch_fundamentals]
+
+
+@pytest.mark.parametrize("fetch", FUNDAMENTALS)
+@pytest.mark.parametrize("data", [b"", parquet_bytes(pl.DataFrame(schema={"symbol": pl.Utf8}))], ids=["bytes", "rows"])
+def test_fundamentals_with_no_rows_are_a_fetch_error(fetch, data, monkeypatch):
+    stub_queries(monkeypatch, lambda sql, format: data)
+    with pytest.raises(errors.DataFetchError, match="^the fundamentals query returned no rows$"):
+        fetch(["NSE"])
+
+
+@pytest.mark.parametrize("fetch", FUNDAMENTALS)
+def test_fundamentals_with_other_columns_are_a_fetch_error(fetch, monkeypatch):
+    stub_queries(monkeypatch, lambda sql, format: parquet_bytes(pl.DataFrame({"other": [1]})))
+    with pytest.raises(errors.DataFetchError, match=r"^the fundamentals query failed \("):
+        fetch(["NSE"])
+
+
+def prices_fail(monkeypatch):
+    def answers(sql, format):
+        raise CetaResearchError("Submit failed (403): forbidden")
+    stub_queries(monkeypatch, answers)
+
+
+def test_a_hosted_run_that_cant_read_prices_ends_with_the_error_name(tmp_path, monkeypatch, capsys):
+    prices_fail(monkeypatch)
+    code, out = run_main(tmp_path, monkeypatch, synthetic_config())
+    assert code == 1 and not out.exists()
+    assert last_stderr_line(capsys) == ("DataFetchError: the price query failed "
+                                        "(CetaResearchError: Submit failed (403): forbidden)")
+
+
+def test_a_local_run_that_cant_read_prices_still_raises(tmp_path, monkeypatch):
+    prices_fail(monkeypatch)
+    with pytest.raises(errors.DataFetchError):
+        run_main(tmp_path, monkeypatch, synthetic_config(), is_hosted=False)
+
+
+def test_a_hosted_run_with_no_result_prints_its_warnings_before_the_reason(tmp_path, monkeypatch, capsys,
+                                                                            stub_data):  # noqa: F811
+    cfg = low_pe_on_synthetic_data(stub_data)
+    late = pl.DataFrame({"symbol": ["SYM0.NS"], "period_epoch": [4_000_000_000], "roe": [0.2], "market_cap": [2e10],
+                         "pe_ratio": [5.0], "de_ratio": [0.5]})
+    stub_queries(monkeypatch, lambda sql, format: parquet_bytes(late))
+    code, out = run_main(tmp_path, monkeypatch, cfg)
+    lines = capsys.readouterr().err.strip().splitlines()
+    assert code == 1 and not out.exists()
+    assert lines[-1] == "NoResultError: the strategy generated no orders for this data and config"
+    assert re.fullmatch(r"RunWarnings: (?:[a-z_]+=\d+ )*fundamentals_uncovered=1(?: [a-z_]+=\d+)*", lines[-2])
