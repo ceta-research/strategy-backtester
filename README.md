@@ -56,7 +56,7 @@ docs/               Development guide and output schema
 
 To try a signal offline, [package a Python function and run it on as-of inputs](templates/python_signal/README.md). The example returns typed target weights and needs no API key.
 
-See the [engine strategy guide](docs/ENGINE_STRATEGY_GUIDE.md) to add a signal generator. The [backtest guide](docs/BACKTEST_GUIDE.md) covers execution rules and result formats.
+See the [engine strategy guide](docs/ENGINE_STRATEGY_GUIDE.md) to add a signal generator. The [backtest guide](docs/BACKTEST_GUIDE.md) covers execution rules and result formats. To run a strategy written as a JSON rule instead of Python, see [strategy rules](docs/STRATEGY_RULES.md).
 
 ## Local parquet runs
 

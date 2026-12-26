@@ -18,8 +18,11 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import polars as pl
+import pytest
 
-from engine.data_provider import remove_price_oscillations
+from engine.data_provider import (CRDataProvider, NseChartingDataProvider, NseChartingRepairedProvider,
+                                  remove_price_oscillations)
+from tests.api_stub import parquet_bytes, stub_queries
 
 
 def _build_oscillating_df(n_symbols: int = 2, n_days: int = 20) -> pl.DataFrame:
@@ -160,6 +163,25 @@ class TestSignalsRespectStartEpoch(unittest.TestCase):
                          f"Signal files missing start_epoch handling: "
                          f"{missing}. Each must filter to avoid emitting "
                          f"orders in the prefetch window.")
+
+
+@pytest.mark.parametrize("provider,suffix", [
+    (CRDataProvider, ".NS"), (NseChartingDataProvider, ""), (NseChartingRepairedProvider, "")])
+def test_a_caller_can_keep_the_bars_the_filter_drops(provider, suffix, monkeypatch):
+    """Five 60% jumps that revert: under the 2x at which the repaired provider's own repairs drop a bar."""
+    first, prices = 1577836800, [160.0 if d in (3, 6, 9, 12, 15) else 100.0 for d in range(20)]
+    raw = pl.DataFrame({"symbol": "BAD0" + suffix, "date_epoch": [first + d * 86400 for d in range(20)],
+                        **{c: prices for c in ("open", "high", "low", "close", "average_price", "volume")}})
+    splits = pl.DataFrame({"symbol": ["OTHER"], "ex_epoch": [1578268800], "ex_date": ["2020-01-06"], "num": [2.0],
+                           "den": [1.0]})
+
+    def answer(sql, fmt):
+        rows = splits if "splits_calendar" in sql else raw
+        return parquet_bytes(rows) if fmt == "parquet" else rows.to_dicts()
+    stub_queries(monkeypatch, answer)
+    window = {"start_epoch": first, "end_epoch": first + 19 * 86400, "prefetch_days": 0}
+    assert provider().fetch_ohlcv(["NSE"], **window).height < 20
+    assert provider().fetch_ohlcv(["NSE"], **window, drop_bad_bars=False).height == 20
 
 
 if __name__ == "__main__":

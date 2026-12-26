@@ -14,7 +14,7 @@ import os
 import re
 
 from engine.config_loader import (EXCHANGE, SWEEP_SECTIONS, SYMBOL, UNREAD_STATIC, ConfigError, build_config,
-                                  combinations, is_number, sections)
+                                  combinations, is_number, param_name, sections)
 
 STRATEGIES = ("eod_breakout", "eod_technical", "factor_composite", "low_pe", "momentum_cascade",
               "quality_dip_tiered", "trending_value")
@@ -24,7 +24,6 @@ STATIC = ("benchmark", "data_granularity", "data_provider", "end_epoch", "prefet
 MAX_COMBINATIONS = 100  # the platform catalog's default cap
 SECTIONS = ("static", *SWEEP_SECTIONS)
 
-_PARAM_NAME = re.compile(r"[a-z_][a-z0-9_]{0,63}")
 _PLAIN = re.compile(r"[A-Za-z0-9_.:&+-]{0,64}")
 _SYMBOL = re.compile(SYMBOL)
 _EXCHANGE = re.compile(EXCHANGE)
@@ -44,9 +43,13 @@ def check(raw):
     (config_loader.validate_config) included."""
     if not isinstance(raw, dict):
         raise ConfigError("", "an object with sections " + ", ".join(SECTIONS))
+    if isinstance(raw.get("static"), dict) and raw["static"].get("strategy_type") == "strategy_rule":
+        from engine.rule_pipeline import check_request
+        check_request(raw)
+        return
     for sec in sorted(raw, key=str):
         if sec not in SECTIONS:
-            raise ConfigError(_name(sec), "one of " + ", ".join(SECTIONS))
+            raise ConfigError(param_name(sec), "one of " + ", ".join(SECTIONS))
         if not isinstance(raw[sec], dict):
             raise ConfigError(sec, "an object of params")
     static = raw.get("static", {})
@@ -57,22 +60,17 @@ def check(raw):
     static_defaults = {**UNREAD_STATIC, **defaults["static"]}
     for key in sorted(static, key=str):
         if key not in STATIC:
-            raise ConfigError(f"static.{_name(key)}", "one of " + ", ".join(STATIC))
+            raise ConfigError(f"static.{param_name(key)}", "one of " + ", ".join(STATIC))
         _check_value(f"static.{key}", static[key], static_defaults[key])
     for sec in SWEEP_SECTIONS:
         for key in sorted(raw.get(sec, {}), key=str):
             if key not in defaults[sec]:
-                raise ConfigError(f"{sec}.{_name(key)}", "a param this strategy reads")
+                raise ConfigError(f"{sec}.{param_name(key)}", "a param this strategy reads")
             _check_sweep(f"{sec}.{key}", raw[sec][key], defaults[sec][key])
     if static.get("data_provider", defaults["static"]["data_provider"]) not in PROVIDERS:
         raise ConfigError("static.data_provider", "one of " + ", ".join(PROVIDERS))
     if combinations(build_config(raw)) > MAX_COMBINATIONS:
         raise ConfigError("", _OVER_CAP)
-
-
-def _name(key):
-    """key when it reads as a param name; a stand-in otherwise, so a refusal never repeats input."""
-    return key if isinstance(key, str) and _PARAM_NAME.fullmatch(key) else "<unknown key>"
 
 
 def _check_sweep(field, value, default):

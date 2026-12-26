@@ -91,6 +91,9 @@ def main():
     if strategy_type == "intraday":
         from engine.intraday_pipeline import run_intraday_pipeline
         sweep = run_intraday_pipeline(config_path)
+    elif strategy_type == "strategy_rule":
+        from engine.rule_pipeline import run_rule_pipeline
+        sweep = run_rule_pipeline(config_path)
     else:
         sweep = run_pipeline(config_path)
 

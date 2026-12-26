@@ -347,7 +347,8 @@ class CRDataProvider:
     # "US" is a macro exchange that expands to NASDAQ+NYSE+AMEX
     US_EXCHANGES = {"NASDAQ", "NYSE", "AMEX", "US"}
 
-    def fetch_ohlcv(self, exchanges, symbols=None, start_epoch=None, end_epoch=None, prefetch_days=400):
+    def fetch_ohlcv(self, exchanges, symbols=None, start_epoch=None, end_epoch=None, prefetch_days=400,
+                    drop_bad_bars=True):
         """Fetch OHLCV data from fmp.stock_eod.
 
         CRITICAL: Fetches from (start_epoch - prefetch_days * 86400) through end_epoch.
@@ -364,6 +365,8 @@ class CRDataProvider:
             start_epoch: simulation start epoch
             end_epoch: simulation end epoch
             prefetch_days: number of days to prefetch before start_epoch
+            drop_bad_bars: False keeps the bars remove_price_oscillations drops. It reads later
+                closes, so a caller that must not look ahead turns it off.
 
         Returns:
             pl.DataFrame with columns: date_epoch, open, high, low, close, average_price,
@@ -500,13 +503,14 @@ class CRDataProvider:
         df = _parse_fmp_symbols_polars(df, self.EXCHANGE_SUFFIX)
 
         df = one_bar_a_day(cast_ohlcv_dtypes(df))
-        df = remove_price_oscillations(
-            df, price_col="close",
-            spike_threshold=self._spike_threshold,
-            mild_threshold=self._mild_threshold,
-            min_mild_count=self._min_mild_count,
-            verbose=True,
-        )
+        if drop_bad_bars:
+            df = remove_price_oscillations(
+                df, price_col="close",
+                spike_threshold=self._spike_threshold,
+                mild_threshold=self._mild_threshold,
+                min_mild_count=self._min_mild_count,
+                verbose=True,
+            )
 
         print(f"  Fetched {df.height} rows, {df['instrument'].n_unique()} instruments")
         return df
@@ -674,7 +678,8 @@ class NseChartingDataProvider:
     def __init__(self, api_key=None):
         self.client = CetaResearch(api_key=api_key)
 
-    def fetch_ohlcv(self, exchanges, symbols=None, start_epoch=None, end_epoch=None, prefetch_days=400):
+    def fetch_ohlcv(self, exchanges, symbols=None, start_epoch=None, end_epoch=None, prefetch_days=400,
+                    drop_bad_bars=True):
         """Fetch OHLCV from nse.nse_charting_day.
 
         Two-pass: first find qualifying symbols, then fetch OHLCV.
@@ -724,7 +729,8 @@ class NseChartingDataProvider:
         ])
 
         # Apply oscillation filter (same as CRDataProvider)
-        df = remove_price_oscillations(df)
+        if drop_bad_bars:
+            df = remove_price_oscillations(df)
 
         df = df.sort(["instrument", "date_epoch"])
 
@@ -747,7 +753,8 @@ class NseChartingRepairedProvider(NseChartingDataProvider):
         super().__init__(api_key=api_key)
         self.info = None
 
-    def fetch_ohlcv(self, exchanges, symbols=None, start_epoch=None, end_epoch=None, prefetch_days=400):
+    def fetch_ohlcv(self, exchanges, symbols=None, start_epoch=None, end_epoch=None, prefetch_days=400,
+                    drop_bad_bars=True):
         from engine import charting_repairs as R
 
         fetch_start = start_epoch - (prefetch_days * SECONDS_IN_ONE_DAY)
@@ -781,7 +788,33 @@ class NseChartingRepairedProvider(NseChartingDataProvider):
             pl.lit("NSE").alias("exchange"),
             (pl.lit("NSE:") + pl.col("symbol")).alias("instrument"),
         ])
-        df = remove_price_oscillations(df)
+        if drop_bad_bars:
+            df = remove_price_oscillations(df)
         df = df.sort(["instrument", "date_epoch"])
         print(f"  Fetched {df.height} rows, {df['instrument'].n_unique()} instruments (nse_charting_day, repaired)")
         return df
+
+
+def resolve_provider(static, data_provider=None):
+    """(name, provider) for static.data_provider; a provider passed in is the one it names."""
+    provider_type = static.get("data_provider", "cr")
+    if data_provider is None:
+        if provider_type == "bhavcopy":
+            data_provider = BhavcopyDataProvider()
+        elif provider_type == "nse_charting":
+            data_provider = NseChartingDataProvider()
+        elif provider_type == "nse_charting_repaired":
+            data_provider = NseChartingRepairedProvider()
+        else:
+            provider_type = "cr"
+            data_provider = CRDataProvider(
+                format="parquet",
+                timeout=static.get("cr_api_timeout", 600),
+                memory_mb=static.get("cr_api_memory_mb", 16384),
+                threads=static.get("cr_api_threads", 6),
+                disk_mb=static.get("cr_api_disk_mb", 40960),
+                spike_threshold=static.get("price_oscillation_spike", 2.0),
+                mild_threshold=static.get("price_oscillation_mild", 1.3),
+                min_mild_count=static.get("price_oscillation_min_count", 5),
+            )
+    return provider_type, data_provider
