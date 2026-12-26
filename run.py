@@ -12,6 +12,7 @@ from engine import hosted
 from engine.config_loader import read_config
 from engine.errors import DataFetchError
 from engine.pipeline import run_pipeline
+from engine.python_signal import SignalError
 
 
 def fail(kind, reason, code, warnings=()):
@@ -21,6 +22,8 @@ def fail(kind, reason, code, warnings=()):
         counts = " ".join(f"{w['code']}={w['count']}" for w in warnings)
         print(f"RunWarnings: {counts}", file=sys.stderr)
     print(f"{kind}: {reason}", file=sys.stderr, flush=True)
+    # Python can still warn as it exits, about a user's unawaited coroutine say. That goes to stdout.
+    os.dup2(1, 2)
     sys.exit(code)
 
 
@@ -99,12 +102,15 @@ def main():
         elif strategy_type == "strategy_rule":
             from engine.rule_pipeline import run_rule_pipeline
             sweep = run_rule_pipeline(config_path)
+        elif strategy_type == "python_package":
+            from engine.python_pipeline import run_python_pipeline
+            sweep = run_python_pipeline(config_path)
         else:
             sweep = run_pipeline(config_path)
-    except DataFetchError as e:
+    except (DataFetchError, SignalError) as e:
         if not is_hosted:
             raise
-        fail("DataFetchError", e, 1, e.run_warnings)
+        fail(type(e).__name__, e, 1, e.run_warnings)
 
     if not sweep.configs:
         if is_hosted:

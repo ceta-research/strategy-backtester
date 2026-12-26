@@ -5,6 +5,8 @@ from itertools import groupby
 from engine.calendar import session_date_for_epoch
 from engine.strategy_rule import WEEKDAYS
 
+HISTORY_DAYS = 120  # a quarter and some, so the period a window starts in is seen whole
+
 
 def _period(day, frequency):
     if frequency == "weekly":

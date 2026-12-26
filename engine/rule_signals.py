@@ -4,6 +4,7 @@ import math
 
 import polars as pl
 
+from engine.rule_schedule import HISTORY_DAYS
 from engine.strategy_rule import amount, nodes, operands
 from lib.equity_curve import Frequency
 
@@ -33,7 +34,7 @@ def needed(rule, params):
 
 
 def history_days(needed):
-    """Allow a quarter for scheduling and extra warm-up for exponentially weighted signals."""
+    """At least what the schedule needs, with extra warm-up for exponentially weighted signals."""
     bars = 0
     for indicator, n in needed.values():
         if indicator == "ema":
@@ -43,7 +44,7 @@ def history_days(needed):
         else:
             length = (n or 1) + (indicator in ("volatility", "total_return"))
         bars = max(bars, length)
-    return max(120, math.ceil(bars * 365 / 240))
+    return max(HISTORY_DAYS, math.ceil(bars * 365 / 240))
 
 
 def _seeded_mean(values, n, alpha):

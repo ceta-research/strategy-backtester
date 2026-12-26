@@ -17,7 +17,8 @@ IMPORTS = "from scripts.strategy_artifact import AsOfInputs, Observation, Target
 
 
 def cli(*args):
-    return subprocess.run([sys.executable, "scripts/run_signal.py", *args], cwd=ROOT,
+    """-S hides installed packages: the tool needs the standard library alone."""
+    return subprocess.run([sys.executable, "-S", "scripts/run_signal.py", *args], cwd=ROOT,
                           text=True, capture_output=True)
 
 

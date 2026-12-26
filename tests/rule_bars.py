@@ -48,6 +48,18 @@ def closes(symbol, values, first="2025-01-01", exchange="NSE"):
     return frame({symbol: [(at, v, v) for at, v in zip(weekdays(first, len(values)), values)]}, exchange)
 
 
+def tripled_after(df, cut):
+    """The same bars with every price after the cut tripled."""
+    late = pl.when(pl.col("date_epoch") > cut).then(3.0).otherwise(1.0)
+    return df.with_columns([(pl.col(c) * late).alias(c) for c in ("open", "high", "low", "close", "average_price")])
+
+
+def guide_request(name):
+    """The first JSON request in a guide under docs/."""
+    guide = (Path(__file__).resolve().parents[1] / "docs" / name).read_text()
+    return json.loads(guide.split("```json\n")[1].split("```")[0])
+
+
 def example(name):
     return json.loads((RULES / f"{name}.json").read_text())
 
