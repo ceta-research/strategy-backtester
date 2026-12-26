@@ -216,6 +216,17 @@ class TestTopPerformerSparseEntries(unittest.TestCase):
         self.assertEqual(out["instrument"].to_list()[2:], ["NSE:B", "NSE:A"])
         self.assertEqual(out["rank"].to_list(), [None, None, 1.0, 2.0])
 
+    def test_a_late_first_previous_rank_does_not_crash(self):
+        """Polars reads types from the first 100 rows, and here all of those have a null rank."""
+        rows = [{"instrument": "NSE:A", "entry_epoch": BASE_EPOCH + d * SECONDS_IN_ONE_DAY,
+                 "exit_epoch": BASE_EPOCH + (d + 1) * SECONDS_IN_ONE_DAY,
+                 "entry_price": 100.0, "exit_price": 101.0, "rank": None} for d in range(101)]
+        rows.append({**rows[-1], "instrument": "NSE:B", "rank": 1.5})
+        orders = pl.DataFrame(rows, schema_overrides={"rank": pl.Float64}, infer_schema_length=None)
+        out = sort_orders_by_top_performer(orders, {}, 30)
+        self.assertEqual(out.filter(pl.col("instrument") == "NSE:B")["previous_rank"].to_list(), [1.5])
+        self.assertEqual(out.height, 102)
+
 
 # ── P3.7: scanner price_threshold is per-bar ─────────────────────────────
 
