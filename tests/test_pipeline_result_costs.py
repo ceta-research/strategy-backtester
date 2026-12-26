@@ -136,8 +136,13 @@ def test_the_reported_rate_is_the_configs_without_float_noise(rate, bps, tmp_pat
     assert run.sweep.meta["slippage_bps"] == run.result["strategy"]["slippage_bps"] == bps
 
 
-@pytest.mark.parametrize("text", ["5e-05", "null", "true", ".nan", ".inf", "[0.001]"])
-def test_a_rate_that_is_no_number_is_refused_before_the_fetch(text, tmp_path):
+class NoFetch:
+    def fetch_ohlcv(self, **_):
+        raise AssertionError("the run fetched prices")
+
+
+@pytest.mark.parametrize("text", ["5e-05", "null", "true", ".nan", ".inf", "[0.001]", "5", "-1", "1.0e+308"])
+def test_a_rate_that_is_no_fraction_is_refused_before_the_fetch(text, tmp_path):
     path, _ = config_file(tmp_path, slippage_rate=yaml.safe_load(text))
     with pytest.raises(ConfigError, match=r"^static\.slippage_rate: "):
-        pipeline.run_pipeline(path, data_provider=None)
+        pipeline.run_pipeline(path, data_provider=NoFetch())
