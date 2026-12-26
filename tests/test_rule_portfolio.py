@@ -46,11 +46,13 @@ def leg(day, *nodes):
 
 def test_a_hand_worked_account_at_the_close():
     """Day 0 wants 50 A and 100 B, 10,150 with costs, so both shrink by 10,000/10,150 to 49 and 98 (9,947).
-    Day 2 is worth 53 + 5,880 + 3,920 = 9,853, a quarter of which is 20 A at 120."""
+    Day 2 is worth 53 + 5,880 + 3,920 = 9,853, a quarter of which is 20 A at 120. The last day marks them at
+    9,942, and selling them costs 39."""
     account = run([(0, hold(A=0.5, B=0.5)), (2, hold(A=0.25))],
                   {"A": [100, 110, 120, 130], "B": [50, 50, 40, 40]})
     assert [at for at, _ in account.curve] == DAYS
-    assert [v for _, v in account.curve] == [pytest.approx(v) for v in (9853.0, 10343.0, 9742.0, 9942.0)]
+    assert [v for _, v in account.curve] == [pytest.approx(v) for v in (9853.0, 10343.0, 9742.0, 9942.0 - 39)]
+    assert account.cash[-1] == account.curve[-1][1]
     rows = [(t["symbol"], t["entry_epoch"], t["exit_epoch"], t["entry_price"], t["exit_price"], t["quantity"],
              t["exit_reason"]) for t in account.trades]
     assert rows == [("A", DAYS[0], DAYS[2], 100, 120, 29, "rebalance"),
@@ -64,16 +66,16 @@ def test_net_trade_results_add_up_to_the_accounts_change():
     account = run([(0, hold(A=0.5, B=0.5)), (1, hold(A=0.9)), (2, hold(A=0.3, B=0.6))],
                   {"A": [100, 110, 95, 130], "B": [50, 47, 40, 44]})
     net = sum((t["exit_price"] - t["entry_price"]) * t["quantity"] - t["charges"] - t["slippage"] for t in account.trades)
-    last = [t for t in account.trades if t["exit_reason"] == "end_of_sim"]
-    closing = sum(t["exit_price"] * t["quantity"] * 0.015 for t in last)  # the curve marks, it doesn't sell
-    assert account.curve[-1][1] - closing == pytest.approx(10_000 + net)
+    assert "end_of_sim" in {t["exit_reason"] for t in account.trades}
+    assert account.curve[-1][1] == pytest.approx(10_000 + net)
 
 
 def test_the_next_open_fills_there_and_a_decision_on_the_last_session_does_not():
     prices = {"A": [(1, 100), (50, 60), (70, 80), (90, 95)]}
     account = run([(0, hold(A=0.5)), (3, hold(A=0.1))], prices, execution="next_open")
-    # Day 1 opens at 50: half of 10,000 is 100 shares for 5,075.
-    assert [v for _, v in account.curve] == [pytest.approx(v) for v in (10_000, 4925 + 6000, 4925 + 8000, 4925 + 9500)]
+    # Day 1 opens at 50: half of 10,000 is 100 shares for 5,075. The final sale of 9,500 costs 142.5.
+    assert [v for _, v in account.curve] == [
+        pytest.approx(v) for v in (10_000, 4925 + 6000, 4925 + 8000, 4925 + 9500 - 142.5)]
     assert [(t["entry_epoch"], t["entry_price"], t["quantity"], t["exit_price"]) for t in account.trades] == [
         (DAYS[1], 50, 100, 95)]
     assert account.trades[0]["rule"] == {"entry": leg(0, "root"), "exit": None}
@@ -122,6 +124,11 @@ def test_an_undecided_rebalance_keeps_the_holdings():
 def test_an_all_cash_rule_stays_flat():
     account = run([(0, hold())], {})
     assert account.trades == [] and [v for _, v in account.curve] == [10_000] * 4
+
+
+def test_no_sessions_give_an_empty_account():
+    account = simulate([], {}, [], exchange="NSE", execution="close", capital=10_000, profile=Profile())
+    assert (account.curve, account.cash, account.trades) == ([], [], [])
 
 
 # --- cash ----------------------------------------------------------------------------------------
@@ -210,7 +217,7 @@ def test_a_later_rebalance_replaces_a_waiting_sale():
 
 def test_a_missing_bar_is_valued_at_the_last_close():
     account = run([(0, hold(A=0.5))], {"A": [100, 120, None, None]})
-    assert [v for _, v in account.curve] == [pytest.approx(v) for v in (9925, 10_925, 10_925, 10_925)]
+    assert [v for _, v in account.curve] == [pytest.approx(v) for v in (9925, 10_925, 10_925, 10_925 - 90)]
     assert account.trades[0]["exit_price"] == 120
 
 

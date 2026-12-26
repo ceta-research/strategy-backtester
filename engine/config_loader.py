@@ -45,7 +45,7 @@ BENCHMARK_WANT = "an empty string, or a reference such as INDEX:NSEI or NSE:NIFT
 
 class ConfigError(ValueError):
     """A config value the engine refuses: the field's path ("" for the whole config) and what it
-    takes there. It never holds a value that was sent."""
+    takes there. It never holds a value that was sent, except what names the fault in a Python package."""
 
     def __init__(self, field, want):
         super().__init__(f"{field}: {want}" if field else want)

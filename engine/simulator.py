@@ -518,13 +518,13 @@ def process(context, df_orders, epoch_wise_instrument_stats, current_snapshot, s
                 "margin_available": margin_available,
             }
             day_wise_log.append(day_summary)
-            # NOTE: day_wise_positions captures the open-positions snapshot taken
-            # DURING the main MTM loop (before the end-of-sim close block below).
-            # As a result, day_wise_positions[end_epoch] may show positions that
-            # snapshot["current_positions"] reports as empty after the function
-            # returns (the force-close ran between the two). Consumers that
-            # want the final state should read snapshot["current_positions"],
-            # not day_wise_positions[end_epoch].
+            # NOTE: day_wise_positions records the positions held at each
+            # market close, before any end-of-run liquidation.
+            # The last day_wise_log point shows the settled account on the
+            # last market date, including sales after that day's mark.
+            # day_wise_positions still shows the positions held at that mark.
+            # For the positions remaining after settlement, read
+            # snapshot["current_positions"].
             day_wise_positions[simulation_date_epoch] = copy.deepcopy(current_positions)
 
     # ── End-of-simulation policy: close any remaining open positions ─────
@@ -588,7 +588,12 @@ def process(context, df_orders, epoch_wise_instrument_stats, current_snapshot, s
                 del positions[order_id]
             if not positions:
                 del current_positions[instrument]
-        current_position_value = 0
+
+    # Include all sales after the last mark and their costs in the final balance.
+    current_position_value = 0
+    if day_wise_log:
+        day_wise_log[-1]["invested_value"] = 0
+        day_wise_log[-1]["margin_available"] = margin_available
 
     # Update snapshot
     current_snapshot["margin_available"] = margin_available

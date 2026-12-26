@@ -89,6 +89,7 @@ def _initial_meta(a, spec, typ):
         "engine_head": harness.git("rev-parse", "HEAD"),
         "engine_dirty": harness.git("status", "--porcelain", *harness.ENGINE_PATHS),
         "engine_trees": harness.engine_trees(),
+        "curve_settled": True,  # the curve ends after the end-of-run close; saved runs without this end before it
         "python": platform.python_version(), "polars": pl.__version__,
         "pythonhashseed": os.environ.get("PYTHONHASHSEED"),
         "orders_vs_ref": _orders_ref(a.compare_orders) if a.compare_orders else None,

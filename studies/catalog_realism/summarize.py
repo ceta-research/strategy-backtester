@@ -77,14 +77,14 @@ def _sell_cost(t):
                              which_side="SELL_SIDE") + value * SLIPPAGE_RATE
 
 
-def slippage_identity(res):
-    """Σ trade net P&L against the equity curve. The curve's last point is logged before the end-of-run
-    force-close, so those trades' sell charges and slippage are the expected gap; anything else is not."""
+def slippage_identity(res, settled):
+    """Σ trade net P&L against the equity curve. When the curve's last point isn't settled, it was logged before the
+    end-of-run force-close, so those trades' sell charges and slippage are the expected gap; anything else is not."""
     d = res["detailed"][0]
     trades = d["trades"]
     eos = [t for t in trades if t.get("exit_reason") == "end_of_sim"]
-    gap = sum(t["net_pnl"] for t in trades) - (d["equity_curve"][-1]["value"] - res["meta"]["capital"]
-                                               - sum(map(_sell_cost, eos)))
+    outside = 0 if settled else sum(map(_sell_cost, eos))
+    gap = sum(t["net_pnl"] for t in trades) - (d["equity_curve"][-1]["value"] - res["meta"]["capital"] - outside)
     tol = 0.01 * (len(trades) + 1)
     return {"ok": abs(gap) <= tol, "gap": round(gap, 4), "tolerance": round(tol, 2), "end_of_sim_trades": len(eos)}
 
@@ -206,7 +206,7 @@ def _rows_and_checks(strategy, arm_runs, slip_ref):
             continue
         if arm != "G1A":
             rows[arm] = metrics(run["result"])
-        checks[arm] = {"identity": slippage_identity(run["result"]), "gate": m.get("gate"),
+        checks[arm] = {"identity": slippage_identity(run["result"], m.get("curve_settled", False)), "gate": m.get("gate"),
                        "orders_vs": orders_vs(m.get("orders_vs")),
                        "orders_vs_ref": m.get("orders_vs_ref"),
                        "order_counts": m.get("order_counts"), "keys_ok": m.get("keys_ok"),
