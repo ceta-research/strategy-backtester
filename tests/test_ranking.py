@@ -25,6 +25,7 @@ from engine.ranking import (
     calculate_daywise_instrument_score,
     sort_orders_by_highest_avg_txn,
     sort_orders_by_highest_gainer,
+    sort_orders_by_top_performer,
 )
 from engine.scanner import process as scanner_process
 from engine.constants import SECONDS_IN_ONE_DAY
@@ -182,6 +183,49 @@ class TestRemoveOverlappingDeterministic(unittest.TestCase):
                          "identical output across runs. If this fails, "
                          "group_by ordering in remove_overlapping_orders "
                          "is non-deterministic.")
+
+
+# ── top_performer with entries further apart than the window ─────────────
+
+class TestTopPerformerSparseEntries(unittest.TestCase):
+    """A quarterly strategy on a 30-day window has no earlier order to score."""
+
+    def _quarterly_orders(self):
+        later = BASE_EPOCH + 92 * SECONDS_IN_ONE_DAY
+        return pl.DataFrame([
+            {"instrument": inst, "entry_epoch": entry, "exit_epoch": entry + 91 * SECONDS_IN_ONE_DAY,
+             "entry_price": 100.0, "exit_price": exit_price}
+            for entry in (BASE_EPOCH, later)
+            for inst, exit_price in (("NSE:A", 105.0), ("NSE:B", 120.0))
+        ])
+
+    def test_no_scores_leaves_every_order_unranked(self):
+        orders = self._quarterly_orders()
+        out = sort_orders_by_top_performer(orders, {}, 30)
+        self.assertEqual(out.select(orders.columns).sort(["entry_epoch", "instrument"]).rows(), orders.rows())
+        self.assertEqual(out["rank"].to_list(), [None] * 4)
+        self.assertEqual(out["score"].to_list(), [None] * 4)
+
+    def test_no_scores_falls_back_to_the_previous_rank(self):
+        orders = self._quarterly_orders().with_columns(pl.Series("rank", [2.0, 1.0, 2.0, 1.0]))
+        out = sort_orders_by_top_performer(orders, {}, 30)
+        self.assertEqual(out["instrument"].to_list(), ["NSE:B", "NSE:A"] * 2)
+
+    def test_a_window_over_the_gap_ranks_by_realized_profit(self):
+        out = sort_orders_by_top_performer(self._quarterly_orders(), {}, 180)
+        self.assertEqual(out["instrument"].to_list()[2:], ["NSE:B", "NSE:A"])
+        self.assertEqual(out["rank"].to_list(), [None, None, 1.0, 2.0])
+
+    def test_a_late_first_previous_rank_does_not_crash(self):
+        """Polars reads types from the first 100 rows, and here all of those have a null rank."""
+        rows = [{"instrument": "NSE:A", "entry_epoch": BASE_EPOCH + d * SECONDS_IN_ONE_DAY,
+                 "exit_epoch": BASE_EPOCH + (d + 1) * SECONDS_IN_ONE_DAY,
+                 "entry_price": 100.0, "exit_price": 101.0, "rank": None} for d in range(101)]
+        rows.append({**rows[-1], "instrument": "NSE:B", "rank": 1.5})
+        orders = pl.DataFrame(rows, schema_overrides={"rank": pl.Float64}, infer_schema_length=None)
+        out = sort_orders_by_top_performer(orders, {}, 30)
+        self.assertEqual(out.filter(pl.col("instrument") == "NSE:B")["previous_rank"].to_list(), [1.5])
+        self.assertEqual(out.height, 102)
 
 
 # ── P3.7: scanner price_threshold is per-bar ─────────────────────────────
