@@ -123,8 +123,9 @@ def test_defaults():
 
 def _stored_eod_configs():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    paths = [path for folder in ("strategies", "studies", "templates", "scripts") for kind in ("yaml", "json")
-             for path in glob.glob(os.path.join(root, folder, "**", f"*.{kind}"), recursive=True)]
+    folders = ("strategies/**/*.yaml", "templates/**/*.yaml", "scripts/benchmark/configs/*.json",
+               "studies/catalog_realism/configs/*.json")  # not every study's: some write configs of their own
+    paths = [path for folder in folders for path in glob.glob(os.path.join(root, folder), recursive=True)]
     for path in sorted(paths):
         raw = read_config(path)
         if isinstance(raw, dict) and isinstance(raw.get("static"), dict) \

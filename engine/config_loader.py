@@ -360,6 +360,9 @@ def validate_config(config: dict) -> None:
     # Strategy-specific validation
     strategy_type = static.get("strategy_type", "eod_technical")
     if strategy_type == "eod_technical":
+        for i, off in enumerate(config["entry_config_input"].get("disable_close_gt_ma", [])):
+            if not isinstance(off, bool):  # "false" would switch the clause off
+                raise ConfigError(f"entry.disable_close_gt_ma[{i}]", "true or false")
         for i, tsl in enumerate(config["exit_config_input"]["trailing_stop_pct"]):
             if tsl <= 0:
                 raise ConfigError(f"exit.trailing_stop_pct[{i}]", "a number above 0")

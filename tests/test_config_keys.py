@@ -59,6 +59,12 @@ def test_eod_technical_builds_the_flag():
     assert build({FLAG: [True, False]})[FLAG] == [True, False]
 
 
+@pytest.mark.parametrize("value", [["false"], [True, 0], "false"])
+def test_the_flag_takes_only_true_or_false(value):
+    error = refusal({"entry": {FLAG: value}})
+    assert error.field.startswith(f"entry.{FLAG}[") and error.want == "true or false"
+
+
 def flat_s0():
     """Bars where S0 closes at 100 every day above its open: at its high and never above its average."""
     flat = pl.col("symbol") == "S0"
