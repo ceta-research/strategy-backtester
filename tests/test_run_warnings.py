@@ -283,6 +283,27 @@ def test_the_quick_checks_come_back_after_a_minute(serve):
     assert [polled(client, clock, 90)[1] for _ in range(4)] == [0.5] * 4
 
 
+def test_checks_that_expire_during_a_request_free_quick_checks(serve):
+    client, _, clock = serve(DONE)
+    for _ in range(cr_client.QUICK_BELOW - 1):
+        client._poll("t1")
+        clock.now += 4
+    clock.now += 59.9 - 60  # the first check was 59.9 s ago
+    assert polled(client, clock, 0.3, latency=0.2) == pytest.approx([0.2, 0.7])
+
+
+def test_a_client_that_was_rate_limited_keeps_the_pace_of_a_wait_after_each_answer(serve):
+    """Three of them, running short queries in a row side by side on one key, stay under its limit."""
+    client, _, clock = serve(Reply(429), DONE)
+    client._poll("t1")
+    times = []
+    for _ in range(30):
+        start = clock.now
+        times += [start + t for t in polled(client, clock, 1.9, latency=0.4)]
+        clock.now += 0.5  # the submit and the file itself
+    assert times[1] - times[0] == pytest.approx(5.4) and 3 * busiest_minute(times) <= KEY_LIMIT
+
+
 def test_each_route_has_its_own_count_of_checks(serve, file_ok):
     client, _, clock = serve(DONE)
     for _ in range(cr_client.QUICK_BELOW):
@@ -414,6 +435,13 @@ def test_a_file_is_collected_soon_after_it_is_stored(ready_at, within, serve, fi
     collected = link_when(serve, ready_at)
     assert ready_at <= collected <= ready_at + within
     assert collected <= math.ceil(ready_at / 5) * 5
+
+
+@pytest.mark.parametrize("failure", [Reply(503), Reply(429, headers={"Retry-After": "2"})])
+def test_a_failed_quick_check_takes_no_patience_from_a_slow_file(failure, serve, file_ok):
+    client, _, clock = serve(PREPARING, failure, lambda: LINK if clock.now - start >= 91 else PREPARING)
+    start = clock.now
+    assert client._fetch_with_retry("https://example.invalid/x", "parquet") is file_ok
 
 
 def test_a_file_that_is_never_stored_ends_the_download(serve):

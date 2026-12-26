@@ -33,6 +33,8 @@ import math
 import os
 import time
 import json
+from collections import deque
+
 import requests
 
 DEFAULT_BASE_URL = "https://api.cetaresearch.com/api/v1"
@@ -156,7 +158,7 @@ class CetaResearch:
             "Content-Type": "application/json",
         })
         self._limits_cache = _UNSET
-        self._checks = {}  # route -> when the last minute's checks were made
+        self._checks = {route: deque(maxlen=QUICK_BELOW) for route in ("poll", "download")}  # when each was made
         self._limited = set()  # the routes that answered 429
 
     # ------------------------------------------------------------------ #
@@ -328,8 +330,7 @@ class CetaResearch:
 
     def _check(self, url, route, remaining, retry):
         """_get_within for a check of a query or its file, counted for _next_check."""
-        now = time.monotonic()
-        self._checks[route] = [t for t in self._checks.get(route, ()) if now - t < 60] + [now]
+        self._checks[route].append(time.monotonic())
         resp, error = self._get_within(url, remaining, retry)
         if resp is not None and resp.status_code == 429:
             self._limited.add(route)
@@ -337,10 +338,13 @@ class CetaResearch:
 
     def _next_check(self, start, route):
         """Seconds to the next check on a route, and whether it is a quick one."""
+        if route in self._limited:
+            return DEFAULT_POLL_INTERVAL, False
         now = time.monotonic()
+        recent = self._checks[route]
         mark = start + ((now - start) // DEFAULT_POLL_INTERVAL + 1) * DEFAULT_POLL_INTERVAL
         quick = next((start + c for c in QUICK_CHECKS if start + c > now), mark)
-        if quick < mark and len(self._checks[route]) < QUICK_BELOW and route not in self._limited:
+        if quick < mark and (len(recent) < QUICK_BELOW or now - recent[0] >= 60):
             return quick - now, True
         return mark - now, False
 
@@ -416,12 +420,13 @@ class CetaResearch:
         start = time.monotonic()
         deadline = start + DOWNLOAD_BUDGET
         wait_time = initial_wait
-        retry = False
+        retry = quick = False
         attempt = 0
         while attempt < max_retries:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
+            was_quick, quick = quick, False
             resp, error = self._check(url, "download", remaining, retry)
             retry = error is not None or resp.status_code == 429
             if error:
@@ -430,7 +435,7 @@ class CetaResearch:
                 wait = min(2 ** (attempt + 1), 30)
                 print(f"  Download error {error}, retrying in {wait}s (attempt {attempt+1}/{max_retries})...")
                 _sleep_within(wait, deadline)
-                attempt += 1
+                attempt += not was_quick
                 continue
             if retry:
                 if attempt == max_retries - 1:
@@ -438,7 +443,7 @@ class CetaResearch:
                 wait = _wait_seconds(resp.headers.get("Retry-After"), 60)
                 print(f"  Rate limited on download, waiting {wait}s (attempt {attempt+1}/{max_retries})...")
                 _sleep_within(wait, deadline)
-                attempt += 1
+                attempt += not was_quick
                 continue
             if resp.status_code != 200:
                 raise CetaResearchError(f"Download failed ({resp.status_code}): {resp.text[:500]}")
