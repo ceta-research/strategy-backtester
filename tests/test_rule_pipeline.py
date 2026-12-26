@@ -13,6 +13,7 @@ from engine.config_loader import ConfigError
 from engine.signals.base import DataFetchError
 from lib import backtest_result, provenance
 from lib.backtest_result import BacktestResult
+from lib.cr_client import CetaResearchError
 from tests.api_stub import stub_queries
 from tests.rule_bars import DAY, DELETE, cash_rule, edited, epoch, frame, momentum, request, rotation
 from tests.test_hosted import last_stderr_line, run_main
@@ -426,13 +427,49 @@ def test_a_benchmark_reads_the_same_whether_or_not_the_rule_names_it(market, run
     assert values[0] == values[1]
 
 
+# --- warnings ------------------------------------------------------------------------------------
+
+def warned(result):
+    return {w["code"]: w["count"] for w in result["provenance"]["warnings"]}
+
+
+@pytest.mark.parametrize("cfg,prices", [(NSE_RUN, nse_market), (US_RUN, us_market)], ids=["nse", "nyse"])
+def test_a_rule_on_whole_prices_warns_of_nothing(cfg, prices, market, run_rule):
+    market(prices())
+    assert warned(run_rule(cfg)) == {}
+
+
+def test_a_listed_symbol_with_no_prices_is_counted(market, run_rule):
+    market(us_market().filter(pl.col("symbol") != SECTORS[0]))
+    assert warned(run_rule(US_RUN)) == {"symbols_missing": 1}
+
+
+def test_a_stretch_with_no_prices_is_counted(market, run_rule):
+    hole = pl.col("date_epoch").is_between(epoch("2025-06-02"), epoch("2025-06-13"))
+    market(us_market().filter(~hole))
+    assert warned(run_rule(US_RUN)) == {"prices_have_gaps": 10}
+
+
+def test_a_stray_day_that_is_no_session_is_not_a_thin_one(market, run_rule):
+    df = us_market()
+    stray = df.filter(pl.col("symbol").is_in(["QQQ", "SPY"]) & (pl.col("date_epoch") == epoch("2025-04-17")))
+    market(pl.concat([df, stray.with_columns(pl.lit(epoch("2025-04-19")).cast(pl.Int64).alias("date_epoch"))]))
+    assert warned(run_rule(US_RUN)) == {}
+
+
+def test_a_session_whose_closes_are_missing_is_a_thin_one(market, run_rule):
+    at = pl.col("date_epoch") == epoch("2025-06-04")
+    market(us_market().with_columns(pl.when(at).then(None).otherwise(pl.col("close")).alias("close")))
+    assert warned(run_rule(US_RUN)) == {"thin_session": 1}
+
+
 # --- runs with no result -------------------------------------------------------------------------
 
-def no_result(cfg, tmp_path, monkeypatch, capsys):
+def no_result(cfg, tmp_path, monkeypatch, capsys, kind="NoResultError"):
     code, out = run_main(tmp_path, monkeypatch, cfg)
     assert code == 1 and not out.exists()
     line = last_stderr_line(capsys)
-    assert line.startswith("NoResultError: ")
+    assert line.startswith(f"{kind}: ")
     return line
 
 
@@ -468,7 +505,17 @@ def test_a_failed_fetch_ends_the_run_with_its_reason(market, tmp_path, monkeypat
     def broken(self, **kw):
         raise DataFetchError("the split calendar query returned no rows")
     monkeypatch.setattr(data_provider.NseChartingRepairedProvider, "fetch_ohlcv", broken)
-    assert "split calendar" in no_result(NSE_RUN, tmp_path, monkeypatch, capsys)
+    assert "split calendar" in no_result(NSE_RUN, tmp_path, monkeypatch, capsys, "DataFetchError")
+
+
+def test_a_failed_read_of_the_sessions_ends_the_run_with_its_reason(market, tmp_path, monkeypatch, capsys):
+    market(nse_market())
+
+    def broken(sql):
+        raise CetaResearchError("Submit failed (403): forbidden")
+    monkeypatch.setattr(benchmark, "_query", broken)
+    assert no_result(NSE_RUN, tmp_path, monkeypatch, capsys, "DataFetchError") == (
+        "DataFetchError: the session query failed (CetaResearchError: Submit failed (403): forbidden)")
 
 
 def test_a_window_with_no_rebalance_ends_the_run(market, tmp_path, monkeypatch, capsys):

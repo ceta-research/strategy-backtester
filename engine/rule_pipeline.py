@@ -4,16 +4,16 @@ import re
 
 import polars as pl
 
-from engine import benchmark, rule_signals, strategy_rule
+from engine import benchmark, rule_signals, run_checks, strategy_rule
 from engine.calendar import get_calendar, session_date_str
 from engine.config_loader import (DEFAULT_START_MARGIN, ConfigError, benchmark_ref, check_window, read_config,
                                   static_profile)
 from engine.constants import SECONDS_IN_ONE_DAY as DAY
 from engine.data_provider import CRDataProvider, remove_price_oscillations, resolve_provider
+from engine.errors import DataFetchError, reading
 from engine.rule_decision import decide
 from engine.rule_portfolio import simulate
 from engine.rule_schedule import rebalance_epochs
-from engine.signals.base import DataFetchError
 from lib import provenance
 from lib.backtest_result import BacktestResult, SweepResult
 from lib.equity_curve import Frequency
@@ -185,13 +185,17 @@ def run_rule_pipeline(config_path):
         provider, data_provider = resolve_provider(static)
         sweep.provenance = provenance.Run(config, type(data_provider).__name__)
         bars, members = _fetch(data_provider, static, rule["universe"], named, history)
+        if bars.is_empty():
+            return sweep.stop(NO_PRICES)
+        # Read from the whole exchange, so one suspended symbol never closes a day.
+        with reading("the session query"):
+            sessions = benchmark.fetch_sessions(provider, exchange, start - history * DAY, end, centered=False)
     except DataFetchError as exc:
-        return sweep.stop(str(exc))
+        return sweep.stop(str(exc), "DataFetchError")
 
-    if bars.is_empty():
-        return sweep.stop(NO_PRICES)
-    # Read from the whole exchange, so one suspended symbol never closes a day.
-    sessions = benchmark.fetch_sessions(provider, exchange, start - history * DAY, end, centered=False)
+    # The rule never reads a day that is no session, so a stray bar there is nothing to report.
+    run_checks.check_prices(bars.filter(pl.col("date_epoch").is_in(sessions)), provider, [exchange],
+                            rule["universe"].get("symbols"), start, end)
     window = [s for s in sessions if start <= s <= end]
     priced = bars.filter(pl.col("date_epoch").is_in(sessions) & (_priced("close") | _priced("open"))).select(
         "date_epoch", "symbol")
