@@ -5,10 +5,11 @@ close, average_price, volume) and the NSE split calendar (symbol, ex_epoch, ex_d
 from fmp.splits_calendar, '.NS' stripped). For early windows, NseChartingRepairedProvider
 also passes raw exchange prints (symbol, date_epoch, close, volume) to `repair()`.
 
-  0. scale_breaks uses bhavcopy prints to put bars before 3 Jan 2000 on the later price scale.
+  0. scale_breaks uses bhavcopy prints to put prices before 3 Jan 2000 on the later scale; volume has no break.
   1. detect_raw_events / back_adjust repair splits the feed left raw or adjusted twice.
      If no jump matches within five days of the ex-date, raw splits of 2:1 or larger
-     get a wider match, up to seven days early with log error under 0.25, if the next bars stay down.
+     get a wider match, up to seven days early with log error under 0.25, if the fall came in one
+     session and the next bars stay down.
   2. drop_interleaved: a second thin price series interleaved into a symbol's history
      (TATASTEEL 2018-20 partly-paid shares at Rs 7 vs the stock at Rs 55), listing stubs on
      another scale (IDEAFORGE x551), and two quarantined stretches.
@@ -62,10 +63,9 @@ def _has_price() -> pl.Expr:
     return pl.col("close").is_finite() & (pl.col("close") > 0)
 
 
-def _later_close() -> pl.Expr:
-    """The level the next bars trade at, over the longest run drop_interleaved calls stray. Null on a last bar."""
-    return (pl.col("close").reverse().rolling_median(PERSIST - 1, min_samples=1).reverse().shift(-1)
-              .over("symbol"))
+def _next_high() -> pl.Expr:
+    """The highest close after a bar, over the longest run drop_interleaved calls stray. Null on a last bar."""
+    return pl.col("close").reverse().rolling_max(PERSIST - 1, min_samples=1).reverse().shift(-1).over("symbol")
 
 
 def _after_gap() -> pl.Expr:
@@ -90,14 +90,10 @@ def _break_anchors(df: pl.DataFrame) -> pl.DataFrame:
     return (df.select("symbol", "date_epoch", "close", "volume")
               .filter(pl.col("date_epoch").is_between(BREAK_EPOCH - gap, BREAK_EPOCH + gap) & _has_price())
               .sort(["symbol", "date_epoch", "close", "volume"])
-              .with_columns(_later_close().alias("later"))
               .group_by("symbol", maintain_order=True)
               .agg(pl.col("date_epoch", "close", "volume").filter(before).last(),
-                   pl.col("date_epoch").filter(~before).first().alias("jump_epoch"),
-                   pl.col("close", "later").filter(~before).first().name.prefix("first_"))
+                   pl.col("date_epoch").filter(~before).first().alias("jump_epoch"))
               .filter(pl.col("jump_epoch") - pl.col("date_epoch") <= gap)
-              # A stray first bar, which drop_interleaved drops, is no measure of the scale.
-              .filter((pl.col("first_later") / pl.col("first_close")).is_between(1 / JUMP, JUMP).fill_null(True))
               .join(starts, on="symbol")
               .with_columns(_session_day("date_epoch").alias("day"), pl.col("volume").cast(pl.Float64)))
 
@@ -110,14 +106,20 @@ def scale_breaks(df: pl.DataFrame, prints: pl.DataFrame) -> pl.DataFrame:
     names = (_break_anchors(df).join(prices, on=["day", "volume"])
              .filter((pl.col("close") - pl.col("raw_close")).abs() < 0.006)
              .filter((pl.col("name") == pl.col("symbol")) | (pl.col("name").n_unique().over("symbol") == 1))
-             .select("symbol", "name", "from_epoch", "jump_epoch", "first_close", _session_day("jump_epoch").alias("day")))
-    # Repeated prints are harmless only if they agree on the factor.
-    return (names.join(prices, on=["name", "day"])
-                 .select("symbol", "from_epoch", "jump_epoch",
-                         (pl.col("first_close") / pl.col("raw_close")).alias("raw_ratio"))
-                 .unique()
-                 .filter((pl.len().over("symbol") == 1) & (pl.col("raw_ratio").log().abs() > 0.005))
-                 .sort("symbol"))
+             .select("symbol", "name", "from_epoch", "jump_epoch"))
+    after = (df.select("symbol", "date_epoch", "close").filter((pl.col("date_epoch") >= BREAK_EPOCH) & _has_price())
+               .sort(["symbol", "date_epoch"]).group_by("symbol", maintain_order=True).head(PERSIST)
+               .with_columns(_session_day("date_epoch").alias("day")))
+    ratio = pl.col("close") / pl.col("raw_close")
+    # A stray first bar, or a repeated print that disagrees, shows as a ratio the next sessions don't share.
+    return (names.join(after, on="symbol").join(prices, on=["name", "day"])
+                 .sort(["symbol", "date_epoch"])
+                 .group_by(["symbol", "from_epoch", "jump_epoch"], maintain_order=True)
+                 .agg(pl.col("date_epoch").first(), ratio.first().alias("raw_ratio"),
+                      (ratio.max() / ratio.min()).alias("spread"))
+                 .filter((pl.col("date_epoch") == pl.col("jump_epoch")) & (pl.col("spread") < 1.01)
+                         & (pl.col("raw_ratio").log().abs() > 0.005))
+                 .select("symbol", "from_epoch", "jump_epoch", "raw_ratio"))
 
 
 def detect_raw_events(df: pl.DataFrame, splits: pl.DataFrame) -> pl.DataFrame:
@@ -133,7 +135,8 @@ def detect_raw_events(df: pl.DataFrame, splits: pl.DataFrame) -> pl.DataFrame:
               .join(ev.select("symbol").unique(), on="symbol", how="semi")
               .sort(["symbol", "date_epoch"])
               .with_columns((pl.col("close") / pl.col("close").shift(1).over("symbol")).alias("bar_ratio"),
-                            (_later_close() / pl.col("close").shift(1).over("symbol")).alias("later_ratio"))
+                            (_next_high() / pl.col("close").shift(1).over("symbol")).alias("next_high"),
+                            pl.col("date_epoch").cast(pl.Int64).diff().over("symbol").alias("gap"))
               .drop_nulls("bar_ratio"))
     hits = _match_jumps(ev, bars)
     # The calendar has duplicate rows. Prefer a tight match even when two events claim the same bar.
@@ -150,9 +153,11 @@ def _match_jumps(events: pl.DataFrame, bars: pl.DataFrame) -> pl.DataFrame:
     size = pl.col("raw_ratio").log().abs()
     # Half the split's size keeps an ordinary down day from matching a small bonus.
     tight = (offset >= -window) & (pl.col("err") < pl.min_horizontal(MATCH_TOL, size * 0.5))
-    # A stray bar goes back to the old level; a split's next bars stay nearer its own.
-    stays = (pl.col("later_ratio") < pl.col("bar_ratio").sqrt()).fill_null(True)
-    wide = ((pl.col("kind") == "raw") & (size >= math.log(2) - 1e-12) & (pl.col("err") < WIDE_MATCH_TOL) & stays)
+    # A stray run goes back near the old price, and a fall over a halt can be the stock's own.
+    stays = (pl.col("next_high") < math.exp(-WIDE_MATCH_TOL)).fill_null(True)
+    one_session = pl.col("gap") <= WIDE_LEAD_DAYS * SECONDS_IN_ONE_DAY
+    wide = ((pl.col("kind") == "raw") & (size >= math.log(2) - 1e-12) & (pl.col("err") < WIDE_MATCH_TOL)
+            & stays & one_session)
     return (events.join(bars, on="symbol")
                   .filter(offset.is_between(-WIDE_LEAD_DAYS * SECONDS_IN_ONE_DAY, window))
                   .with_columns((pl.col("bar_ratio") / pl.col("raw_ratio")).log().abs().alias("err"))
@@ -162,10 +167,10 @@ def _match_jumps(events: pl.DataFrame, bars: pl.DataFrame) -> pl.DataFrame:
                   .group_by(["symbol", "ex_epoch"], maintain_order=True).first())
 
 
-def back_adjust(df: pl.DataFrame, events: pl.DataFrame) -> pl.DataFrame:
-    """Scale every bar before each detected jump by its ratio (volume inversely), back to its from_epoch if events
-    has one. Prices and volume come back as floats whether or not there is an event, so a part of a table holds the
-    types the whole would."""
+def back_adjust(df: pl.DataFrame, events: pl.DataFrame, volume: bool = True) -> pl.DataFrame:
+    """Scale every bar before each detected jump by its ratio (volume inversely, unless volume is False), back to its
+    from_epoch if events has one. Prices and volume come back as floats whether or not there is an event, so a part
+    of a table holds the types the whole would."""
     since = pl.col("from_epoch") if "from_epoch" in events.columns else pl.lit(0)
     f = (df.select(["symbol", "date_epoch"])
            .join(events.select(["symbol", "jump_epoch", "raw_ratio", since.alias("from_epoch")]), on="symbol", how="inner")
@@ -176,7 +181,7 @@ def back_adjust(df: pl.DataFrame, events: pl.DataFrame) -> pl.DataFrame:
     df = df.join(f, on=["symbol", "date_epoch"], how="left").with_columns(pl.col("_f").fill_null(1.0))
     return df.with_columns(
         [(pl.col(c) * pl.col("_f")).alias(c) for c in PRICE_COLS]
-        + [(pl.col("volume") / pl.col("_f")).alias("volume")]).drop("_f")
+        + [(pl.col("volume") / (pl.col("_f") if volume else 1.0)).alias("volume")]).drop("_f")
 
 
 def drop_interleaved(df: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
@@ -253,7 +258,8 @@ def repair(df: pl.DataFrame, splits: pl.DataFrame, prints: pl.DataFrame | None =
     info = {}
     if prints is not None:
         info["rebased"] = scale_breaks(df, prints)
-        df = back_adjust(df, info["rebased"])
+        # The table's volume is the raw print on both sides of the break.
+        df = back_adjust(df, info["rebased"], volume=False)
     info["events"] = detect_raw_events(df, splits)
     df = back_adjust(df, info["events"])
     df, info["dropped"] = drop_interleaved(df)

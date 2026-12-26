@@ -61,7 +61,7 @@ class TestScaleBreak:
     def test_the_history_is_rebased_and_the_days_own_move_stays(self):
         df, info = R.repair(bars("AAA", START, CHARTED), NO_SPLITS, prints("AAA", START, RAW))
         assert closes(df, "AAA") == pytest.approx([50.0] * 10 + [54.0] * 10)
-        assert df.sort("date_epoch")["volume"].to_list() == pytest.approx([2000.0] * 10 + [1000.0] * 10)
+        assert df.sort("date_epoch")["volume"].to_list() == [1000.0] * 20  # printed raw on both sides
         assert info["rebased"].select("symbol", "jump_epoch", "raw_ratio").rows() == [("AAA", BREAK, 0.5)]
 
     def test_a_renamed_symbol_is_found_by_its_print(self):
@@ -85,7 +85,8 @@ class TestScaleBreak:
         assert info["rebased"].is_empty()
 
     def test_no_print_on_the_first_day_after_the_break_leaves_the_symbol_alone(self):
-        _, info = R.repair(bars("AAA", START, CHARTED), NO_SPLITS, prints("AAA", START, RAW[:10]))
+        old = prints("AAA", START, RAW).filter(pl.col("date_epoch") != BREAK - IST_LAG)
+        _, info = R.repair(bars("AAA", START, CHARTED), NO_SPLITS, old)
         assert info["rebased"].is_empty()
 
     @pytest.mark.parametrize("side", ["last", "first"])
@@ -109,11 +110,18 @@ class TestScaleBreak:
         assert closes(got, "AAA~0") == [80.0] * 5
         assert closes(got, "AAA") == pytest.approx([50.0] * 10 + [54.0] * 10)
 
-    @pytest.mark.parametrize("stray", [1, 4])
+    @pytest.mark.parametrize("stray", [1, 4, 9])
     def test_stray_bars_right_after_the_break_give_no_factor(self, stray):
         charted = [100.0] * 10 + [40.0] * stray + [100.0] * 15
         got, info = R.repair(bars("AAA", START, charted), NO_SPLITS, prints("AAA", START, [100.0] * 30))
         assert info["rebased"].is_empty() and closes(got, "AAA") == [100.0] * 25
+
+    def test_a_move_the_prints_made_too_is_no_stray(self):
+        """A thin stock can double within days of the break; the ratio to its print stays the same."""
+        move = [1.0, 1.7, 2.6] + [2.2] * 7
+        charted, raw = [100.0] * 10 + [50.0 * m for m in move], [100.0] * 10 + [100.0 * m for m in move]
+        breaks = R.scale_breaks(bars("AAA", START, charted), prints("AAA", START, raw))
+        assert breaks["raw_ratio"].to_list() == [0.5]
 
     def test_the_prints_reach_back_to_the_oldest_last_bar_a_repair_can_use(self):
         """Its print is stamped the evening before, a year before the first bar after the break."""
@@ -203,11 +211,19 @@ class TestWiderMatch:
     def test_a_small_split_is_looked_for_only_five_days_back(self, ex_date, found):
         assert len(events(jump(0.8), splits(("AAA", ex_date, 5, 4)))) == found
 
-    @pytest.mark.parametrize("dip,after", [(1, 20), (1, 1), (4, 20)])
+    @pytest.mark.parametrize("dip,after", [(1, 20), (1, 1), (4, 20), (9, 20)])
     def test_a_fall_that_reverts_is_a_stray_price(self, dip, after):
         """The split is already adjusted. Taking the dip for it would halve the history and invent a gain."""
         df = bars("AAA", "2015-01-01", [100.0] * 20 + [41.0] * dip + [100.0] * after)
         assert events(df, splits(("AAA", "2015-01-21", 2, 1))) == []
+
+    @pytest.mark.parametrize("halt,found", [(7, 1), (8, 0)])
+    def test_a_fall_over_a_halt_is_not_matched(self, halt, found):
+        """The feed adjusted the split, and the stock came back 40% lower on its own."""
+        last = epoch("2015-01-21") - halt * DAY
+        df = pl.concat([bars("AAA", datetime.fromtimestamp(last - 19 * DAY, timezone.utc).strftime("%Y-%m-%d"), [100.0] * 20),
+                        bars("AAA", "2015-01-21", [60.0] * 20)])
+        assert len(events(df, splits(("AAA", "2015-01-21", 2, 1)))) == found
 
     def test_a_split_the_stock_then_rallies_from_is_matched(self):
         """A 3:1 whose next bars trade 65% above the split's own level, still nearer it than the old price."""
