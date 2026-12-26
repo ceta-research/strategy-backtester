@@ -67,7 +67,8 @@ names AS (
     SELECT listing, substr(listing, 1, length(listing) - 3) AS symbol FROM listed WHERE listing LIKE '%.NS'
     UNION ALL
     SELECT other.listing, own.ticker FROM shares other JOIN shares own ON own.share = other.share
-    WHERE own.listing LIKE '%.NS' OR own.ticker || '.NS' NOT IN (SELECT symbol FROM fmp.profile))
+    WHERE own.listing LIKE '%.NS'
+       OR own.ticker || '.NS' NOT IN (SELECT symbol FROM fmp.profile WHERE symbol LIKE '%.NS'))
 SELECT DISTINCT names.symbol, ex_epoch, ex_date, num, den
 FROM listed JOIN names ON names.listing = listed.listing"""
 
