@@ -65,8 +65,9 @@ class TestScaleBreak:
         assert info["rebased"].select("symbol", "jump_epoch", "raw_ratio").rows() == [("AAA", BREAK, 0.5)]
 
     def test_a_renamed_symbol_is_found_by_its_print(self):
-        other = prints("ZZZ", START, [70.0] * 20, volume=1000)
-        df, _ = R.repair(bars("NEWNAME", START, CHARTED), NO_SPLITS, pl.concat([other, prints("OLDNAME", START, RAW)]))
+        """Another stock with its volume, and one with its price, are not it."""
+        others = [prints("ZZZ", START, [70.0] * 20), prints("YYY", START, CHARTED, volume=77)]
+        df, _ = R.repair(bars("NEWNAME", START, CHARTED), NO_SPLITS, pl.concat(others + [prints("OLDNAME", START, RAW)]))
         assert closes(df, "NEWNAME") == pytest.approx([50.0] * 10 + [54.0] * 10)
 
     def test_the_first_bar_after_the_break_can_come_weeks_later(self):

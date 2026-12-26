@@ -40,9 +40,8 @@ Bhavcopy vs nse_charting epoch convention (audit P2, 2026-04-22):
   bhavcopy has SUNDAY epochs for Friday data. Charting uses weekday-
   only epochs (no weekends) but is shifted forward by one trading day
   relative to bhavcopy.
-  This is harmless because the backtester uses a single provider per
-  run — it never mixes bhavcopy and charting data. But NEVER join
-  these two tables on ``date_epoch`` without applying the offset.
+  The repair at the 3 Jan 2000 scale break matches the two feeds by
+  their session date in India. Never join them on raw ``date_epoch``.
 """
 
 import io
@@ -739,19 +738,27 @@ class NseChartingDataProvider:
 
 
 class NseChartingRepairedProvider(NseChartingDataProvider):
-    """nse_charting_day with the engine.charting_repairs applied (B045/B046/B047).
+    """nse_charting_day with engine.charting_repairs applied.
 
     Fetches the FULL table plus fmp.splits_calendar on every call: a split just outside the
     window still shifts the bars inside it, and a recycled-ticker gap before the window still
-    splits the instrument. It repairs the table a batch of symbols at a time (repair_window).
-    Opt in with `data_provider: nse_charting_repaired`; the default `nse_charting` is untouched,
-    so no stored result moves. `self.info` holds the detected events, dropped bars and stitch
-    splits for the caller to report.
+    splits the instrument. If the window including prefetch starts before 2001, a third query
+    reads historical bhavcopy prices to rebase bars before 3 Jan 2000. It repairs the table
+    a batch of symbols at a time (repair_window). Opt in with `data_provider: nse_charting_repaired`.
+    `self.info` holds the repairs for the caller to report.
     """
 
     def __init__(self, api_key=None):
         super().__init__(api_key=api_key)
         self.info = None
+
+    def _repair_input(self, what, sql, limit, columns=None):
+        with reading(what):
+            data = self.client.query(sql, timeout=600, limit=limit, verbose=False, format="parquet")
+            frame = _frame(data)
+            if frame.is_empty():
+                raise DataFetchError(f"{what} returned no rows, so the repaired prices can't be built")
+            return frame.select(columns) if columns else frame
 
     @reading("the price query")
     def fetch_ohlcv(self, exchanges, symbols=None, start_epoch=None, end_epoch=None, prefetch_days=400,
@@ -767,22 +774,23 @@ class NseChartingRepairedProvider(NseChartingDataProvider):
             timeout=600, limit=20000000, verbose=True, memory_mb=16384, threads=6, format="parquet")
         if not provenance.rows(raw):
             return pl.DataFrame()
-        with reading("the split calendar query"):
-            splits_raw = self.client.query(R.SPLITS_SQL, timeout=600, limit=200000, verbose=False, format="parquet")
-            splits = _frame(splits_raw)
-            if splits.is_empty():
-                raise DataFetchError("the split calendar query returned no rows, so the repaired prices can't be built")
+        splits = self._repair_input("the split calendar query", R.SPLITS_SQL, 200000)
+        prints = None
+        if fetch_start < R.PRINTS_UNTIL:
+            prints = self._repair_input("the old exchange prices query", R.PRINTS_SQL, 2_000_000,
+                                        ["symbol", "date_epoch", "close", "volume"])
         # Each batch keeps only these bars once repaired; the repairs themselves read every bar.
         keep = (pl.col("date_epoch") >= fetch_start) & (pl.col("date_epoch") <= end_epoch)
         if symbols:
             keep &= pl.col("symbol").is_in(list(symbols))
-        df, self.info = R.repair_window(pl.scan_parquet(io.BytesIO(raw)), splits, keep)
+        df, self.info = R.repair_window(pl.scan_parquet(io.BytesIO(raw)), splits, keep, prints=prints)
         del raw
         counts = R.summary(self.info)
         provenance.record_repairs(counts)
         events = counts["split_events"]
+        rebased = f", {counts['rebased_symbols']} symbols rebased at 3 Jan 2000" if prints is not None else ""
         print(f"  REPAIR: {events['raw'] + events['double']} split events adjusted ({events['double']} double), "
-              f"{counts['dropped_bars']} stray bars dropped, {counts['split_symbols']} symbols split at >1y gaps")
+              f"{counts['dropped_bars']} stray bars dropped, {counts['split_symbols']} symbols split at >1y gaps{rebased}")
 
         df = cast_ohlcv_dtypes(df)
         df = df.with_columns([
