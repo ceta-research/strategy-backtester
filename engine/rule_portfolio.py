@@ -163,7 +163,10 @@ def simulate(decided, prices, sessions, *, exchange, execution, capital, profile
         cash.append(portfolio.cash)
         previous = epoch
 
-    # As in the simulator, final liquidation follows the last mark.
+    # The last point includes the costs of selling all remaining positions.
     for symbol, position in list(portfolio.positions.items()):
         portfolio.sell(symbol, sessions[-1], position.close, position.quantity, None)
+    if curve:
+        curve[-1] = (curve[-1][0], portfolio.cash)
+        cash[-1] = portfolio.cash
     return Account(curve, cash, portfolio.trades)
