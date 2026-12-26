@@ -1,7 +1,7 @@
 """A hosted run whose warm-up crosses a split nse_charting_day prints raw reads adjusted prices.
 
-The splits' names, dates and ratios are real, each inside the default warm-up it is used for; the prices are made
-up. Runs go through run.main() as test_hosted.py's do, with only the HTTP calls stubbed.
+The splits' names, dates, ratios and own-day moves are real, each inside the default warm-up it is used for; the price
+levels are made up. Runs go through run.main() as test_hosted.py's do, with only the HTTP calls stubbed.
 """
 
 import json
@@ -17,28 +17,24 @@ from engine.data_provider import NseChartingRepairedProvider
 from scripts.benchmark.cases import load_base as form_default
 from tests import synth
 from tests.api_stub import parquet_bytes, stub_queries
-from tests.test_hosted import CATALOG, run_main
+from tests.test_hosted import CATALOG, printed_raw, run_main
 
-RAIN = ("RAIN", 1308096000, 5.0)  # 5:1, 2011-06-15
-BEL = ("BEL", 1489622400, 10.0)  # 10:1, 2017-03-16, after the other defaults' warm-ups
+# (symbol, ex-date, ratio, the stock's own move that day)
+RAIN = ("RAIN", 1308096000, 5.0, 0.949)  # 5:1, 2011-06-15
+BEL = ("BEL", 1489622400, 10.0, 1.052)  # 10:1, 2017-03-16, after the other defaults' warm-ups
 SPLITS = {strategy: BEL if strategy == "low_pe" else RAIN for strategy in CATALOG}
-LEVEL = 100.0  # the close after the split
+LEVEL = 100.0  # the price from the ex-date on
 SHARES = 1000.0
 
 
-def printed_raw(df, symbol, ex, ratio):
-    """df with symbol's bars before ex as they traded: ratio times the price, 1/ratio of the volume."""
-    before = (pl.col("symbol") == symbol) & (pl.col("date_epoch") < ex)
-    return df.with_columns(
-        [pl.when(before).then(pl.col(c) * ratio).otherwise(pl.col(c)).alias(c) for c in PRICE_COLS]
-        + [pl.when(before).then(pl.col("volume") / ratio).otherwise(pl.col("volume")).alias("volume")])
-
-
-def flat_bars(symbol, first, last):
-    """One bar a weekday at LEVEL, first to last."""
+def raw_table(split, first, last):
+    """One bar a weekday, first to last, with the split printed raw on top of the stock's own move."""
+    symbol, ex, ratio, move = split
     days = [e for e in range(first, last + 1, DAY) if (e // DAY + 3) % 7 < 5]  # epoch day 0 was a Thursday
-    return pl.DataFrame({"symbol": symbol, "date_epoch": days}).with_columns(
-        *[pl.lit(LEVEL).alias(c) for c in PRICE_COLS], pl.lit(SHARES).alias("volume"))
+    level = pl.when(pl.col("date_epoch") < ex).then(LEVEL / move).otherwise(LEVEL)
+    adjusted = pl.DataFrame({"symbol": symbol, "date_epoch": days}).with_columns(
+        *[level.alias(c) for c in PRICE_COLS], pl.lit(SHARES).alias("volume"))
+    return printed_raw(adjusted, symbol, ex, ratio)
 
 
 def serve(monkeypatch, table, symbol, ex, ratio):
@@ -73,13 +69,13 @@ def warm_up_the_strategy_gets(cfg, tmp_path, monkeypatch):
 @pytest.mark.parametrize("provider", [None, "nse_charting"], ids=["default", "nse_charting"])
 def test_a_catalog_defaults_warm_up_is_split_adjusted(provider, strategy, tmp_path, monkeypatch):
     """nse_charting is the control: it hands over the jump, so the table really holds one."""
-    symbol, ex, ratio = SPLITS[strategy]
+    symbol, ex, ratio, move = SPLITS[strategy]
     cfg = form_default(strategy)
     if provider:
         cfg["static"]["data_provider"] = provider
     start = cfg["static"]["start_epoch"]
     first = start - cfg["static"]["prefetch_days"] * DAY
-    table = printed_raw(flat_bars(symbol, first - 30 * DAY, start + 30 * DAY), symbol, ex, ratio)
+    table = raw_table(SPLITS[strategy], first - 30 * DAY, start + 30 * DAY)
     serve(monkeypatch, table, symbol, ex, ratio)
 
     bars = warm_up_the_strategy_gets(cfg, tmp_path, monkeypatch)
@@ -87,22 +83,22 @@ def test_a_catalog_defaults_warm_up_is_split_adjusted(provider, strategy, tmp_pa
     old, new = bars.filter(pl.col("date_epoch") < ex), bars.filter(pl.col("date_epoch") >= ex)
     assert old.height >= 5 and new.height >= 5
     scale = ratio if provider else 1.0
-    for part, k in ((old, scale), (new, 1.0)):  # how many times the later level its prices sit at
+    for part, level, k in ((old, LEVEL / move, scale), (new, LEVEL, 1.0)):
         for column in PRICE_COLS:
-            assert part[column].to_list() == pytest.approx([LEVEL * k] * part.height), column
+            assert part[column].to_list() == pytest.approx([level * k] * part.height), column
         assert part["volume"].to_list() == pytest.approx([SHARES / k] * part.height)
 
 
 def test_a_split_after_the_window_adjusts_the_warm_up_too(monkeypatch):
     """The repair runs on the whole table, then the window is cut: cut first, these bars would stay raw."""
-    symbol, ex, ratio = RAIN
+    symbol, ex, ratio, move = RAIN
     end = ex - DAY
     start, first = end - 10 * DAY, end - 40 * DAY
-    table = printed_raw(flat_bars(symbol, first, ex + 30 * DAY), symbol, ex, ratio)
+    table = raw_table(RAIN, first, ex + 30 * DAY)
     serve(monkeypatch, table, symbol, ex, ratio)
     bars = NseChartingRepairedProvider().fetch_ohlcv(["NSE"], None, start, end, 30)
     assert bars["date_epoch"].to_list() == [e for e in table["date_epoch"].to_list() if e <= end]
-    assert bars["close"].to_list() == pytest.approx([LEVEL] * bars.height)
+    assert bars["close"].to_list() == pytest.approx([LEVEL / move] * bars.height)
     assert bars["volume"].to_list() == pytest.approx([SHARES] * bars.height)
 
 
@@ -129,5 +125,7 @@ def test_a_run_over_a_raw_split_trades_as_on_an_adjusted_table(tmp_path, monkeyp
     first_day = min(day for _, day, _ in entries)
     assert (f"NSE:{symbol}", first_day) in [e[:2] for e in entries]
     assert result("repaired", raw, "nse_charting_repaired") == (entries, curve)
+    # A listed split the table already has right is left alone.
+    assert result("listed", adjusted, "nse_charting_repaired") == (entries, curve)
     raw_entries, raw_curve = result("raw", raw, "nse_charting")
     assert (f"NSE:{symbol}", first_day) not in [e[:2] for e in raw_entries] and raw_curve != curve
