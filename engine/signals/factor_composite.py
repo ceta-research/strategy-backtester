@@ -19,7 +19,6 @@ Based on:
 """
 
 import io
-from functools import wraps
 import time
 from datetime import datetime, timezone
 
@@ -123,32 +122,20 @@ class Coverage:
             warn("fundamentals_uncovered")
 
 
-def with_fundamentals_client(fetch):
-    """Build the client before reading so configuration errors pass through."""
-    @wraps(fetch)
-    def configured(exchanges):
-        return fetch(exchanges, CetaResearch())
-    return configured
+def query_fundamentals(sql: str) -> pl.DataFrame:
+    """Run a fundamentals query. No rows is a DataFetchError: a screen can't tell that from a bad read."""
+    data = CetaResearch().query(
+        sql, timeout=600, limit=5000000, format="parquet",
+        verbose=True, memory_mb=16384, threads=6,
+    )
+    df = pl.read_parquet(io.BytesIO(data)) if data else pl.DataFrame()
+    if df.is_empty():
+        raise DataFetchError("the fundamentals query returned no rows")
+    return df
 
 
-def query_fundamentals(sql: str, client=None) -> pl.DataFrame:
-    """Fetch the fiscal periods for a screen. An empty response cannot support a run."""
-    if client is None:
-        client = CetaResearch()
-    with reading("the fundamentals query"):
-        data = client.query(
-            sql, timeout=600, limit=5000000, format="parquet",
-            verbose=True, memory_mb=16384, threads=6,
-        )
-        df = pl.read_parquet(io.BytesIO(data)) if data else pl.DataFrame()
-        if df.is_empty():
-            raise DataFetchError("the fundamentals query returned no rows")
-        return df
-
-
-@with_fundamentals_client
 @reading("the fundamentals query")
-def fetch_fundamentals(exchanges: list[str], client) -> pl.DataFrame:
+def fetch_fundamentals(exchanges: list[str]) -> pl.DataFrame:
     """Fetch FMP fundamental data for factor scoring.
 
     Returns DataFrame with columns:
@@ -195,7 +182,7 @@ def fetch_fundamentals(exchanges: list[str], client) -> pl.DataFrame:
     """
 
     print("  Fetching fundamental data...")
-    df = query_fundamentals(sql, client)
+    df = query_fundamentals(sql)
 
     # Map FMP symbols to instrument format
     instruments = [_fmp_symbol_to_instrument(s) for s in df["symbol"].to_list()]

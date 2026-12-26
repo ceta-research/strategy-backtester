@@ -48,6 +48,7 @@ _UNSET = object()  # tier-limits cache sentinel; None means "fetch failed"
 # Called as hook(sql, data, limit, task_id, task) each time query() returns data; lib/provenance.py adds one.
 # A hook that raises never fails the query.
 QUERY_HOOKS = []
+# Called as hook(code) for a retry or an unrecorded fetch, with a code from lib/provenance.py's WARNING_CODES.
 WARNING_HOOKS = []
 
 
@@ -69,6 +70,7 @@ class _Session(requests.Session):
 
 
 def _wait_seconds(value, default):
+    """A server's requested wait, within 1 to MAX_WAIT; default when it isn't a number."""
     if isinstance(value, bool):
         return default
     try:
@@ -325,8 +327,6 @@ class CetaResearch:
         retry = False
         while (remaining := deadline - time.monotonic()) > 0:
             resp, error = self._get_within(url, remaining, retry)
-            if time.monotonic() >= deadline:
-                break
             if error:
                 failures += 1
                 if failures >= 5:
@@ -393,8 +393,6 @@ class CetaResearch:
             if remaining <= 0:
                 break
             resp, error = self._get_within(url, remaining, retry)
-            if time.monotonic() >= deadline:
-                break
             retry = error is not None
             if error:
                 if attempt == max_retries - 1:

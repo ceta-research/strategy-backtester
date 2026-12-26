@@ -235,6 +235,19 @@ def test_a_poll_never_runs_past_its_deadline(reply, serve):
     assert clock.now - start <= 60 + 30 + 1
 
 
+def test_an_answer_that_lands_as_the_time_runs_out_is_kept(serve, monkeypatch, file_ok):
+    client, server, clock = serve(DONE)
+    answer = server.request
+
+    def slow(*a, **k):
+        clock.now += 10_000
+        return answer(*a, **k)
+    monkeypatch.setattr(server, "request", slow)
+    assert client._poll("t1", timeout=60)["status"] == "completed"
+    server.replies = [LINK]
+    assert client._fetch_with_retry("https://example.invalid/x", "parquet") is file_ok
+
+
 LINK = Reply(200, {"available": True, "url": "https://example.invalid/file"})
 PREPARING = Reply(200, {"available": False, "retryAfter": 5})
 
@@ -343,6 +356,16 @@ def test_a_hosted_run_that_cant_read_prices_ends_with_the_error_name(tmp_path, m
     assert code == 1 and not out.exists()
     assert last_stderr_line(capsys) == ("DataFetchError: the price query failed "
                                         "(CetaResearchError: Submit failed (403): forbidden)")
+
+
+def test_a_failed_price_read_still_prints_the_runs_warnings(tmp_path, monkeypatch, capsys):
+    def answers(sql, format):
+        provenance.warn("api_retried", 4)
+        raise CetaResearchError("Submit failed (429): slow down")
+    stub_queries(monkeypatch, answers)
+    assert run_main(tmp_path, monkeypatch, synthetic_config())[0] == 1
+    lines = capsys.readouterr().err.strip().splitlines()
+    assert lines[-2] == "RunWarnings: api_retried=4" and lines[-1].startswith("DataFetchError: ")
 
 
 def test_a_local_run_that_cant_read_prices_still_raises(tmp_path, monkeypatch):

@@ -45,7 +45,6 @@ from engine.signals.factor_composite import (
     _build_exchange_filter,
     published_by,
     query_fundamentals,
-    with_fundamentals_client,
     EXCHANGE_SUFFIX,
     US_EXCHANGES,
 )
@@ -58,9 +57,8 @@ REBALANCE_MONTHS = {1, 4, 7, 10}  # Jan, Apr, Jul, Oct
 # Fundamental data fetching
 # -----------------------------------------------------------------------
 
-@with_fundamentals_client
 @reading("the fundamentals query")
-def fetch_pe_fundamentals(exchanges: list[str], client) -> pl.DataFrame:
+def fetch_pe_fundamentals(exchanges: list[str]) -> pl.DataFrame:
     """Fetch P/E, ROE, D/E, and market cap from FMP.
 
     Returns DataFrame with columns:
@@ -98,7 +96,7 @@ def fetch_pe_fundamentals(exchanges: list[str], client) -> pl.DataFrame:
     """
 
     print("  Fetching P/E fundamental data...")
-    df = query_fundamentals(sql, client)
+    df = query_fundamentals(sql)
 
     instruments = [_fmp_symbol_to_instrument(s) for s in df["symbol"].to_list()]
     df = df.with_columns(pl.Series("instrument", instruments, dtype=pl.Utf8))

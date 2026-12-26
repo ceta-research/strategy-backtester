@@ -140,6 +140,7 @@ def test_fundamentals_no_screen_could_use_are_reported_once(strategy, monkeypatc
     def run(first_period):
         cfg = synth.default_config(strategy)
         cfg["exit"]["exit_fill"] = ["next_open", "close"]  # two configs, one report
+        cfg["simulation"]["exit_before_entry"] = [True]  # rows that fill both ways must set it
         synth.serve_fundamentals(monkeypatch, synth.fundamentals([first_period]))
         provenance._current.warnings.clear()
         orders = synth.generate(cfg, synth.bars())
@@ -209,7 +210,7 @@ def test_trending_value_counts_a_holding_it_sells_on_a_day_with_no_close(monkeyp
 
 # --- the simulation and the benchmark ------------------------------------------------------------
 
-def pipeline_warnings(tmp_path, monkeypatch, simulate=None, **static):
+def pipeline_warnings(tmp_path, monkeypatch, simulate=None, bars=None, **static):
     """The warnings in the result of eod_breakout on the synthetic bars, two simulation configs."""
     cfg = synth.default_config("eod_breakout")
     cfg["static"].update({"data_provider": "nse_charting", **static})
@@ -218,9 +219,14 @@ def pipeline_warnings(tmp_path, monkeypatch, simulate=None, **static):
     path.write_text(json.dumps(cfg))
     if simulate:
         monkeypatch.setattr(pipeline.simulator, "process", simulate)
-    sweep = pipeline.run_pipeline(str(path), data_provider=synth.Provider(synth.bars()))
+    sweep = pipeline.run_pipeline(str(path), data_provider=synth.Provider(synth.bars() if bars is None else bars))
     assert len(sweep.configs) == 2
     return {w["code"]: w["count"] for w in sweep.provenance.to_dict()["warnings"]}
+
+
+def test_a_run_checks_the_prices_it_got(tmp_path, monkeypatch):
+    holed = synth.bars().filter(~pl.col("date_epoch").is_between(day(600), day(629)))
+    assert "prices_have_gaps" in pipeline_warnings(tmp_path, monkeypatch, bars=holed)
 
 
 def test_orders_placed_without_their_liquidity_cap_are_counted_over_the_sweep(tmp_path, monkeypatch):

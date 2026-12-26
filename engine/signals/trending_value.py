@@ -36,7 +36,6 @@ from engine.signals.factor_composite import (
     _build_exchange_filter,
     published_by,
     query_fundamentals,
-    with_fundamentals_client,
 )
 from lib.provenance import warn
 
@@ -45,9 +44,8 @@ from lib.provenance import warn
 # Fundamental data: quality + growth
 # -----------------------------------------------------------------------
 
-@with_fundamentals_client
 @reading("the fundamentals query")
-def fetch_quality_growth_data(exchanges: list[str], client) -> pl.DataFrame:
+def fetch_quality_growth_data(exchanges: list[str]) -> pl.DataFrame:
     """Fetch FMP data for quality screening and growth ranking.
 
     Returns DataFrame with columns:
@@ -86,7 +84,7 @@ def fetch_quality_growth_data(exchanges: list[str], client) -> pl.DataFrame:
     """
 
     print("  Fetching quality + growth data...")
-    df = query_fundamentals(sql, client)
+    df = query_fundamentals(sql)
 
     instruments = [_fmp_symbol_to_instrument(s) for s in df["symbol"].to_list()]
     df = df.with_columns(pl.Series("instrument", instruments, dtype=pl.Utf8))
