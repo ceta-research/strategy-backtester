@@ -122,4 +122,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit:
+        # Python can still warn as it exits, about a user's unawaited coroutine say, and the reason must stay last.
+        sys.stderr.flush()
+        os.dup2(sys.stdout.fileno(), sys.stderr.fileno())
+        raise

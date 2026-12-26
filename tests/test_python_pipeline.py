@@ -13,7 +13,7 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-from engine import benchmark, hosted
+from engine import benchmark, hosted, python_pipeline, python_signal
 from engine.calendar import get_calendar
 from engine.config_loader import ConfigError
 from lib import provenance
@@ -405,6 +405,37 @@ def test_the_guides_example_request_is_accepted():
     cfg = guide_request("PYTHON_SIGNALS.md")
     cfg["package"]["environment"]["python"] = RUNNING
     hosted.check(cfg)
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_two_bars_for_one_day_end_the_run(first, market, tmp_path, monkeypatch, capsys):  # noqa: F811
+    """Either close could be the final one, so neither is picked."""
+    df = small_market()
+    again = df.filter((pl.col("symbol") == "AAA") & (pl.col("date_epoch") == epoch("2025-03-04"))).with_columns(close=1.0)
+    market(pl.concat([again, df] if first else [df, again]))
+    line = no_result(request(EXAMPLE, "2025-03-03", "2025-03-12"), tmp_path, monkeypatch, capsys, "DataFetchError")
+    assert "US:AAA" in line and "2025-03-04" in line
+
+
+def test_a_weight_of_zero_is_no_holding():
+    """A signal can return a zero for every instrument it passes over, and a held one's prices are all loaded."""
+    source = ("from engine.signal_contract import TargetWeight as T\n"
+              "def signal(inputs):\n    return [T(o.instrument, 0.5 if o.value > 500 else 0) for o in inputs.observations]\n")
+    days = weekdays("2025-03-03", 8)
+    decided = python_pipeline._decisions(python_signal.compile_source(source, "signal"), "signal", get_calendar("NYSE"),
+                                         small_market(), days, days, {"AAA", "BBB", "CCC"})
+    assert [d.weights for _, d in decided] == [{"BBB": 0.5}] * 8 == [dict.fromkeys(d.nodes, 0.5) for _, d in decided]
+
+
+def test_what_python_prints_as_it_exits_never_follows_the_reason(tmp_path):
+    """An unawaited coroutine that the error keeps alive is reported only when the process ends."""
+    config = tmp_path / "config.json"
+    source = "async def helper(): pass\nleft = helper()\n1 / 0\ndef signal(inputs): return []\n"
+    config.write_text(json.dumps(request(source, "2025-03-03", "2025-03-12")))
+    got = subprocess.run([sys.executable, "run.py", "--config", str(config)], cwd=ROOT, capture_output=True, text=True,
+                         env={**os.environ, "PIPELINE_CONFIG": str(config)}, timeout=120)
+    assert got.returncode == 1 and "never awaited" in got.stdout
+    assert got.stderr.splitlines()[-1] == "SignalError: line 3: ZeroDivisionError: division by zero"
 
 
 # --- the platform's image ------------------------------------------------------------------------

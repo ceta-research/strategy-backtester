@@ -7,9 +7,12 @@ from functools import partial
 from importlib import metadata
 from operator import itemgetter
 
+import polars as pl
+
 from engine import python_signal, rebalance_run, strategy_rule
 from engine.calendar import get_calendar, session_date_for_epoch, session_date_str
 from engine.config_loader import ConfigError, read_config
+from engine.errors import DataFetchError
 from engine.python_signal import PackageError, SignalError
 from engine.rule_decision import Decision
 from engine.rule_schedule import HISTORY_DAYS
@@ -95,17 +98,26 @@ def _decision(code, entry_point, at, recent, closes):
     observations = tuple(Observation(row["instrument"], closes[row["date_epoch"]], row["close"]) for row in rows)
     inputs = AsOfInputs(closes[at], observations)
     try:
-        with redirect_stderr(sys.stdout):
-            targets = python_signal.call(code, entry_point, inputs)
+        targets = python_signal.call(code, entry_point, inputs)
     except SignalError as exc:
         date = f" (deciding {session_date_str(at)})"
         raise SignalError(str(exc)[:python_signal.MAX_ERROR_LENGTH - len(date)] + date) from exc
-    weights = {symbols[target.instrument]: target.weight for target in targets}
+    # A symbol left out is sold just the same, and one kept here has its whole price history loaded.
+    weights = {symbols[target.instrument]: target.weight for target in targets if target.weight}
     path = (entry_point,)
     return Decision(weights, {symbol: path for symbol in weights}, path)
 
 
+def _refuse_duplicates(bars):
+    """The NSE table holds its last day twice while it is updated, and nothing says which close is final."""
+    twice = bars.select("date_epoch", "instrument").filter(pl.struct("date_epoch", "instrument").is_duplicated())
+    if not twice.is_empty():
+        at, instrument = twice.row(0)
+        raise DataFetchError(f"the price query returned more than one bar for {instrument} on {session_date_str(at)}")
+
+
 def _decisions(code, entry_point, calendar, bars, sessions, due, members):
+    _refuse_duplicates(bars)
     closes = {at: _close(calendar, at) for at in sessions}
     snapshots = rebalance_run.snapshots(bars, sessions, due, members=set(), carry=members)
     return [(at, _decision(code, entry_point, at, recent, closes)) for at, _, recent in snapshots]
@@ -113,11 +125,15 @@ def _decisions(code, entry_point, calendar, bars, sessions, due, members):
 
 @provenance.finishes_run
 def run_python_pipeline(config_path):
-    config, profile, code = check_request(read_config(config_path))
+    # The platform takes a run's reason from stderr, so nothing the user's code prints may reach it.
+    with redirect_stderr(sys.stdout):
+        return _run(*check_request(read_config(config_path)))
+
+
+def _run(config, profile, code):
     package = config["package"]
     entry_point = package["entry_point"]
-    with redirect_stderr(sys.stdout):
-        python_signal.load(code, entry_point)
+    python_signal.load(code, entry_point)
 
     calendar = get_calendar(config["universe"]["exchange"])
     spec = rebalance_run.Strategy(
