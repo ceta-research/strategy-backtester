@@ -1,0 +1,67 @@
+{
+  "format": "strategy_rule",
+  "schema_version": 1,
+  "name": "NYSE low-volatility sector rotation",
+  "universe": {
+    "exchange": "NYSE",
+    "symbols": ["XLB", "XLE", "XLF", "XLI", "XLK", "XLP", "XLU", "XLV", "XLY"]
+  },
+  "signals": {
+    "trend": {"indicator": "total_return", "lookback": 63},
+    "rsi": {"indicator": "rsi", "lookback": 14},
+    "drawdown": {"indicator": "drawdown", "lookback": 252}
+  },
+  "allocation": {
+    "if": {
+      "id": "risk_check",
+      "condition": {
+        "any": [
+          {"compare": {"left": {"signal": "drawdown", "symbol": "SPY"}, "op": "lt", "right": {"value": -0.15}}},
+          {"not": {"compare": {"left": {"signal": "trend", "symbol": "SPY"}, "op": "gt", "right": {"value": 0}}}}
+        ]
+      },
+      "then": {
+        "weight": {
+          "id": "risk_off",
+          "method": "fixed",
+          "children": [
+            {"asset": {"id": "bonds", "symbol": "TLT"}},
+            {"asset": {"id": "staples", "symbol": "XLP"}},
+            {"cash": {"id": "cash"}}
+          ],
+          "weights": [0.7, 0.2, 0.1]
+        }
+      },
+      "else": {
+        "weight": {
+          "id": "risk_on",
+          "method": "equal",
+          "children": [
+            {
+              "select": {
+                "id": "calm_sectors",
+                "rank_by": "rsi",
+                "order": "ascending",
+                "count": 3,
+                "weighting": "inverse_volatility",
+                "lookback": 21
+              }
+            },
+            {
+              "weight": {
+                "id": "core",
+                "method": "inverse_volatility",
+                "lookback": 63,
+                "children": [
+                  {"asset": {"id": "market", "symbol": "SPY"}},
+                  {"asset": {"id": "growth", "symbol": "QQQ"}}
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "rebalance": {"frequency": "weekly", "on": "friday", "execution": "close"}
+}
