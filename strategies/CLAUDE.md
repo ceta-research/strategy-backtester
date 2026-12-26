@@ -30,5 +30,5 @@ YAML configs for the engine, one folder per active strategy, plus each strategy'
 ## Gotchas
 - Outside `experiments/`, every number in config header comments, `OPTIMIZATION.md` files and the queue predates the 2026-10-09 ranking fix. Example: `eod_breakout/config_champion.yaml` says CAGR 22.26%; the re-run in `docs/LEADERBOARD.md` gives 17.37%.
 - `OPTIMIZATION.md` can lag `config_champion.yaml`. `eod_breakout/OPTIMIZATION.md` still describes the 2026-04-27 champion; the config holds the 2026-04-30 internal-regime one. Trust the config.
-- The three `config_phase_8a_local.yaml` files say `data_provider: parquet`, which `run.py` runs as `cr` (see `engine/CLAUDE.md`). They get local data only through `scripts/measure_bias_impact.py`, which passes its own provider.
+- The three `config_phase_8a_local.yaml` files say `data_provider: parquet`, which `run.py` runs as `cr` (see `engine/CLAUDE.md`). Only `retired/momentum_rebalance/`'s can get local data, through `scripts/measure_bias_impact.py`, which passes its own provider.
 - Every config with `bhav` in its file name uses `data_provider: bhavcopy`. That provider reads unadjusted prices; see the root CLAUDE.md gotcha.

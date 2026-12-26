@@ -231,9 +231,7 @@ def calculate_daywise_instrument_score(df_orders: pl.DataFrame, instrument_day_w
                     continue
                 current_end = row["exit_epoch"]
                 idx_to_keep.append(row)
-        if idx_to_keep:
-            return pl.DataFrame(idx_to_keep)
-        return _df_orders.clear()
+        return pl.DataFrame(idx_to_keep, schema=_df_orders.schema)
 
     df_orders = remove_overlapping_orders(df_orders)
 
@@ -282,7 +280,7 @@ def calculate_daywise_instrument_score(df_orders: pl.DataFrame, instrument_day_w
             rows.append({"entry_epoch": epoch, "instrument": inst, "score": score})
 
     if not rows:
-        return pl.DataFrame(schema={"entry_epoch": pl.Float64, "instrument": pl.Utf8, "score": pl.Float64, "rank": pl.Float64})
+        return pl.DataFrame(schema={"entry_epoch": df_orders.schema["entry_epoch"], "instrument": pl.Utf8, "score": pl.Float64, "rank": pl.Float64})
 
     df_score = pl.DataFrame(rows)
     df_score = df_score.with_columns(

@@ -123,7 +123,10 @@ def test_defaults():
 
 def _stored_eod_configs():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    for path in sorted(glob.glob(os.path.join(root, "strategies", "**", "*.yaml"), recursive=True)):
+    folders = ("strategies/**/*.yaml", "templates/**/*.yaml", "scripts/benchmark/configs/*.json",
+               "studies/catalog_realism/configs/*.json")  # not every study's: some write configs of their own
+    paths = [path for folder in folders for path in glob.glob(os.path.join(root, folder), recursive=True)]
+    for path in sorted(paths):
         raw = read_config(path)
         if isinstance(raw, dict) and isinstance(raw.get("static"), dict) \
                 and raw["static"].get("strategy_type") not in ("intraday", "intraday_breakout"):
@@ -131,9 +134,9 @@ def _stored_eod_configs():
 
 
 def test_every_stored_eod_config_loads():
-    """A stored config carries none of the keys added later; it loads with their defaults."""
+    """A stored config carries no key its builder doesn't read, and loads with the defaults of the keys added later."""
     paths = list(_stored_eod_configs())
-    assert len(paths) > 400
+    assert len(paths) > 460
     for path in paths:
         load_config(path)
 

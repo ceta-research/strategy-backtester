@@ -7,7 +7,7 @@ One signal generator per strategy. `static.strategy_type` in a config names the 
 Follow `docs/ENGINE_STRATEGY_GUIDE.md` section 2. The guide uses `momentum_top_gainers` as its example.
 
 - Registration runs only on import, so the guide's `__init__.py` line is required. Without it, a config naming the strategy fails with `ValueError: Unknown strategy_type`.
-- Without `build_entry_config` and `build_exit_config`, `config_loader` falls back to `_build_entry_config_default` and `_build_exit_config_default`. Every current generator has both.
+- Without `build_entry_config` and `build_exit_config`, `config_loader` falls back to `_build_entry_config_default` and `_build_exit_config_default`. Every current generator has both. A key they don't return is refused when a config loads (`check_param`), so a new param goes in its builder first.
 
 Fast checks for a new generator, from the repo root: `.venv/bin/python -m pytest tests/test_signal_audit.py tests/test_determinism.py::TestGroupByMaintainOrderAudit::test_engine_signals_group_by_has_maintain_order -q`.
 

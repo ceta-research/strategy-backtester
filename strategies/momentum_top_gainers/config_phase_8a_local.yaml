@@ -27,7 +27,6 @@ entry:
   regime_sma_period: [0]
   direction_score_n_day_ma: [0]
   direction_score_threshold: [0]
-  universe_mode: ["full_period"]   # overridden by harness
 
 exit:
   trailing_stop_pct: [15]

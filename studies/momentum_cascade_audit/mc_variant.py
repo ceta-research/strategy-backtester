@@ -3,7 +3,7 @@
 Registered as strategy_type "momentum_cascade_audit" so the real generator is never shadowed.
 With KNOBS at their defaults it must reproduce momentum_cascade's trade list exactly (gate).
 
-Knobs (set by the runner before run_pipeline; the engine's static config drops unknown keys):
+Knobs (set by the runner before run_pipeline; the engine refuses a config key it doesn't know):
   exit_fill     "close" (engine) | "next_open": fill TSL / max-hold exits at the next bar's open
   shuffle_seed  None | int: shuffle df_orders rows after the final sort (ranking tie-order test)
   order_log     None | path: write every order with whether its TSL ever armed and why it exited
