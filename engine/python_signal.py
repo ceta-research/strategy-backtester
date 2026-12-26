@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from types import CodeType, FunctionType, ModuleType
 
 from engine.signal_contract import (
-    AsOfInputs, Observation, TargetWeight, build_snapshot, check_availability, validate_weights,
+    AsOfInputs, TargetWeight, build_snapshot, check_availability, validate_weights,
 )
 
 MAX_ERROR_LENGTH = 200
@@ -170,10 +170,10 @@ def _loaded(code, entry_point):
             sys.modules["strategy"] = previous
 
 
-def load(code: CodeType, entry_point: str) -> FunctionType:
+def load(code: CodeType, entry_point: str) -> None:
     """Surface import and binding errors before fetching data."""
-    with _loaded(code, entry_point) as function:
-        return function
+    with _loaded(code, entry_point):
+        pass
 
 
 def call(code: CodeType, entry_point: str, inputs: AsOfInputs) -> list[TargetWeight]:

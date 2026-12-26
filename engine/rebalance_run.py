@@ -20,15 +20,18 @@ from lib.backtest_result import BacktestResult, SweepResult
 from lib.equity_curve import Frequency
 
 PROVIDERS = ("cr", "nse_charting", "nse_charting_repaired")
+NO_PRICES = "no price data for the requested instruments and dates"
 MAX_EPOCH = 4_102_444_800  # 2100-01-01, so an epoch in milliseconds is refused
 MAX_BAR_AGE = 5  # sessions a carried close stays good for (docs/STRATEGY_RULES.md, docs/PYTHON_SIGNALS.md)
+
+REVISION_ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 
 @dataclass
 class Strategy:
     """What differs between a rule and a Python signal. A named symbol with no prices ends the run."""
 
-    kind: str
     name: str
     universe: dict
     rebalance: dict
@@ -38,11 +41,7 @@ class Strategy:
     meta_key: str
     meta: dict
     config: dict
-
-    @property
-    def no_prices(self):
-        subject = "rule" if self.kind == "strategy_rule" else "signal"
-        return f"no price data for the {subject}'s instruments and dates"
+    param_values: dict | None = None
 
 
 def check_static(static, kind):
@@ -77,12 +76,16 @@ def check_revision(raw, *extra_digests):
     revision = raw["revision"]
     digests = ("source_hash", *extra_digests)
     strategy_rule.fields(revision, "revision", ("id", *digests))
-    if not isinstance(revision["id"], str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", revision["id"]):
+    if not strategy_rule.matches(REVISION_ID, revision["id"]):
         raise ConfigError("revision.id", "a revision id of 1 to 64 characters")
     for key in digests:
-        digest = revision[key]
-        if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        if not strategy_rule.matches(DIGEST, revision[key]):
             raise ConfigError("revision." + key, "a sha256 digest")
+
+
+def revision_meta(config, *extra_digests):
+    revision = config.get("revision", {})
+    return {"revision_id": revision.get("id"), **{key: revision.get(key) for key in ("source_hash", *extra_digests)}}
 
 
 def _fetch(provider, static, universe, named, history):
@@ -150,7 +153,7 @@ def _record(sweep, spec, account, instruments, decided, comparison):
     static = spec.config["static"]
     capital = static["start_margin"]
     row = {"config_id": "1_1_1_1"}
-    result = BacktestResult(spec.kind, row, "PORTFOLIO", spec.universe["exchange"], capital,
+    result = BacktestResult(static["strategy_type"], row, "PORTFOLIO", spec.universe["exchange"], capital,
                             slippage_bps=sweep.meta["slippage_bps"], equity_curve_frequency=Frequency.DAILY_TRADING,
                             opens_with_capital=True)
     if "execution_profile" in sweep.meta:
@@ -174,8 +177,7 @@ def _record(sweep, spec, account, instruments, decided, comparison):
             "undecided": [session_date_str(at) for at, d in decided if d is None],
         },
     }
-    values = {"parameters": spec.config["parameters"]} if "parameters" in spec.config else None
-    sweep.add_config(row, result, values)
+    sweep.add_config(row, result, spec.param_values)
     return sweep
 
 
@@ -191,21 +193,11 @@ def _sessions(provider, exchange, start, end):
 def _price_error(bars, sessions, window, spec):
     priced = bars.filter(_priced("close") | _priced("open")).select("date_epoch", "symbol")
     if priced.filter(pl.col("date_epoch").is_in(window)).is_empty():
-        return spec.no_prices
-    if spec.named:
-        usable = sessions[max(0, sessions.index(window[0]) - MAX_BAR_AGE)]
-        missing = spec.named - set(priced.filter(pl.col("date_epoch") >= usable)["symbol"].unique())
-        if missing:
-            return "no price data for " + ", ".join(sorted(missing))
-
-
-def _benchmark(static, provider, data_provider, exchange, bars):
-    # The benchmark has sessions of its own, so it gets its symbol's bars from every day.
-    ref = static.get("benchmark", "")
-    _, compared = benchmark_ref(ref) or (None, "")
-    prices = remove_price_oscillations(bars.filter(pl.col("symbol") == compared))
-    return benchmark.Benchmark.fetch(ref, provider, data_provider, prices, [exchange],
-                                     static["start_epoch"], static["end_epoch"])
+        return NO_PRICES
+    usable = sessions[max(0, sessions.index(window[0]) - MAX_BAR_AGE)]
+    missing = spec.named - set(priced.filter(pl.col("date_epoch") >= usable)["symbol"].unique())
+    if missing:
+        return "no price data for " + ", ".join(sorted(missing))
 
 
 def run(spec, profile):
@@ -213,33 +205,39 @@ def run(spec, profile):
     exchange = spec.universe["exchange"]
     start, end = static["start_epoch"], static["end_epoch"]
     capital = static["start_margin"]
-    sweep = SweepResult(spec.kind, "PORTFOLIO", exchange, capital, description=spec.name)
+    sweep = SweepResult(static["strategy_type"], "PORTFOLIO", exchange, capital, description=spec.name)
     sweep.record_profile(profile)
     provider, data_provider = resolve_provider(static)
     sweep.provenance = provenance.Run(spec.config, type(data_provider).__name__)
     bars, members = _fetch(data_provider, static, spec.universe, spec.named, spec.history_days)
     if bars.is_empty():
-        return sweep.stop(spec.no_prices)
+        return sweep.stop(NO_PRICES)
     sessions = _sessions(provider, exchange, start - spec.history_days * DAY, end)
-    # Nothing reads a day that is no session, so a stray bar there is nothing to report.
-    traded = bars.filter(pl.col("date_epoch").is_in(sessions))
-    run_checks.check_prices(traded, provider, [exchange], spec.universe.get("symbols"), start, end)
+    # The benchmark has sessions of its own, so it gets its symbol's bars from every day.
+    ref = static.get("benchmark", "")
+    _, symbol = benchmark_ref(ref) or (None, "")
+    compared = bars.filter(pl.col("symbol") == symbol)
+    # Nothing else reads a day that is no session, so a stray bar there is nothing to report.
+    bars = bars.filter(pl.col("date_epoch").is_in(sessions))
+    run_checks.check_prices(bars, provider, [exchange], spec.universe.get("symbols"), start, end)
     window = [s for s in sessions if start <= s <= end]
-    reason = _price_error(traded, sessions, window, spec)
+    reason = _price_error(bars, sessions, window, spec)
     if reason:
         return sweep.stop(reason)
 
     due = rebalance_epochs(sessions, spec.rebalance, get_calendar(exchange), start, end)
     if not due:
         return sweep.stop("no rebalance falls in the requested window")
-    decided = spec.decide(traded.filter(_priced("close")), sessions, due, members)
+    readable = bars.select("symbol", "instrument", "date_epoch", "close", "average_price", "volume")
+    decided = spec.decide(readable.filter(_priced("close")), sessions, due, members)
     if all(d is None for _, d in decided):
-        return sweep.stop("no rebalance could be decided, the rule needs more price history")
+        return sweep.stop("no rebalance could be decided without more price history")
 
     # Judging a bar bad takes later closes, so only fills, marks and the benchmark use filtered bars.
     held = {s for _, decision in decided if decision is not None for s in decision.weights}
-    prices, instruments = _prices(remove_price_oscillations(traded.filter(pl.col("symbol").is_in(held))), start)
+    prices, instruments = _prices(remove_price_oscillations(bars.filter(pl.col("symbol").is_in(held))), start)
     account = simulate(decided, prices, window, exchange=exchange, execution=spec.rebalance["execution"],
                        capital=capital, profile=profile)
-    comparison = _benchmark(static, provider, data_provider, exchange, bars)
+    comparison = benchmark.Benchmark.fetch(ref, provider, data_provider, remove_price_oscillations(compared),
+                                           [exchange], start, end)
     return _record(sweep, spec, account, instruments, decided, comparison)

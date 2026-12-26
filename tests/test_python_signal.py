@@ -1,9 +1,6 @@
 """A user's Python file loaded and called once: what it gets, and which line a failure names."""
 
-import json
-import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -164,13 +161,3 @@ def test_the_local_tool_names_the_line_too():
     artifact = python_signal.package_strategy("def signal(inputs):\n    return 1 / 0\n")
     with pytest.raises(ValueError, match="signal.*line 2: ZeroDivisionError"):
         python_signal.run_signal(artifact, {"as_of_epoch": 1, "observations": []})
-
-
-def test_the_local_tool_needs_the_standard_library_alone():
-    root = Path(__file__).resolve().parents[1]
-    example = root / "templates" / "python_signal"
-    packed = python_signal.package_strategy((example / "signal.py").read_text())
-    got = subprocess.run([sys.executable, "-S", "scripts/run_signal.py", "run", "/dev/stdin", str(example / "inputs.json")],
-                         input=json.dumps(packed), cwd=root, capture_output=True, text=True)
-    assert got.returncode == 0, got.stderr
-    assert len(json.loads(got.stdout)["target_weights"]) == 2

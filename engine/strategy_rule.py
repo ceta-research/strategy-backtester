@@ -29,17 +29,17 @@ def fields(obj, path, required, optional=()):
             raise ConfigError(prefix + key, "a required field")
     for key in obj:
         if key not in required and key not in optional:
-            if path.startswith("rule") and not _matches(ID, key):
+            if path.startswith("rule") and not matches(ID, key):
                 raise ConfigError(path, "only known fields")
             raise ConfigError(prefix + param_name(key), "a known field")
 
 
-def _matches(pattern, value):
+def matches(pattern, value):
     return isinstance(value, str) and pattern.fullmatch(value)
 
 
 def _symbol(value, path):
-    if not _matches(SYMBOL, value):
+    if not matches(SYMBOL, value):
         raise ConfigError(path, "a symbol of up to 30 characters")
 
 
@@ -74,7 +74,7 @@ def _definitions(rule, key, limit):
     if not isinstance(items, dict) or len(items) > limit:
         raise ConfigError(path, f"an object of up to {limit} definitions")
     for name, item in items.items():
-        if not _matches(ID, name):
+        if not matches(ID, name):
             raise ConfigError(path, "valid ids")
         yield item, f"{path}.{name}"
 
@@ -94,7 +94,7 @@ def parameter_values(rule, sent):
 
 
 def _reference(name, path, definitions):
-    if not _matches(ID, name) or name not in definitions:
+    if not matches(ID, name) or name not in definitions:
         raise ConfigError(path, "a defined id")
     return definitions[name]
 
@@ -161,8 +161,8 @@ def _condition(obj, path, rule, candidate=False, depth=1):
             _condition(child, f"{path}[{i}]", rule, candidate, depth + 1)
 
 
-def check_universe(obj, path):
-    fields(obj, path, ("exchange",), ("symbols",))
+def check_universe(obj, path, *optional):
+    fields(obj, path, ("exchange",), ("symbols", *optional))
     if obj["exchange"] not in default_registry().codes:
         raise ConfigError(path + ".exchange", "a canonical exchange code")
     if "symbols" in obj:
@@ -176,13 +176,11 @@ def check_universe(obj, path):
 
 def _universe(rule):
     obj = rule["universe"]
-    if isinstance(obj, dict) and "filters" in obj:
-        check_universe({k: v for k, v in obj.items() if k != "filters"}, "rule.universe")
+    check_universe(obj, "rule.universe", "filters")
+    if "filters" in obj:
         _array(obj["filters"], "rule.universe.filters", 1, 20)
         for i, cond in enumerate(obj["filters"]):
             _condition(cond, f"rule.universe.filters[{i}]", rule, candidate=True)
-    else:
-        check_universe(obj, "rule.universe")
 
 
 def _weights(obj, path):
@@ -218,7 +216,7 @@ def _node(node, path, rule, seen, depth=1):
     path += "." + kind
     optional = {"weight": ("lookback", "weights"), "select": ("lookback",)}
     fields(obj, path, ("id", *NODE_FIELDS[kind]), optional.get(kind, ()))
-    if not _matches(ID, obj["id"]) or obj["id"] in seen:
+    if not matches(ID, obj["id"]) or obj["id"] in seen:
         raise ConfigError(path + ".id", "a unique node id")
     seen.add(obj["id"])
     if kind == "asset":
@@ -265,7 +263,7 @@ def check(rule):
         raise ConfigError("rule.format", "strategy_rule")
     if number(rule["schema_version"], "rule.schema_version", integer=True) != 1:
         raise ConfigError("rule.schema_version", "version 1")
-    if not _matches(NAME, rule["name"]):
+    if not matches(NAME, rule["name"]):
         raise ConfigError("rule.name", "a name of 1 to 120 characters without control characters")
     _description(rule, "rule", 2000)
     for spec, path in _definitions(rule, "parameters", 50):

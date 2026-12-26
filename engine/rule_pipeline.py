@@ -27,8 +27,7 @@ def _decisions(rule, params, named, needed, bars, sessions, due, members):
         members = set()
         bars = bars.filter(pl.col("symbol").is_in(named))
     keep = pl.col("symbol").is_in(named) | (pl.col("date_epoch").is_in(due) & pl.col("symbol").is_in(members))
-    columns = ["symbol", "instrument", "date_epoch", "close", "average_price", "volume"]
-    signals = rule_signals.signal_rows(bars.select(columns), needed, keep)
+    signals = rule_signals.signal_rows(bars, needed, keep)
     snapshots = rebalance_run.snapshots(signals, sessions, due, members, named)
     return [(at, decide(rule, params, current, recent)) for at, current, recent in snapshots]
 
@@ -39,15 +38,14 @@ def run_rule_pipeline(config_path):
     rule, params = config["rule"], config["parameters"]
     named = set(strategy_rule.named_symbols(rule))
     needed = rule_signals.needed(rule, params)
-    revision = config.get("revision", {})
     spec = rebalance_run.Strategy(
-        kind="strategy_rule", name=rule["name"], universe=rule["universe"], rebalance=rule["rebalance"],
+        name=rule["name"], universe=rule["universe"], rebalance=rule["rebalance"],
         named=named, history_days=rule_signals.history_days(needed),
         decide=partial(_decisions, rule, params, named, needed),
         meta_key="rule", meta={
             "name": rule["name"], "schema_version": rule["schema_version"], "parameters": params,
-            "revision_id": revision.get("id"), "source_hash": revision.get("source_hash"),
+            **rebalance_run.revision_meta(config),
         },
-        config=config,
+        config=config, param_values={"parameters": params},
     )
     return rebalance_run.run(spec, profile)

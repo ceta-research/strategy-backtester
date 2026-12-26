@@ -18,9 +18,9 @@ from engine.calendar import get_calendar
 from engine.config_loader import ConfigError
 from lib import provenance
 from tests.api_stub import stub_queries
-from tests.rule_bars import DAY, DELETE, edited, epoch, frame
+from tests.rule_bars import DAY, DELETE, edited, epoch, frame, guide_request, tripled_after, weekdays
 from tests.test_hosted import last_stderr_line, run_main
-from tests.test_rule_pipeline import detail, market, no_result, run_rule, us_market  # noqa: F401 (two are fixtures)
+from tests.test_rule_pipeline import detail, market, no_result, refused, run_rule, us_market  # noqa: F401 (two are fixtures)
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = (ROOT / "templates" / "python_signal" / "signal.py").read_text()
@@ -28,8 +28,6 @@ RUNNING = f"{sys.version_info.major}.{sys.version_info.minor}"
 REVISION = {"id": "7f0c2a7e-1c1d-4f53-9d8e-0a6f1f0f2b11", "source_hash": "sha256:" + "a" * 64,
             "environment_digest": "sha256:" + "b" * 64}
 RECORDER = "import recorder\ndef signal(inputs):\n    recorder.seen.append(inputs)\n    return []\n"
-HOLD_ONE = ("from engine.signal_contract import TargetWeight\n"
-            "def signal(inputs):\n    return [TargetWeight(inputs.observations[0].instrument, 0.5)]\n")
 
 
 def request(source, start, end, symbols=None, rebalance=None, dependencies=(), **static):
@@ -47,7 +45,7 @@ def request(source, start, end, symbols=None, rebalance=None, dependencies=(), *
 
 def small_market():
     """AAA and BBB from Monday 3 March 2025, and CCC, which lists a week later. Each bar is (open, close)."""
-    days = [epoch(f"2025-03-{d:02d}") for d in (3, 4, 5, 6, 7, 10, 11, 12)]
+    days = weekdays("2025-03-03", 8)
     prices = {
         "AAA": [(290, 290), (300, 310), (310, 310), (310, 310), (310, 310), (310, 310), (320, 320), (320, 330)],
         "BBB": [(690, 690), (700, 710), (710, 710), (710, 710), (710, 710), (710, 710), (700, 700), (700, 690)],
@@ -146,13 +144,11 @@ def test_every_input_is_that_days_close_known_by_the_decision(execution, market,
 def test_later_prices_change_nothing_decided_before_them(execution, market, run_rule, seen):  # noqa: F811
     """Every bar after 6 March is tripled."""
     df, cut = small_market(), epoch("2025-03-06")
-    late = pl.when(pl.col("date_epoch") > cut).then(3.0).otherwise(1.0)
-    shocked = df.with_columns([(pl.col(c) * late).alias(c) for c in ("open", "high", "low", "close", "average_price")])
     source = RECORDER.replace("return []", "return [T(o.instrument, 0.5) for o in inputs.observations[:2]]")
     cfg = request("from engine.signal_contract import TargetWeight as T\n" + source, "2025-03-03", "2025-03-12",
                   rebalance={"frequency": "daily", "execution": execution})
     runs = []
-    for name, data in (("calm", df), ("shocked", shocked)):
+    for name, data in (("calm", df), ("shocked", tripled_after(df, cut))):
         market(data)
         seen.clear()
         got = detail(run_rule(cfg, name))
@@ -275,7 +271,8 @@ def test_an_error_on_a_later_decision_names_the_line_and_the_date(market, tmp_pa
 
 def test_a_weight_for_an_instrument_with_no_input_ends_the_run(market, tmp_path, monkeypatch, capsys):  # noqa: F811
     market(small_market())
-    source = HOLD_ONE.replace("inputs.observations[0].instrument", "'US:CCC'")
+    source = ("from engine.signal_contract import TargetWeight\n"
+              "def signal(inputs):\n    return [TargetWeight('US:CCC', 0.5)]\n")
     line = no_result(request(source, "2025-03-03", "2025-03-12"), tmp_path, monkeypatch, capsys, "SignalError")
     assert line.startswith("SignalError: line 2: ") and "US:CCC" in line and "2025-03-03" in line
 
@@ -385,9 +382,7 @@ def test_a_bad_request_is_refused_before_the_code_runs(path, value, field, words
     loud = "import recorder\nrecorder.seen.append('ran')\ndef signal(inputs): return []\n"
     good = {**request(loud, "2025-03-03", "2025-03-12", rebalance=MONDAYS), "revision": dict(REVISION)}
     cfg = edited(good, path, value)
-    with pytest.raises(ConfigError) as e:
-        hosted.check(cfg)
-    assert e.value.field == field
+    assert refused(cfg) == field
     code, out = run_main(tmp_path, monkeypatch, cfg)
     line = last_stderr_line(capsys)
     assert code == 2 and not out.exists() and sent == [] and seen == []
@@ -407,8 +402,7 @@ def test_a_local_run_checks_the_request_too(tmp_path, monkeypatch):
 
 
 def test_the_guides_example_request_is_accepted():
-    guide = (ROOT / "docs" / "PYTHON_SIGNALS.md").read_text()
-    cfg = json.loads(guide.split("```json\n")[1].split("```")[0])
+    cfg = guide_request("PYTHON_SIGNALS.md")
     cfg["package"]["environment"]["python"] = RUNNING
     hosted.check(cfg)
 

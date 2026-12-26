@@ -7,21 +7,27 @@ from functools import partial
 from importlib import metadata
 from operator import itemgetter
 
-from engine import python_signal, rebalance_run, rule_signals, strategy_rule
+from engine import python_signal, rebalance_run, strategy_rule
 from engine.calendar import get_calendar, session_date_for_epoch, session_date_str
 from engine.config_loader import ConfigError, read_config
 from engine.python_signal import PackageError, SignalError
 from engine.rule_decision import Decision
+from engine.rule_schedule import HISTORY_DAYS
 from engine.signal_contract import AsOfInputs, Observation
+from engine.strategy_rule import matches
 from lib import provenance
+
+PACKAGE_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
+PACKAGE_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+!-]*")
+PYTHON_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)+")
 
 
 def _check_dependency(pin, path):
     strategy_rule.fields(pin, path, ("name", "version"))
     name, version = pin["name"], pin["version"]
-    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?", name):
+    if not matches(PACKAGE_NAME, name):
         raise ConfigError(path + ".name", "a package name")
-    if not isinstance(version, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+!-]*", version):
+    if not matches(PACKAGE_VERSION, version):
         raise ConfigError(path + ".version", "an exact version")
     try:
         here = metadata.version(name)
@@ -36,7 +42,7 @@ def _check_environment(environment):
     strategy_rule.fields(environment, path, ("python", "dependencies"))
     python = environment["python"]
     here = f"{sys.version_info.major}.{sys.version_info.minor}"
-    if not isinstance(python, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", python):
+    if not matches(PYTHON_VERSION, python):
         raise ConfigError(path + ".python", f"a Python minor version such as {here}")
     if python != here:
         raise ConfigError(path + ".python", f"Python {here}, which runs here, not {python}")
@@ -51,14 +57,13 @@ def _check_package(package):
     strategy_rule.fields(package, "package", ("format", "schema_version", "entry_point", "source", "environment"))
     if package["format"] != "python_package":
         raise ConfigError("package.format", "python_package")
+    if type(package["schema_version"]) is not int or package["schema_version"] != 1:
+        raise ConfigError("package.schema_version", "version 1")
     _check_environment(package["environment"])
     try:
-        return python_signal.validate_package({
-            "version": package["schema_version"], "entry_point": package["entry_point"], "source": package["source"],
-        })
+        return python_signal.compile_source(package["source"], package["entry_point"])
     except PackageError as exc:
-        field = "schema_version" if exc.field == "version" else exc.field
-        raise ConfigError("package." + field, str(exc)) from exc
+        raise ConfigError("package." + exc.field, str(exc)) from exc
 
 
 def check_request(raw):
@@ -102,8 +107,7 @@ def _decision(code, entry_point, at, recent, closes):
 
 def _decisions(code, entry_point, calendar, bars, sessions, due, members):
     closes = {at: _close(calendar, at) for at in sessions}
-    rows = bars.select("symbol", "instrument", "date_epoch", "close")
-    snapshots = rebalance_run.snapshots(rows, sessions, due, members=set(), carry=members)
+    snapshots = rebalance_run.snapshots(bars, sessions, due, members=set(), carry=members)
     return [(at, _decision(code, entry_point, at, recent, closes)) for at, _, recent in snapshots]
 
 
@@ -115,16 +119,14 @@ def run_python_pipeline(config_path):
     with redirect_stderr(sys.stdout):
         python_signal.load(code, entry_point)
 
-    revision = config.get("revision", {})
     calendar = get_calendar(config["universe"]["exchange"])
     spec = rebalance_run.Strategy(
-        kind="python_package", name=entry_point, universe=config["universe"], rebalance=config["rebalance"],
-        named=set(), history_days=rule_signals.history_days({}),
+        name=entry_point, universe=config["universe"], rebalance=config["rebalance"],
+        named=set(), history_days=HISTORY_DAYS,
         decide=partial(_decisions, code, entry_point, calendar),
         meta_key="python_package", meta={
             "entry_point": entry_point, "schema_version": package["schema_version"],
-            "environment": package["environment"], "revision_id": revision.get("id"),
-            "source_hash": revision.get("source_hash"), "environment_digest": revision.get("environment_digest"),
+            "environment": package["environment"], **rebalance_run.revision_meta(config, "environment_digest"),
         },
         config=config,
     )
