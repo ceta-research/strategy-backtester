@@ -779,6 +779,9 @@ class NseChartingRepairedProvider(NseChartingDataProvider):
         if fetch_start < R.PRINTS_UNTIL:
             prints = self._repair_input("the old exchange prices query", R.PRINTS_SQL, 2_000_000,
                                         ["symbol", "date_epoch", "close", "volume"])
+            if not R.covers_break(prints):
+                raise DataFetchError("the old exchange prices query returned no rows on one side of 3 Jan 2000, "
+                                     "so the repaired prices can't be built")
         # Each batch keeps only these bars once repaired; the repairs themselves read every bar.
         keep = (pl.col("date_epoch") >= fetch_start) & (pl.col("date_epoch") <= end_epoch)
         if symbols:

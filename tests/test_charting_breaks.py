@@ -102,6 +102,23 @@ class TestScaleBreak:
         old = pl.concat([prints("AAA", "1999-07-10", [100.0] * 5), prints("AAA", "2000-12-20", [108.0] * 5)])
         assert R.scale_breaks(df, old).is_empty()
 
+    def test_bars_before_an_earlier_gap_are_left_alone(self):
+        """A ticker's older company is a separate instrument, so the factor isn't its own."""
+        df = pl.concat([bars("AAA", "1997-03-03", [80.0] * 5), bars("AAA", START, CHARTED)])
+        got, _ = R.repair(df, NO_SPLITS, prints("AAA", START, RAW))
+        assert closes(got, "AAA~0") == [80.0] * 5
+        assert closes(got, "AAA") == pytest.approx([50.0] * 10 + [54.0] * 10)
+
+    @pytest.mark.parametrize("stray", [1, 4])
+    def test_stray_bars_right_after_the_break_give_no_factor(self, stray):
+        charted = [100.0] * 10 + [40.0] * stray + [100.0] * 15
+        got, info = R.repair(bars("AAA", START, charted), NO_SPLITS, prints("AAA", START, [100.0] * 30))
+        assert info["rebased"].is_empty() and closes(got, "AAA") == [100.0] * 25
+
+    def test_the_prints_reach_back_to_the_oldest_last_bar_a_repair_can_use(self):
+        """Its print is stamped the evening before, a year before the first bar after the break."""
+        assert R.PRINTS_FROM <= BREAK - R.STITCH_GAP_DAYS * DAY - IST_LAG
+
     @pytest.mark.parametrize("factor,found", [(1 / 1.02, 1), (1.002, 0)])
     def test_a_small_factor_is_repaired_and_rounding_is_not(self, factor, found):
         charted = [100.0] * 10 + [100.0 * factor] * 10
@@ -186,6 +203,20 @@ class TestWiderMatch:
     def test_a_small_split_is_looked_for_only_five_days_back(self, ex_date, found):
         assert len(events(jump(0.8), splits(("AAA", ex_date, 5, 4)))) == found
 
+    @pytest.mark.parametrize("dip,after", [(1, 20), (1, 1), (4, 20)])
+    def test_a_fall_that_reverts_is_a_stray_price(self, dip, after):
+        """The split is already adjusted. Taking the dip for it would halve the history and invent a gain."""
+        df = bars("AAA", "2015-01-01", [100.0] * 20 + [41.0] * dip + [100.0] * after)
+        assert events(df, splits(("AAA", "2015-01-21", 2, 1))) == []
+
+    def test_a_split_the_stock_then_rallies_from_is_matched(self):
+        """A 3:1 whose next bars trade 65% above the split's own level, still nearer it than the old price."""
+        df = bars("AAA", "2015-01-01", [100.0] * 20 + [38.0] + [58.0] * 20)
+        assert events(df, splits(("AAA", "2015-01-21", 3, 1))) == [("AAA", "raw", 1 / 3)]
+
+    def test_a_split_on_the_last_bar_is_matched(self):
+        assert events(jump(0.41, after=1), splits(("AAA", "2015-01-21", 2, 1))) == [("AAA", "raw", 0.5)]
+
     def test_a_tight_match_wins_over_a_nearer_wide_one(self):
         """The 0.48 fall is 5 days before the ex-date. The exact 0.5, 7 days before it, is only in the wide window."""
         df = bars("AAA", "2015-01-01", [100.0] * 18 + [50.0] * 2 + [50.0 * 0.48] * 20)
@@ -223,10 +254,11 @@ class TestProvider:
         _, provider, sent = self.fetch(monkeypatch, "2010-01-01", None)
         assert len(sent) == 2 and "rebased" not in provider.info
 
-    @pytest.mark.parametrize("answer", ["no bytes", "no rows", "not parquet", "no volume"])
+    @pytest.mark.parametrize("answer", ["no bytes", "no rows", "not parquet", "no volume", "before only", "after only"])
     def test_old_prints_that_cant_be_used_end_the_run(self, monkeypatch, answer):
         old = prints("AAA", START, RAW)
         body = {"no bytes": b"", "no rows": parquet_bytes(old.clear()), "not parquet": b"<html>",
-                "no volume": parquet_bytes(old.drop("volume"))}[answer]
+                "no volume": parquet_bytes(old.drop("volume")), "before only": parquet_bytes(old[:10]),
+                "after only": parquet_bytes(old[10:])}[answer]
         with pytest.raises(errors.DataFetchError, match="old exchange prices"):
             self.fetch(monkeypatch, "1999-06-01", body)
