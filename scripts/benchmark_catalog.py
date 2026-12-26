@@ -7,8 +7,8 @@ host) in the environment; `run --help` and `report --help` list the options.
 
 The platform file (fields in scripts/benchmark/report.py) holds the container a hosted run requests and
 the platform's rates and caps; it stays outside the repo. The child gets the environment the hosted
-executor gives its subprocess, not this shell's. A run already recorded as a pass for the same engine
-commit, image, case, size, tag, CPUs and query tier is skipped, so re-running resumes.
+executor gives its subprocess, not this shell's. A clean engine skips a recorded clean pass for the
+same commit, image, case, size, tag, CPUs and query tier. Uncommitted engine changes always run.
 """
 
 import argparse
@@ -164,7 +164,8 @@ def cmd_run(args):
     done = {record_key(r) for r in recorded(args.out) if report.passed(r) and not r["engine_dirty"]}
     for size in args.sizes.split(","):
         for name in names:
-            if run_key(args.engine_commit, args.image, name, size, args.tag, args.cpus, args.query_tier) in done:
+            key = run_key(args.engine_commit, args.image, name, size, args.tag, args.cpus, args.query_tier)
+            if not args.engine_dirty and key in done:
                 print(f"skip {name} size {size}: already recorded", flush=True)
                 continue
             if not cases.in_window(datetime.now(timezone.utc), hours):

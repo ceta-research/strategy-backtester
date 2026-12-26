@@ -363,10 +363,21 @@ def test_child_cmd_passes_limits_tier_and_row_cap():
         "c.json", "out", "--limits", "l.json", "--query-tier", "small", "--row-cap", "100"]
 
 
-def test_default_tag():
-    assert cli.default_tag(Args(query_tier="small", cpus="0-3")) == "tier"
-    assert cli.default_tag(Args(query_tier=None, cpus="all")) == "unpinned"
-    assert cli.default_tag(Args(query_tier=None, cpus="0-3")) == "main"
+@pytest.mark.parametrize("options, tag", [
+    ([], "main"),
+    (["--cpus", "all"], "unpinned"),
+    (["--query-tier", "small"], "tier"),
+    (["--query-tier", "small", "--cpus", "all"], "tier"),
+    (["--query-tier", "small", "--tag", "custom"], "custom"),
+])
+def test_main_records_the_default_or_explicit_tag(tmp_path, monkeypatch, options, tag):
+    _fake_runs(monkeypatch)
+    platform, out = tmp_path / "platform.json", tmp_path / "runs.jsonl"
+    platform.write_text(json.dumps(PLATFORM))
+    monkeypatch.setattr(sys, "argv", ["benchmark_catalog.py", "run", "--platform", str(platform),
+                                     "--out", str(out), "--cases", "low_pe", "--sizes", "1", *options])
+    cli.main()
+    assert [r["tag"] for r in cli.recorded(out)] == [tag]
 
 
 def _run_args(tmp_path, **over):
@@ -376,7 +387,7 @@ def _run_args(tmp_path, **over):
     return Args(**{**base, **over})
 
 
-def _fake_runs(monkeypatch, dirty=False):
+def _fake_runs(monkeypatch, dirty=False, problems=()):
     calls = []
 
     def run_one(name, case, size, args):
@@ -385,7 +396,7 @@ def _fake_runs(monkeypatch, dirty=False):
                 "engine_commit": args.engine_commit, "engine_dirty": args.engine_dirty, "image": args.image,
                 "configs": int(size), "start_utc": "2026-11-16T12:00:00Z", "exit": 0, "wall_seconds": 1.0,
                 "peak_pss_gib": 1.0, "fetch_seconds": 0.1, "signal_seconds": 0.1, "simulation_seconds": 0.1,
-                "problems": []}
+                "problems": list(problems)}
     monkeypatch.setattr(cli, "run_one", run_one)
     monkeypatch.setattr(cli, "engine_commit", lambda: ("abc1234", dirty))
     monkeypatch.setattr(cli.cases, "in_window", lambda now, hours: True)
@@ -400,15 +411,23 @@ def test_cmd_run_goes_size_by_size_then_resumes(tmp_path, monkeypatch):
     calls.clear()
     cli.cmd_run(_run_args(tmp_path))
     assert calls == []  # every pair already recorded as a pass for this engine
-    cli.cmd_run(_run_args(tmp_path, cpus="all", tag="unpinned"))
+    cli.cmd_run(_run_args(tmp_path, cpus="0-1"))
     assert len(calls) == 4  # another CPU shape is another run
 
 
-def test_cmd_run_never_counts_a_dirty_engine_run_as_done(tmp_path, monkeypatch):
-    calls = _fake_runs(monkeypatch, dirty=True)
-    cli.cmd_run(_run_args(tmp_path))
-    cli.cmd_run(_run_args(tmp_path))
-    assert len(calls) == 8
+@pytest.mark.parametrize("prior_dirty, prior_problems, current_dirty", [
+    pytest.param(False, [], True, id="clean-to-dirty"),
+    pytest.param(True, [], False, id="dirty-to-clean"),
+    pytest.param(True, [], True, id="dirty-to-dirty"),
+    pytest.param(False, ["no result.json"], False, id="failed"),
+])
+def test_cmd_run_retries_pair(tmp_path, monkeypatch, prior_dirty, prior_problems, current_dirty):
+    args = _run_args(tmp_path, cases="low_pe", sizes="1")
+    _fake_runs(monkeypatch, dirty=prior_dirty, problems=prior_problems)
+    cli.cmd_run(args)
+    calls = _fake_runs(monkeypatch, dirty=current_dirty)
+    cli.cmd_run(args)
+    assert calls == [("low_pe", "1")]
 
 
 def test_cmd_run_stops_outside_the_window_and_under_a_held_lock(tmp_path, monkeypatch):
@@ -424,10 +443,12 @@ def test_cmd_run_stops_outside_the_window_and_under_a_held_lock(tmp_path, monkey
             cli.cmd_run(_run_args(tmp_path))
 
 
-def test_make_record_carries_the_environment_and_validity(tmp_path):
+@pytest.mark.parametrize("dirty", [False, True])
+@pytest.mark.parametrize("exit_code, problems", [(0, []), (1, ["exit 1"])])
+def test_make_record_carries_the_environment_and_validity(tmp_path, dirty, exit_code, problems):
     (tmp_path / "result.json").write_text("{}")
-    args = _run_args(tmp_path, engine_commit="abc1234", engine_dirty=False, container={"cpu": 2, "ram_gb": 4})
-    m = {"start": 0, "end": 10, "exit": 0, "timed_out": False, "wall_seconds": 10.0, "peak_pss_gib": 1.5,
+    args = _run_args(tmp_path, engine_commit="abc1234", engine_dirty=dirty, container={"cpu": 2, "ram_gb": 4})
+    m = {"start": 0, "end": 10, "exit": exit_code, "timed_out": False, "wall_seconds": 10.0, "peak_pss_gib": 1.5,
          "maxrss_gib": 1.4, "samples": [(5.0, 100)]}
     ev = lambda stage, t0, t1: {"stage": stage, "t0": t0, "t1": t1, "exclusive": t1 - t0}  # noqa: E731
     child_out = {"events": [ev("query", 0, 1), ev("fetch_ohlcv", 1, 2), ev("generate_orders", 2, 3), ev("stats", 3, 4),
@@ -436,7 +457,9 @@ def test_make_record_carries_the_environment_and_validity(tmp_path):
                  "packages": {"polars": "1"}, "cpu_model": "x", "loadavg": ["1.0", "1.0", "1.0"], "polars_threads": 2,
                  "cpus_seen": 2, "user_tier": "big", "query_tier": "big", "tier_limits": TIERS, "error": None}
     rec = cli.make_record("low_pe", "1", 1, args, m, child_out, str(tmp_path), "api.example")
-    assert rec["problems"] == [] and rec["empty_configs"] == 0 and rec["result_bytes"] == 2
+    assert rec["engine_dirty"] is dirty
+    assert rec["problems"] == problems
+    assert rec["empty_configs"] == 0 and rec["result_bytes"] == 2
     assert rec["packages"] == {"polars": "1"} and rec["cpu_model"] == "x" and rec["loadavg"] == ["1.0", "1.0", "1.0"]
     assert rec["cpus"] == "0-3" and rec["container"] == {"cpu": 2, "ram_gb": 4} and rec["api_host"] == "api.example"
     assert rec["engine_commit"] == "abc1234" and rec["stage_peaks_kib"] == {"simulation": 100}
