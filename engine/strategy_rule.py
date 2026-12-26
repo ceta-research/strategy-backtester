@@ -161,22 +161,28 @@ def _condition(obj, path, rule, candidate=False, depth=1):
             _condition(child, f"{path}[{i}]", rule, candidate, depth + 1)
 
 
-def _universe(rule):
-    obj = rule["universe"]
-    fields(obj, "rule.universe", ("exchange",), ("symbols", "filters"))
+def check_universe(obj, path):
+    fields(obj, path, ("exchange",), ("symbols",))
     if obj["exchange"] not in default_registry().codes:
-        raise ConfigError("rule.universe.exchange", "a canonical exchange code")
+        raise ConfigError(path + ".exchange", "a canonical exchange code")
     if "symbols" in obj:
         symbols = obj["symbols"]
-        _array(symbols, "rule.universe.symbols", 1, 500)
+        _array(symbols, path + ".symbols", 1, 500)
         for i, symbol in enumerate(symbols):
-            _symbol(symbol, f"rule.universe.symbols[{i}]")
+            _symbol(symbol, f"{path}.symbols[{i}]")
         if len(set(symbols)) != len(symbols):
-            raise ConfigError("rule.universe.symbols", "distinct symbols")
-    if "filters" in obj:
+            raise ConfigError(path + ".symbols", "distinct symbols")
+
+
+def _universe(rule):
+    obj = rule["universe"]
+    if isinstance(obj, dict) and "filters" in obj:
+        check_universe({k: v for k, v in obj.items() if k != "filters"}, "rule.universe")
         _array(obj["filters"], "rule.universe.filters", 1, 20)
         for i, cond in enumerate(obj["filters"]):
             _condition(cond, f"rule.universe.filters[{i}]", rule, candidate=True)
+    else:
+        check_universe(obj, "rule.universe")
 
 
 def _weights(obj, path):
@@ -239,17 +245,17 @@ def _node(node, path, rule, seen, depth=1):
         _node(child, f"{path}.{key}", rule, seen, depth + 1)
 
 
-def _rebalance(obj):
-    fields(obj, "rule.rebalance", ("frequency", "execution"), ("on",))
+def check_rebalance(obj, path):
+    fields(obj, path, ("frequency", "execution"), ("on",))
     freq = obj["frequency"]
-    _choice(freq, "rule.rebalance.frequency", ("daily", "weekly", "monthly", "quarterly"))
-    _choice(obj["execution"], "rule.rebalance.execution", ("close", "next_open"))
+    _choice(freq, path + ".frequency", ("daily", "weekly", "monthly", "quarterly"))
+    _choice(obj["execution"], path + ".execution", ("close", "next_open"))
     if freq == "daily":
         if "on" in obj:
-            raise ConfigError("rule.rebalance.on", "omit on for a daily rebalance")
+            raise ConfigError(path + ".on", "omit on for a daily rebalance")
     else:
         choices = WEEKDAYS if freq == "weekly" else ("first_trading_day", "last_trading_day")
-        _choice(obj.get("on"), "rule.rebalance.on", choices)
+        _choice(obj.get("on"), path + ".on", choices)
 
 
 def check(rule):
@@ -277,7 +283,7 @@ def check(rule):
         _lookback(spec, path, rule, spec["indicator"] != "close")
     _universe(rule)
     _node(rule["allocation"], "rule.allocation", rule, set())
-    _rebalance(rule["rebalance"])
+    check_rebalance(rule["rebalance"], "rule.rebalance")
 
 
 def _walk(node):
