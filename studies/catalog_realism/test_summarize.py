@@ -26,14 +26,17 @@ def trade(entry, exit_, qty, p_in, p_out, reason="natural", symbol="NSE:S0", sli
             "slippage": round(slippage, 2), "exit_reason": reason, "symbol": symbol}
 
 
-def test_identity_holds_when_end_of_sim_sell_costs_are_the_only_gap():
+@pytest.mark.parametrize("settled", [True, False], ids=["settled", "saved_run"])
+@pytest.mark.parametrize("planted", [0.0, 1.0])
+def test_identity_holds_with_the_end_of_sim_sell_costs_in_the_curve_or_not(settled, planted):
     t1 = trade(D(1), D(5), 100, 100.0, 110.0)
     t2 = trade(D(2), D(9), 50, 200.0, 190.0, reason="end_of_sim")
     eos_sell = (calculate_charges("NSE", 50 * 190.0, segment="EQUITY", trade_type="DELIVERY", which_side="SELL_SIDE")
                 + 50 * 190.0 * 0.0005)
-    last = 1_000_000 + t1["net_pnl"] + t2["net_pnl"] + eos_sell
+    last = 1_000_000 + t1["net_pnl"] + t2["net_pnl"] + (0 if settled else eos_sell) + planted
     out = summarize.slippage_identity(result([t1, t2], [(D(0), 1_000_000), (D(9), last)]))
-    assert out["ok"] and abs(out["gap"]) < 0.02 and out["end_of_sim_trades"] == 1
+    assert out["ok"] == (planted == 0) and out["gap"] == pytest.approx(-planted, abs=0.02)
+    assert out["end_of_sim_trades"] == 1
 
 
 def test_identity_flags_a_planted_one_rupee_gap():

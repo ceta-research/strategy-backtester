@@ -78,13 +78,14 @@ def _sell_cost(t):
 
 
 def slippage_identity(res):
-    """Σ trade net P&L against the equity curve. The curve's last point is logged before the end-of-run
-    force-close, so those trades' sell charges and slippage are the expected gap; anything else is not."""
+    """Σ trade net P&L against the equity curve, whose last point is the settled account. The study's saved runs
+    logged that point before the end-of-run force-close, so for them those trades' sell charges and slippage are
+    the expected gap. Anything else is a gap in both."""
     d = res["detailed"][0]
     trades = d["trades"]
     eos = [t for t in trades if t.get("exit_reason") == "end_of_sim"]
-    gap = sum(t["net_pnl"] for t in trades) - (d["equity_curve"][-1]["value"] - res["meta"]["capital"]
-                                               - sum(map(_sell_cost, eos)))
+    settled = sum(t["net_pnl"] for t in trades) - (d["equity_curve"][-1]["value"] - res["meta"]["capital"])
+    gap = min(settled, settled + sum(map(_sell_cost, eos)), key=abs)
     tol = 0.01 * (len(trades) + 1)
     return {"ok": abs(gap) <= tol, "gap": round(gap, 4), "tolerance": round(tol, 2), "end_of_sim_trades": len(eos)}
 
