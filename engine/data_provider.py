@@ -234,18 +234,10 @@ def one_bar_a_day(df: pl.DataFrame) -> pl.DataFrame:
 
 
 def cast_ohlcv_dtypes(df: pl.DataFrame, numeric_cols: list[str] = None) -> pl.DataFrame:
-    """Cast OHLCV columns to correct numeric types (Int64 for epochs, Float64 for prices)."""
+    """Cast OHLCV columns to correct numeric types (Int64 for epochs, Float64 for prices). Raises when one is
+    missing."""
     cols = numeric_cols or OHLCV_NUMERIC_COLS
-    cast_exprs = []
-    for col in cols:
-        if col in df.columns:
-            if "epoch" in col:
-                cast_exprs.append(pl.col(col).cast(pl.Int64).alias(col))
-            else:
-                cast_exprs.append(pl.col(col).cast(pl.Float64).alias(col))
-    if cast_exprs:
-        df = df.with_columns(cast_exprs)
-    return df
+    return df.with_columns(pl.col(col).cast(pl.Int64 if "epoch" in col else pl.Float64) for col in cols)
 
 
 def _frame(data, format="parquet"):

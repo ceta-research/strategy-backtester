@@ -181,17 +181,16 @@ def run_rule_pipeline(config_path):
     named = set(strategy_rule.named_symbols(rule))
     needed = rule_signals.needed(rule, config["parameters"])
     history = rule_signals.history_days(needed)
-    try:
-        provider, data_provider = resolve_provider(static)
-        sweep.provenance = provenance.Run(config, type(data_provider).__name__)
-        bars, members = _fetch(data_provider, static, rule["universe"], named, history)
-        if bars.is_empty():
-            return sweep.stop(NO_PRICES)
-        # Read from the whole exchange, so one suspended symbol never closes a day.
-        with reading("the session query"):
-            sessions = benchmark.fetch_sessions(provider, exchange, start - history * DAY, end, centered=False)
-    except DataFetchError as exc:
-        return sweep.stop(str(exc), "DataFetchError")
+    provider, data_provider = resolve_provider(static)
+    sweep.provenance = provenance.Run(config, type(data_provider).__name__)
+    bars, members = _fetch(data_provider, static, rule["universe"], named, history)
+    if bars.is_empty():
+        return sweep.stop(NO_PRICES)
+    # Read from the whole exchange, so one suspended symbol never closes a day.
+    with reading("the session query"):
+        sessions = benchmark.fetch_sessions(provider, exchange, start - history * DAY, end, centered=False)
+    if not sessions:  # the history alone spans months, so this is never a window with no trading day
+        raise DataFetchError("the session query returned no sessions")
 
     # The rule never reads a day that is no session, so a stray bar there is nothing to report.
     run_checks.check_prices(bars.filter(pl.col("date_epoch").is_in(sessions)), provider, [exchange],

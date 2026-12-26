@@ -42,6 +42,12 @@ def test_listed_symbols_with_no_bar_in_the_window_are_counted():
     assert found(pl.concat([before, bars(SESSIONS)]), [*SYMBOLS, "OLD", "NOPE"]) == {"symbols_missing": 2}
 
 
+@pytest.mark.parametrize("close", [None, 0.0, float("nan")])
+def test_a_listed_symbol_whose_closes_are_no_price_is_missing(close):
+    unpriced = bars(SESSIONS, ["S0"]).with_columns(pl.lit(close, pl.Float64).alias("close"))
+    assert found(pl.concat([unpriced, bars(SESSIONS, SYMBOLS[1:])]), SYMBOLS) == {"symbols_missing": 1}
+
+
 @pytest.mark.parametrize("cut,code", [
     (lambda n: SESSIONS[n:], "prices_start_late"),
     (lambda n: SESSIONS[:-n], "prices_end_early"),

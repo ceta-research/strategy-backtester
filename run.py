@@ -92,19 +92,19 @@ def main():
 
     strategy_type = raw_config.get("static", {}).get("strategy_type", "eod")
 
-    if strategy_type == "intraday":
-        from engine.intraday_pipeline import run_intraday_pipeline
-        sweep = run_intraday_pipeline(config_path)
-    elif strategy_type == "strategy_rule":
-        from engine.rule_pipeline import run_rule_pipeline
-        sweep = run_rule_pipeline(config_path)
-    else:
-        try:
+    try:
+        if strategy_type == "intraday":
+            from engine.intraday_pipeline import run_intraday_pipeline
+            sweep = run_intraday_pipeline(config_path)
+        elif strategy_type == "strategy_rule":
+            from engine.rule_pipeline import run_rule_pipeline
+            sweep = run_rule_pipeline(config_path)
+        else:
             sweep = run_pipeline(config_path)
-        except DataFetchError as e:
-            if not is_hosted:
-                raise
-            fail("DataFetchError", e, 1, e.run_warnings)
+    except DataFetchError as e:
+        if not is_hosted:
+            raise
+        fail("DataFetchError", e, 1, e.run_warnings)
 
     if not sweep.configs:
         if is_hosted:

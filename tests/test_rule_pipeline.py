@@ -444,6 +444,13 @@ def test_a_listed_symbol_with_no_prices_is_counted(market, run_rule):
     assert warned(run_rule(US_RUN)) == {"symbols_missing": 1}
 
 
+def test_a_listed_symbol_whose_bars_hold_no_price_is_counted(market, run_rule):
+    no_price = [pl.when(pl.col("symbol") == SECTORS[0]).then(None).otherwise(pl.col(c)).alias(c)
+                for c in ("open", "high", "low", "close", "average_price")]
+    market(us_market().with_columns(no_price))
+    assert warned(run_rule(US_RUN)) == {"symbols_missing": 1}
+
+
 def test_a_stretch_with_no_prices_is_counted(market, run_rule):
     hole = pl.col("date_epoch").is_between(epoch("2025-06-02"), epoch("2025-06-13"))
     market(us_market().filter(~hole))
@@ -516,6 +523,35 @@ def test_a_failed_read_of_the_sessions_ends_the_run_with_its_reason(market, tmp_
     monkeypatch.setattr(benchmark, "_query", broken)
     assert no_result(NSE_RUN, tmp_path, monkeypatch, capsys, "DataFetchError") == (
         "DataFetchError: the session query failed (CetaResearchError: Submit failed (403): forbidden)")
+
+
+def test_a_session_read_with_no_rows_is_a_failed_read_and_not_missing_prices(market, tmp_path, monkeypatch, capsys):
+    market(us_market())
+    monkeypatch.setattr(benchmark, "_query", lambda sql: pl.DataFrame())
+    code, _ = run_main(tmp_path, monkeypatch, US_RUN)
+    err = capsys.readouterr().err
+    assert code == 1 and err.strip().splitlines()[-1] == "DataFetchError: the session query returned no sessions"
+    assert "RunWarnings" not in err
+
+
+@pytest.mark.parametrize("read", ["prices", "sessions"])
+def test_a_local_run_raises_a_failed_read(read, market, tmp_path, monkeypatch):
+    market(us_market())
+
+    def broken(*args, **kw):
+        raise DataFetchError("no answer")
+    if read == "prices":
+        monkeypatch.setattr(data_provider.CRDataProvider, "fetch_ohlcv", broken)
+    else:
+        monkeypatch.setattr(benchmark, "_query", broken)
+    with pytest.raises(DataFetchError, match="no answer"):
+        run_main(tmp_path, monkeypatch, US_RUN, is_hosted=False)
+
+
+def test_a_local_run_with_no_prices_still_exits_0(market, tmp_path, monkeypatch):
+    market(us_market().clear())
+    code, out = run_main(tmp_path, monkeypatch, US_RUN, is_hosted=False)
+    assert code == 0 and not out.exists()
 
 
 def test_a_window_with_no_rebalance_ends_the_run(market, tmp_path, monkeypatch, capsys):

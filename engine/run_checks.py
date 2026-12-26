@@ -60,8 +60,9 @@ def check_prices(df, provider, exchanges, symbols, start, end, now=None):
     """Report absent symbols, thin days and long gaps in the requested window."""
     start = max(start, 0)
     if symbols:
-        window = df.select("date_epoch", "symbol").filter(pl.col("date_epoch").is_between(start, end))
-        warn("symbols_missing", len(set(symbols) - set(window["symbol"].unique())))
+        priced = df.filter(pl.col("date_epoch").is_between(start, end), pl.col("close").is_finite(),
+                           pl.col("close") > 0)
+        warn("symbols_missing", len(set(symbols) - set(priced["symbol"].unique())))
 
     have, _, thin = _split_days(complete_days(df))
     warn("thin_session", sum(epoch >= start for epoch in thin))

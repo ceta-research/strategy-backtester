@@ -326,6 +326,24 @@ def test_a_provider_that_cant_read_prices_raises_a_fetch_error(provider, answer,
         source.fetch_ohlcv(["NSE"], None, 1577836800, 1582934400, 0)
 
 
+@pytest.mark.parametrize("provider", [CRDataProvider, BhavcopyDataProvider, NseChartingDataProvider,
+                                      NseChartingRepairedProvider])
+@pytest.mark.parametrize("lost", ["open", "volume"])
+def test_prices_without_a_column_are_a_fetch_error(provider, lost, monkeypatch):
+    day = 1577836800
+    prices = pl.DataFrame({"symbol": ["A.NS" if provider is CRDataProvider else "A"] * 2, "date_epoch": [day, day + 86400],
+                           **{c: [10.0, 10.0] for c in ("open", "high", "low", "close", "average_price", "volume")}})
+    splits = pl.DataFrame({"symbol": ["B"], "ex_epoch": [1577836800], "ex_date": ["2020-01-01"], "num": [2.0], "den": [1.0]})
+    source = provider(format="parquet") if provider is CRDataProvider else provider()
+
+    def fetch(df):
+        stub_queries(monkeypatch, lambda sql, format: parquet_bytes(splits if "splits_calendar" in sql else df))
+        return source.fetch_ohlcv(["NSE"], ["A"], day, day + 86400, 0)
+    assert fetch(prices).height == 2
+    with pytest.raises(errors.DataFetchError, match=f"^the price query failed .*{lost}"):
+        fetch(prices.drop(lost))
+
+
 def test_a_split_calendar_that_cant_be_read_is_named_apart_from_the_prices(monkeypatch):
     def answers(sql, format):
         if "splits_calendar" in sql:
