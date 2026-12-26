@@ -3,13 +3,8 @@
 import pytest
 
 from engine import rule_schedule
-from engine.calendar import get_calendar
+from engine.calendar import get_calendar, session_date_str
 from tests.rule_bars import epoch, weekdays
-
-
-def dates(epochs):
-    import datetime as dt
-    return [dt.datetime.fromtimestamp(e, tz=dt.timezone.utc).strftime("%Y-%m-%d") for e in epochs]
 
 
 def due(exchange, start, end, frequency, on=None, sessions=None, lead="2024-12-02"):
@@ -18,7 +13,8 @@ def due(exchange, start, end, frequency, on=None, sessions=None, lead="2024-12-0
     if sessions is None:
         sessions = cal.trading_day_epochs(epoch(lead), epoch(end))
     rebalance = {"frequency": frequency, "execution": "close", **({"on": on} if on else {})}
-    return dates(rule_schedule.rebalance_epochs(sessions, rebalance, cal, epoch(start), epoch(end)))
+    found = rule_schedule.rebalance_epochs(sessions, rebalance, cal, epoch(start), epoch(end))
+    return [session_date_str(e) for e in found]
 
 
 def test_daily_is_every_session_in_the_window():

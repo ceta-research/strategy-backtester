@@ -6,10 +6,10 @@ import polars as pl
 
 from engine import benchmark, rule_signals, strategy_rule
 from engine.calendar import get_calendar, session_date_str
-from engine.config_loader import ConfigError, benchmark_ref, read_config
+from engine.config_loader import (DEFAULT_START_MARGIN, ConfigError, benchmark_ref, check_window, read_config,
+                                  static_profile)
 from engine.constants import SECONDS_IN_ONE_DAY as DAY
-from engine.execution import execution_profile
-from engine.pipeline import _no_result, record_profile, resolve_provider
+from engine.data_provider import resolve_provider
 from engine.rule_decision import decide
 from engine.rule_portfolio import simulate
 from engine.rule_schedule import rebalance_epochs
@@ -20,6 +20,7 @@ from lib.equity_curve import Frequency
 
 PROVIDERS = ("cr", "nse_charting", "nse_charting_repaired")
 NO_PRICES = "no price data for the rule's instruments and dates"
+MAX_BAR_AGE = 5  # sessions a named symbol's last bar stays good for (docs/STRATEGY_RULES.md)
 
 
 def check_request(raw):
@@ -32,16 +33,12 @@ def check_request(raw):
         raise ConfigError("static.strategy_type", "strategy_rule")
     start = strategy_rule.number(static["start_epoch"], "static.start_epoch", integer=True)
     end = strategy_rule.number(static["end_epoch"], "static.end_epoch", integer=True)
-    if start >= end:
-        raise ConfigError("static.start_epoch", "an epoch before static.end_epoch")
-    capital = strategy_rule.number(static.get("start_margin", 1_000_000), "static.start_margin")
+    check_window(start, end)
+    capital = strategy_rule.number(static.get("start_margin", DEFAULT_START_MARGIN), "static.start_margin")
     if capital <= 0:
         raise ConfigError("static.start_margin", "a number above 0")
     benchmark_ref(static.get("benchmark", ""))
-    try:
-        profile = execution_profile(static.get("execution_profile", ""))
-    except ValueError as exc:
-        raise ConfigError("static.execution_profile", str(exc)) from exc
+    profile = static_profile(static)
 
     strategy_rule.check(rule)
     params = strategy_rule.parameter_values(rule, raw.get("parameters", {}))
@@ -84,7 +81,7 @@ def _fetch(provider, static, universe, named, needed):
 
 def _sessions(bars, exchange, provider):
     counts = bars.group_by("date_epoch", maintain_order=True).len(name="n").rename({"date_epoch": "epoch"})
-    return benchmark.open_sessions(benchmark.sessions(counts, centered=False), exchange, provider)
+    return benchmark.open_sessions(counts, exchange, provider, centered=False)
 
 
 def _priced(column):
@@ -93,8 +90,6 @@ def _priced(column):
 
 def _decisions(config, bars, sessions, due, members, named, needed):
     rule, params = config["rule"], config["parameters"]
-    if not needed:
-        return [(at, decide(rule, params, {}, {})) for at in due]
     if not any(kind == "select" for kind, _ in strategy_rule.nodes(rule)):
         members = set()
         bars = bars.filter(pl.col("symbol").is_in(named))
@@ -118,7 +113,7 @@ def _decisions(config, bars, sessions, due, members, named, needed):
                 current[symbol] = row
             row = next(rows, None)
         if at in dates:
-            recent = {s: values for s, (seen, values) in last.items() if i - seen <= benchmark.MAX_GAP}
+            recent = {s: values for s, (seen, values) in last.items() if i - seen <= MAX_BAR_AGE}
             decisions.append((at, decide(rule, params, current, recent)))
     return decisions
 
@@ -126,12 +121,11 @@ def _decisions(config, bars, sessions, due, members, named, needed):
 def _prices(bars, decided, start):
     held = {s for _, decision in decided if decision is not None for s in decision.weights}
     prices, instruments = {}, {}
-    if held:
-        used = bars.select("date_epoch", "symbol", "instrument", "open", "close").filter(
-            (pl.col("date_epoch") >= start) & pl.col("symbol").is_in(held))
-        for at, symbol, instrument, opening, close in used.iter_rows():
-            prices.setdefault(at, {})[symbol] = opening, close
-            instruments[symbol] = instrument
+    used = bars.select("date_epoch", "symbol", "instrument", "open", "close").filter(
+        (pl.col("date_epoch") >= start) & pl.col("symbol").is_in(held))
+    for at, symbol, instrument, opening, close in used.iter_rows():
+        prices.setdefault(at, {})[symbol] = opening, close
+        instruments[symbol] = instrument
     return prices, instruments
 
 
@@ -176,7 +170,7 @@ def run_rule_pipeline(config_path, data_provider=None):
     start, end = static["start_epoch"], static["end_epoch"]
     capital = static["start_margin"]
     sweep = SweepResult("strategy_rule", "PORTFOLIO", exchange, capital, description=rule["name"])
-    record_profile(sweep, profile)
+    sweep.record_profile(profile)
 
     named = set(strategy_rule.named_symbols(rule))
     needed = rule_signals.needed(rule, config["parameters"])
@@ -185,27 +179,25 @@ def run_rule_pipeline(config_path, data_provider=None):
         sweep.provenance = provenance.Run(config, type(data_provider).__name__)
         bars, members = _fetch(data_provider, static, rule["universe"], named, needed)
     except DataFetchError as exc:
-        return _no_result(sweep, str(exc))
+        return sweep.stop(str(exc))
 
     if bars.is_empty():
-        return _no_result(sweep, NO_PRICES)
+        return sweep.stop(NO_PRICES)
     sessions = _sessions(bars, exchange, provider)
     window = [s for s in sessions if start <= s <= end]
-    if not window:
-        return _no_result(sweep, NO_PRICES)
     bars = bars.filter(pl.col("date_epoch").is_in(sessions))
     priced = _priced("close") | _priced("open")
-    if not bars.select((priced & (pl.col("date_epoch") >= start)).any()).item():
-        return _no_result(sweep, NO_PRICES)
+    if bars.filter(priced & pl.col("date_epoch").is_in(window)).is_empty():
+        return sweep.stop(NO_PRICES)
     missing = named - set(bars.select(pl.col("symbol").filter(priced).unique())["symbol"])
     if missing:
-        return _no_result(sweep, "no price data for " + ", ".join(sorted(missing)))
+        return sweep.stop("no price data for " + ", ".join(sorted(missing)))
     due = rebalance_epochs(sessions, rule["rebalance"], get_calendar(exchange), start, end)
     if not due:
-        return _no_result(sweep, "no rebalance falls in the requested window")
+        return sweep.stop("no rebalance falls in the requested window")
     decided = _decisions(config, bars, sessions, due, members, named, needed)
     if all(d is None for _, d in decided):
-        return _no_result(sweep, "no rebalance could be decided, the rule needs more price history")
+        return sweep.stop("no rebalance could be decided, the rule needs more price history")
 
     prices, instruments = _prices(bars, decided, start)
     account = simulate(decided, prices, window, exchange=exchange, execution=rule["rebalance"]["execution"],

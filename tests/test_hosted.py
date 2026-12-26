@@ -19,7 +19,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 import run  # noqa: E402
-from engine import charting_repairs, hosted, pipeline  # noqa: E402
+from engine import charting_repairs, data_provider, hosted, pipeline  # noqa: E402
 from engine.constants import SECONDS_IN_ONE_DAY  # noqa: E402
 from engine.config_loader import read_config  # noqa: E402
 from engine.signals import factor_composite, low_pe, trending_value  # noqa: E402
@@ -362,7 +362,7 @@ class StubProvider:
 @pytest.fixture
 def stub_data(monkeypatch):
     for name in ("CRDataProvider", "BhavcopyDataProvider", "NseChartingDataProvider", "NseChartingRepairedProvider"):
-        monkeypatch.setattr(pipeline, name, StubProvider)
+        monkeypatch.setattr(data_provider, name, StubProvider)
     StubProvider.frame = make_deterministic_data()
     return StubProvider
 
@@ -482,7 +482,7 @@ def test_a_hosted_run_on_the_repaired_provider_records_its_repairs(tmp_path, mon
 
 def test_a_symbol_list_keeps_its_symbols_and_the_whole_tables_repairs(stub_http):
     raw_split_on_sym1(stub_http)
-    provider = pipeline.NseChartingRepairedProvider()
+    provider = data_provider.NseChartingRepairedProvider()
     whole = provider.fetch_ohlcv(["NSE"], None, 1577836800, 1577836800 + 59 * SECONDS_IN_ONE_DAY, 0)
     counts = charting_repairs.summary(provider.info)
     one = provider.fetch_ohlcv(["NSE"], ["SYM2"], 1577836800, 1577836800 + 59 * SECONDS_IN_ONE_DAY, 0)

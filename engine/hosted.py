@@ -14,7 +14,7 @@ import os
 import re
 
 from engine.config_loader import (EXCHANGE, SWEEP_SECTIONS, SYMBOL, UNREAD_STATIC, ConfigError, build_config,
-                                  combinations, is_number, is_rule_request, param_name, sections)
+                                  combinations, is_number, param_name, sections)
 
 STRATEGIES = ("eod_breakout", "eod_technical", "factor_composite", "low_pe", "momentum_cascade",
               "quality_dip_tiered", "trending_value")
@@ -43,7 +43,7 @@ def check(raw):
     (config_loader.validate_config) included."""
     if not isinstance(raw, dict):
         raise ConfigError("", "an object with sections " + ", ".join(SECTIONS))
-    if is_rule_request(raw):
+    if isinstance(raw.get("static"), dict) and raw["static"].get("strategy_type") == "strategy_rule":
         from engine.rule_pipeline import check_request
         check_request(raw)
         return

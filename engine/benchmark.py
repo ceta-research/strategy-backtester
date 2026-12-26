@@ -143,12 +143,12 @@ def fetch_sessions(provider, exchange, lo, hi):
     if provider == "cr" and not counts.is_empty():
         counts = (counts.with_columns(midnight(pl.col("epoch")).alias("epoch"))
                         .group_by("epoch", maintain_order=True).agg(pl.col("n").sum()))
-    found = [e for e in sessions(counts) if lo <= e <= hi]
-    return open_sessions(found, exchange, provider)
+    return [e for e in open_sessions(counts, exchange, provider) if lo <= e <= hi]
 
 
-def open_sessions(found, exchange, provider):
-    """Keep observed sessions except where the calendar covers the year and marks a day closed."""
+def open_sessions(counts, exchange, provider, centered=True):
+    """sessions(counts) without the days the calendar marks closed, in the years its holidays cover."""
+    found = sessions(counts, centered)
     cal = try_get_calendar(exchange)
     if cal is None:
         return found

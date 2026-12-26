@@ -785,3 +785,28 @@ class NseChartingRepairedProvider(NseChartingDataProvider):
         df = df.sort(["instrument", "date_epoch"])
         print(f"  Fetched {df.height} rows, {df['instrument'].n_unique()} instruments (nse_charting_day, repaired)")
         return df
+
+
+def resolve_provider(static, data_provider=None):
+    """(name, provider) for static.data_provider; a provider passed in is the one it names."""
+    provider_type = static.get("data_provider", "cr")
+    if data_provider is None:
+        if provider_type == "bhavcopy":
+            data_provider = BhavcopyDataProvider()
+        elif provider_type == "nse_charting":
+            data_provider = NseChartingDataProvider()
+        elif provider_type == "nse_charting_repaired":
+            data_provider = NseChartingRepairedProvider()
+        else:
+            provider_type = "cr"
+            data_provider = CRDataProvider(
+                format="parquet",
+                timeout=static.get("cr_api_timeout", 600),
+                memory_mb=static.get("cr_api_memory_mb", 16384),
+                threads=static.get("cr_api_threads", 6),
+                disk_mb=static.get("cr_api_disk_mb", 40960),
+                spike_threshold=static.get("price_oscillation_spike", 2.0),
+                mild_threshold=static.get("price_oscillation_mild", 1.3),
+                min_mild_count=static.get("price_oscillation_min_count", 5),
+            )
+    return provider_type, data_provider

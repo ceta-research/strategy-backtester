@@ -89,7 +89,7 @@ def decide(rule, params, members, named):
     """Return None if an if on a reached path has no answer. Unknown filters exclude the member."""
     weights, paths, reached = {}, {}, []
     filters = rule["universe"].get("filters", [])
-    eligible = None if filters else members
+    eligible = None
 
     def assign(symbol, weight, path):
         weights[symbol] = weights.get(symbol, 0) + weight

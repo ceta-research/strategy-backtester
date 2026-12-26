@@ -9,7 +9,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from engine import hosted
-from engine.config_loader import is_rule_request, read_config
+from engine.config_loader import read_config
 from engine.pipeline import run_pipeline
 
 
@@ -91,7 +91,7 @@ def main():
     if strategy_type == "intraday":
         from engine.intraday_pipeline import run_intraday_pipeline
         sweep = run_intraday_pipeline(config_path)
-    elif is_rule_request(raw_config):
+    elif strategy_type == "strategy_rule":
         from engine.rule_pipeline import run_rule_pipeline
         sweep = run_rule_pipeline(config_path)
     else:

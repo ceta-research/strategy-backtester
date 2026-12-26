@@ -7,7 +7,8 @@ from pathlib import Path
 
 import polars as pl
 
-DAY = 86400
+from engine.constants import SECONDS_IN_ONE_DAY as DAY
+
 RULES = Path(__file__).resolve().parent / "fixtures" / "rules"
 
 
@@ -65,25 +66,20 @@ def cash_rule(**changes):
             **changes}
 
 
+DELETE = object()
+
+
 def edited(rule, path, value):
-    """A copy of rule with the value at a dotted path set; "a.b[0].c" steps into lists."""
+    """A copy of rule with the value at a dotted path set, or removed for DELETE; "a.b[0].c" steps into lists."""
     out = copy.deepcopy(rule)
-    *steps, last = path.replace("[", ".").replace("]", "").split(".")
+    *steps, last = [int(s) if s.isdigit() else s for s in path.replace("[", ".").replace("]", "").split(".")]
     owner = out
     for step in steps:
-        owner = owner[int(step) if isinstance(owner, list) else step]
-    owner[int(last) if isinstance(owner, list) else last] = value
-    return out
-
-
-def without(rule, path):
-    """A copy of rule with the key at a dotted path removed."""
-    out = copy.deepcopy(rule)
-    *steps, last = path.replace("[", ".").replace("]", "").split(".")
-    owner = out
-    for step in steps:
-        owner = owner[int(step) if isinstance(owner, list) else step]
-    del owner[last]
+        owner = owner[step]
+    if value is DELETE:
+        del owner[last]
+    else:
+        owner[last] = value
     return out
 
 

@@ -70,8 +70,7 @@ def _indicator(indicator, n):
         change = close.diff()
         gain = _seeded_mean(change.clip(lower_bound=0), n, 1 / n)
         loss = _seeded_mean((-change).clip(lower_bound=0), n, 1 / n)
-        return (pl.when(loss == 0).then(pl.when(gain == 0).then(50.0).otherwise(100.0))
-                  .otherwise(100 - 100 / (1 + gain / loss)))
+        return (100 * gain / (gain + loss)).fill_nan(50.0)  # 0/0: no move either way
     if indicator == "volatility":
         if n == 1:
             return pl.lit(None, dtype=pl.Float64)
@@ -83,21 +82,17 @@ def _indicator(indicator, n):
     raise ValueError("unknown indicator")
 
 
-def signal_rows(bars, needed, keep=None):
+def signal_rows(bars, needed, keep=pl.lit(True)):
     """Compute one full-history column at a time, retaining only the requested rows."""
     bars = bars.sort("instrument", "date_epoch")
-    mask = bars.select(keep).to_series() if keep is not None else None
-    rows = bars.select("symbol", "instrument", "date_epoch")
-    if mask is not None:
-        rows = rows.filter(mask)
+    mask = bars.with_columns(keep.alias("keep"))["keep"]
+    rows = bars.select("symbol", "instrument", "date_epoch").filter(mask)
     computed = {}
     for name, spec in needed.items():
         if spec in computed:
             values = rows[computed[spec]].alias(name)
         else:
-            values = bars.select(_indicator(*spec).over("instrument").alias(name)).to_series()
-            if mask is not None:
-                values = values.filter(mask)
+            values = bars.select(_indicator(*spec).over("instrument").alias(name)).to_series().filter(mask)
             computed[spec] = name
         rows = rows.with_columns(values)
     return rows

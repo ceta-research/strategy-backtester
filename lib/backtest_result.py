@@ -29,6 +29,7 @@ See docs/BACKTEST_GUIDE.md for full schema and usage.
 import json
 import logging
 import os
+from dataclasses import asdict
 from datetime import datetime, timezone
 
 from lib.metrics import compute_metrics_from_curve
@@ -538,6 +539,18 @@ class SweepResult:
         self.no_result_reason = None  # set when the pipeline stops before any config runs
         self.provenance = None  # a lib.provenance.Run, written as "provenance" when set
         self.param_values = {}  # config_id -> each sweep section's values, written beside params
+
+    def stop(self, reason):
+        """End the run with no configs, saying why."""
+        print(f"No result: {reason}. Aborting.")
+        self.no_result_reason = reason
+        return self
+
+    def record_profile(self, profile):
+        """Note a named engine.execution profile and its slippage; an unnamed one changes nothing."""
+        if profile.name:
+            self.meta["execution_profile"] = asdict(profile)
+            self.meta["slippage_bps"] = profile.slippage_rate * 10_000
 
     def add_config(self, params, result, values=None):
         """Add a completed config. result.compute() is called if needed.

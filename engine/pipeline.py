@@ -13,7 +13,6 @@ or when the user interprets results as "portfolio in mixed local currencies."
 import sys
 import os
 import time
-from dataclasses import asdict
 
 import polars as pl
 
@@ -30,8 +29,7 @@ from engine.config_loader import (
     get_exit_config_iterator,
     get_simulation_config_iterator,
 )
-from engine.data_provider import (CRDataProvider, BhavcopyDataProvider, NseChartingDataProvider,
-                                  NseChartingRepairedProvider)
+from engine.data_provider import resolve_provider
 from engine import simulator
 from engine.benchmark import Benchmark
 from engine.execution import DEFAULT_SLIPPAGE_RATE, execution_profile
@@ -59,43 +57,6 @@ def build_context(config):
         "multiprocessing_workers": static.get("multiprocessing_workers", 4),
         "anomalous_drop_threshold_pct": static.get("anomalous_drop_threshold_pct", 20),
     }
-
-
-def _no_result(sweep, reason):
-    """Return the sweep with no configs, saying why."""
-    print(f"No result: {reason}. Aborting.")
-    sweep.no_result_reason = reason
-    return sweep
-
-
-def resolve_provider(static, data_provider):
-    provider_type = static.get("data_provider", "cr")  # a provider passed in is the one this names
-    if data_provider is None:
-        if provider_type == "bhavcopy":
-            data_provider = BhavcopyDataProvider()
-        elif provider_type == "nse_charting":
-            data_provider = NseChartingDataProvider()
-        elif provider_type == "nse_charting_repaired":
-            data_provider = NseChartingRepairedProvider()
-        else:
-            provider_type = "cr"
-            data_provider = CRDataProvider(
-                format="parquet",
-                timeout=static.get("cr_api_timeout", 600),
-                memory_mb=static.get("cr_api_memory_mb", 16384),
-                threads=static.get("cr_api_threads", 6),
-                disk_mb=static.get("cr_api_disk_mb", 40960),
-                spike_threshold=static.get("price_oscillation_spike", 2.0),
-                mild_threshold=static.get("price_oscillation_mild", 1.3),
-                min_mild_count=static.get("price_oscillation_min_count", 5),
-            )
-    return provider_type, data_provider
-
-
-def record_profile(sweep, profile):
-    if profile.name:
-        sweep.meta["execution_profile"] = asdict(profile)
-        sweep.meta["slippage_bps"] = profile.slippage_rate * 10_000
 
 
 @provenance.finishes_run
@@ -141,8 +102,7 @@ def run_pipeline(config_path, data_provider=None):
                         description=f"EOD {strategy_type} sweep")
 
     context = build_context(config)
-    if context["execution_profile"]:
-        record_profile(sweep, execution_profile(context["execution_profile"]))
+    sweep.record_profile(execution_profile(context["execution_profile"]))
 
     # Fetch data
     print("\n--- Fetching Data ---")
@@ -174,28 +134,28 @@ def run_pipeline(config_path, data_provider=None):
             prefetch_days=static["prefetch_days"],
         )
     except DataFetchError as e:
-        return _no_result(sweep, str(e))
+        return sweep.stop(str(e))
 
     if df_tick_data.is_empty():
-        return _no_result(sweep, "no price data for the config's instruments and dates")
+        return sweep.stop("no price data for the config's instruments and dates")
 
     # Signal generation (strategy-specific scanner + order gen)
     try:
         df_orders = signal_gen.generate_orders(context, df_tick_data)
     except DataFetchError as e:
-        return _no_result(sweep, str(e))
+        return sweep.stop(str(e))
 
     if not df_orders.is_empty():
         validate_orders(df_orders, strategy_type)
 
     if df_orders.is_empty():
-        return _no_result(sweep, "the strategy generated no orders for this data and config")
+        return sweep.stop("the strategy generated no orders for this data and config")
 
     # Sanitize orders: remove zero-price entries only (no return cap - matches ATO_Simulator)
     df_orders = sanitize_orders(df_orders, max_return_mult=999.0)
 
     if df_orders.is_empty():
-        return _no_result(sweep, "every order had a zero or missing price")
+        return sweep.stop("every order had a zero or missing price")
 
     benchmark = Benchmark.fetch(static["benchmark"], provider_type, data_provider, df_tick_data, exchanges,
                                 static["start_epoch"], static["end_epoch"])

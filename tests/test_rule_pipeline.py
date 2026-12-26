@@ -14,7 +14,7 @@ from engine.signals.base import DataFetchError
 from lib import provenance
 from lib.backtest_result import BacktestResult
 from tests.api_stub import stub_queries
-from tests.rule_bars import cash_rule, edited, epoch, frame, momentum, request, rotation, without
+from tests.rule_bars import DAY, DELETE, cash_rule, edited, epoch, frame, momentum, request, rotation
 from tests.test_hosted import last_stderr_line, run_main
 
 HASH = "sha256:" + "a" * 64
@@ -67,7 +67,7 @@ def market(monkeypatch):
             calls.append({"provider": type(self).__name__, "exchanges": exchanges, "prefetch_days": prefetch_days,
                           "symbols": sorted(symbols) if symbols else None})
             keep = symbols if symbols else listed
-            got = df.filter((pl.col("date_epoch") >= start_epoch - prefetch_days * 86400)
+            got = df.filter((pl.col("date_epoch") >= start_epoch - prefetch_days * DAY)
                             & (pl.col("date_epoch") <= end_epoch))
             return got if keep is None else got.filter(pl.col("symbol").is_in(list(keep)))
         for cls in (data_provider.CRDataProvider, data_provider.NseChartingDataProvider,
@@ -259,7 +259,7 @@ def test_a_rule_with_symbols_fetches_them_and_the_ones_it_names(market, run_rule
 
 def test_a_us_rule_over_an_exchange_also_fetches_the_names_listed_elsewhere(market, run_rule):
     calls = market(us_market(), listed=SECTORS)
-    rule = without(rotation(), "universe.symbols")
+    rule = edited(rotation(), "universe.symbols", DELETE)
     trades = detail(run_rule(request(rule, "2024-09-02", "2025-12-31", start_margin=100_000)))["trades"]
     assert [c["symbols"] for c in calls] == [None, ["QQQ", "SPY", "TLT"]]
     assert {"US:QQQ", "US:TLT"} <= {t["symbol"] for t in trades}
@@ -402,7 +402,7 @@ def test_a_bad_request_is_refused_before_any_fetch(path, value, field, tmp_path,
 @pytest.mark.parametrize("path,field", [("static.start_epoch", "static.start_epoch"),
                                         ("static.end_epoch", "static.end_epoch"), ("rule", "rule")])
 def test_a_missing_part_is_refused(path, field):
-    assert refused(without(NSE_RUN, path)) == field
+    assert refused(edited(NSE_RUN, path, DELETE)) == field
 
 
 def test_the_guides_example_request_is_accepted():

@@ -46,7 +46,7 @@ DISPATCHES = {
     (None, "simulation", "order_sorting_type"): Dispatch("engine/ranking.py", "sort_orders", "order_sorting_type"),
     (None, "simulation", "default_sorting_type"): Dispatch("engine/ranking.py", "sort_orders", "default_sorting_type"),
     (None, "static", "data_provider"): Dispatch(
-        "engine/pipeline.py", "resolve_provider", "provider_type", fallback="cr"),
+        "engine/data_provider.py", "resolve_provider", "provider_type", fallback="cr"),
     ("trending_value", "entry", "rebalance_frequency"): Dispatch(
         "engine/signals/trending_value.py", "compute_rebalance_epochs", "frequency", fallback="monthly"),
 }

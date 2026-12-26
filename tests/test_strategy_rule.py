@@ -4,7 +4,7 @@ import pytest
 
 from engine import strategy_rule
 from engine.config_loader import ConfigError
-from tests.rule_bars import cash_rule, edited, momentum, rotation, without
+from tests.rule_bars import DELETE, cash_rule, edited, momentum, rotation
 
 COND = "allocation.if.condition.compare"
 FIXED = "allocation.if.else.weight"
@@ -30,6 +30,7 @@ def test_the_format_docs_rules_pass(rule):
     ("allocation.if.then.select.count", 10.0),
     ("allocation.if.then.select.count", 1),
     ("allocation.if.then.select.count", 500),
+    ("allocation.if.then.select.count", {"param": "lookback_days"}),
     ("signals.avg_turnover.lookback", 1260),
     ("parameters.top_n.default", 1),
     ("parameters.top_n.default", 30),
@@ -112,7 +113,6 @@ def test_values_on_a_bound_pass(path, value):
     ("allocation.if.then.select.rank_by", "nope", "rule.allocation.if.then.select.rank_by"),
     ("allocation.if.then.select.order", "up", "rule.allocation.if.then.select.order"),
     ("allocation.if.then.select.count", 501, "rule.allocation.if.then.select.count"),
-    ("allocation.if.then.select.count", {"param": "lookback_days"}, None),
     ("parameters.top_n.maximum", 501, "rule.allocation.if.then.select.count.param"),
     ("parameters.lookback_days.minimum", 0, "rule.signals.momentum.lookback.param"),
     ("parameters.lookback_days.maximum", 1261, "rule.signals.momentum.lookback.param"),
@@ -136,11 +136,7 @@ def test_values_on_a_bound_pass(path, value):
     ("rebalance", {"frequency": "weekly", "on": "first_trading_day", "execution": "close"}, "rule.rebalance.on"),
 ])
 def test_a_bad_value_is_refused_at_its_path(path, value, field):
-    rule = edited(momentum(), path, value)
-    if field is None:
-        strategy_rule.check(rule)
-    else:
-        assert refused(rule) == field
+    assert refused(edited(momentum(), path, value)) == field
 
 
 @pytest.mark.parametrize("path", [
@@ -153,7 +149,7 @@ def test_a_bad_value_is_refused_at_its_path(path, value, field):
     f"{FIXED}.children[0].asset.symbol", "rebalance.frequency", "rebalance.on", "rebalance.execution",
 ])
 def test_a_missing_field_is_refused_at_its_path(path):
-    assert refused(without(momentum(), path)) == f"rule.{path}"
+    assert refused(edited(momentum(), path, DELETE)) == f"rule.{path}"
 
 
 @pytest.mark.parametrize("rule", [None, [], "rule", 1])

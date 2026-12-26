@@ -16,7 +16,7 @@ def _period(day, frequency):
 
 def rebalance_epochs(sessions, rebalance, calendar, start_epoch, end_epoch):
     frequency = rebalance["frequency"]
-    if not sessions or frequency == "daily":
+    if frequency == "daily":
         return [s for s in sessions if start_epoch <= s <= end_epoch]
 
     days = [session_date_for_epoch(s) for s in sessions]

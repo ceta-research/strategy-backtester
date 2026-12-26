@@ -4,7 +4,7 @@ import re
 from decimal import Decimal
 
 from engine.calendar import default_registry
-from engine.config_loader import EXCHANGE, ConfigError, is_number, param_name
+from engine.config_loader import ConfigError, is_number, param_name
 
 ID = re.compile(r"[a-z][a-z0-9_]{0,39}")
 SYMBOL = re.compile(r"[A-Z0-9][A-Z0-9&._-]{0,29}")
@@ -164,9 +164,7 @@ def _condition(obj, path, rule, candidate=False, depth=1):
 def _universe(rule):
     obj = rule["universe"]
     fields(obj, "rule.universe", ("exchange",), ("symbols", "filters"))
-    code = obj["exchange"]
-    if (not isinstance(code, str) or not re.fullmatch(EXCHANGE, code) or len(code) < 2 or not code.isalpha()
-            or code not in default_registry().codes):
+    if obj["exchange"] not in default_registry().codes:
         raise ConfigError("rule.universe.exchange", "a canonical exchange code")
     if "symbols" in obj:
         symbols = obj["symbols"]
