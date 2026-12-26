@@ -16,9 +16,9 @@ Repeatable process for discovering the best config for any strategy. Apply these
 
 Known-good ranges learned from eod_breakout optimization (1500+ configs tested). Use as starting points.
 
-### Universal Filters (use with EVERY strategy)
+### Universal Filters (use wherever the strategy reads them)
 
-These filters are the most impactful across all strategies tested. Include them in every strategy config, even if the strategy doesn't explicitly require them.
+These filters are the most impactful across all strategies tested. Set each one the strategy reads: a config with a key its builder doesn't return is refused at load. `python -m engine.params_export` lists every strategy's keys. `direction_score` belongs to eod_breakout and eod_technical; enhanced_breakout, momentum_dip_quality and momentum_top_gainers take the same filter as `direction_score_n_day_ma` and `direction_score_threshold`.
 
 | Filter | Config | Why it matters |
 |--------|--------|----------------|
@@ -50,7 +50,7 @@ These filters are the most impactful across all strategies tested. Include them 
 | Parameter | Known-good range | Default | Notes |
 |-----------|-----------------|---------|-------|
 | `regime_sma_period` | 0, 100, 200 | 0 | 0 = disabled. 200 is standard. |
-| `direction_score` | `{n_day_ma: 3, score: 0.54}` | disabled | **Recommended for all strategies.** See Universal Filters above. |
+| `direction_score` | `{n_day_ma: 3, score: 0.54}` | disabled | **Recommended wherever the strategy reads it.** See Universal Filters above. |
 
 ### Simulation Parameters
 
@@ -69,17 +69,17 @@ These filters are the most impactful across all strategies tested. Include them 
 
 ### Round 0: Baseline (1 config)
 
-Set all params to known-good defaults. Run once. This establishes floor performance.
+Set all params to known-good defaults. Run once. This establishes floor performance. The templates in this section use eod_breakout's keys; swap in your strategy's.
 
 ```yaml
 # strategies/{name}/config_baseline.yaml
 entry:
   # all params at single default values from shared priors + strategy defaults
   direction_score:
-    - {n_day_ma: 3, score: 0.54}    # always include
+    - {n_day_ma: 3, score: 0.54}
 exit:
   trailing_stop_pct: [10]
-  max_hold_days: [252]
+  min_hold_time_days: [0]
 simulation:
   order_sorting_type: [top_gainer]
   max_positions: [15]
@@ -93,7 +93,7 @@ Record: CAGR, Calmar, MDD, trade count. This is the number to beat.
 
 **Scope: ALL sweepable parameters.** This includes entry params, exit params, AND simulation params. In particular:
 - `order_sorting_type` MUST be swept: [top_gainer, top_performer, top_average_txn, top_dipper]
-- `direction_score` variants MUST be swept as compound configs
+- `direction_score` variants, where the strategy reads it, MUST be swept as compound configs
 - `max_positions` MUST be swept
 
 **Method:** For each param, create a sweep with 8-10 values spanning the full plausible range. Keep all other params fixed at baseline values.
@@ -104,7 +104,7 @@ Record: CAGR, Calmar, MDD, trade count. This is the number to beat.
 # Everything else: fixed at baseline
 exit:
   trailing_stop_pct: [3, 5, 8, 10, 15, 20, 30, 50]
-  max_hold_days: [252]
+  min_hold_time_days: [0]
 ```
 
 **Configs per param:** 8-10. For N params: 8-10 x N total configs across all Round 1 runs.
@@ -130,14 +130,14 @@ exit:
 ```yaml
 # strategies/{name}/config_round2.yaml — cross EVERYTHING
 entry:
-  momentum_lookback_days: [168, 189, 210]    # IMPORTANT: 3 values
-  rebalance_interval_days: [35, 42, 50]      # IMPORTANT: 3 values
+  n_day_high: [2, 3, 5]                       # IMPORTANT: 3 values
+  n_day_ma: [3, 5, 10]                        # IMPORTANT: 3 values
   direction_score:                             # Compound: test as complete configs
     - {n_day_ma: 3, score: 0.54}
     - {n_day_ma: 5, score: 0.40}
 exit:
   trailing_stop_pct: [8, 10, 15]             # IMPORTANT: 3 values
-  max_hold_days: [252, 378]                   # INSENSITIVE: still include 2 values
+  min_hold_time_days: [0, 4]                  # INSENSITIVE: still include 2 values
 simulation:
   order_sorting_type: [top_gainer, top_performer]  # MUST sweep
   max_positions: [10, 15, 20]                # IMPORTANT: 3 values

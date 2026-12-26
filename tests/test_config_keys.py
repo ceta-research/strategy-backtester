@@ -1,7 +1,10 @@
 """A config key or section no builder reads is refused at load, and eod_technical honours disable_close_gt_ma."""
 
+import re
+
 import polars as pl
 import pytest
+import yaml
 
 from engine.config_loader import ConfigError, build_config, read_config
 from engine.params_export import ROOT
@@ -66,12 +69,15 @@ def test_the_flag_takes_only_true_or_false(value):
 
 
 def flat_s0():
-    """Bars where S0 closes at 100 every day above its open: at its high and never above its average."""
-    flat = pl.col("symbol") == "S0"
-    bars = synth.bars()
-    return bars.with_columns(
-        pl.when(flat).then(pl.lit(price)).otherwise(pl.col(column)).alias(column)
-        for column, price in (("open", 99.0), ("high", 101.0), ("low", 98.0), ("close", 100.0)))
+    """Bars that close above their open every day in S0, flat at 100, and S1, a little lower each day.
+
+    S0 closes at its high and never above its average; S1 closes below both.
+    """
+    fall = (pl.col("date_epoch") - synth.EPOCH0) / synth.DAY * 0.01
+    close = pl.when(pl.col("symbol") == "S0").then(100.0).when(pl.col("symbol") == "S1").then(200.0 - fall)
+    return synth.bars().with_columns(
+        pl.coalesce(close + shift, pl.col(column)).alias(column)
+        for column, shift in (("open", -1.0), ("high", 1.0), ("low", -2.0), ("close", 0.0)))
 
 
 def entries(bars, **entry):
@@ -96,6 +102,14 @@ def test_the_flag_lets_in_a_close_at_its_average(regime):
 def test_the_regime_case_gates_some_days():
     bars = flat_s0()
     assert entries(bars, **REGIME, **{FLAG: [True]}) < entries(bars, **{FLAG: [True]})
+
+
+def test_the_runbooks_templates_load():
+    text = (ROOT / "docs" / "OPTIMIZATION_RUNBOOK.md").read_text()
+    templates = [yaml.safe_load(block) for block in re.findall(r"```yaml\n(.*?)```", text, re.S)]
+    assert len(templates) == 3
+    for template in templates:
+        build_config({"static": {"strategy_type": "eod_breakout"}, **template})
 
 
 def test_the_no_ma_experiment_is_the_champion_plus_the_flag():

@@ -25,7 +25,14 @@ One sweep with `disable_close_gt_ma: [false, true]`, so both arms share one pric
 
 ## Why the added orders never trade
 
-A close at its 5-day high is above its 3-day average unless the last three closes are equal, or the stock has no earlier bar. So the clause only turns away stocks that haven't moved. What the simulator did with each order it added:
+A close at its 5-day high is above its 3-day average unless the stock has no earlier bar or its last three closes are equal. The added orders are these two groups:
+
+| Added orders | Champion window | First run's window |
+|---|---:|---:|
+| On the stock's first bar in the data, such as a listing day | 96 | 110 |
+| After flat closes, nearly all in liquid ETFs such as LIQUIDBEES | 131 | 147 |
+
+What the simulator did with each:
 
 | Reason | Champion window | First run's window |
 |---|---:|---:|
@@ -34,11 +41,11 @@ A close at its 5-day high is above its 3-day average unless the last three close
 | The cash left was under one order's size | 79 | 58 |
 | The stock was already held | 50 | 15 |
 
-This holds for the champion's 15 positions and `top_gainer` ranking. With more slots, or a ranking that favours flat stocks, some of these orders could trade.
+This holds for the champion's 15 positions and its ranking, which puts a stock with too little history to rank last. Rank those first, as the engine did until 2026-10-09 (`ranking_nulls_last: [false]`), and 25 of the first-bar orders trade: CAGR goes from 22.18% to 22.64% and max drawdown from -26.93% to -27.69%.
 
 ## Recommendation
 
-Keep the clause or drop it for readability. It doesn't change this champion's performance either way.
+Keep the clause. Dropping it doesn't change this champion, and the clause is what stops a buy on a new listing's first bar when the ranking doesn't.
 
 ## Reproduce
 
