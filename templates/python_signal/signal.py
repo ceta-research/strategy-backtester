@@ -1,4 +1,4 @@
-from scripts.strategy_artifact import AsOfInputs, TargetWeight
+from engine.signal_contract import AsOfInputs, TargetWeight
 
 
 def signal(inputs: AsOfInputs) -> list[TargetWeight]:
