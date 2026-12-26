@@ -29,6 +29,7 @@ Usage:
     print(run["stdout"])
 """
 
+import math
 import os
 import time
 import json
@@ -37,6 +38,9 @@ import requests
 DEFAULT_BASE_URL = "https://api.cetaresearch.com/api/v1"
 DEFAULT_POLL_INTERVAL = 5.0  # seconds
 DEFAULT_TIMEOUT = 300  # seconds
+REQUEST_TIMEOUT = (10, 120)  # connect, read
+MAX_WAIT = 120
+DOWNLOAD_BUDGET = 600
 TERMINAL_STATUSES = ("completed", "failed", "execution_timed_out", "wait_timed_out", "cancelled")
 
 _UNSET = object()  # tier-limits cache sentinel; None means "fetch failed"
@@ -44,6 +48,42 @@ _UNSET = object()  # tier-limits cache sentinel; None means "fetch failed"
 # Called as hook(sql, data, limit, task_id, task) each time query() returns data; lib/provenance.py adds one.
 # A hook that raises never fails the query.
 QUERY_HOOKS = []
+# Called as hook(code) for a retry or an unrecorded fetch, with a code from lib/provenance.py's WARNING_CODES.
+WARNING_HOOKS = []
+
+
+def _warn(code):
+    for hook in WARNING_HOOKS:
+        try:
+            hook(code)
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except BaseException as e:
+            print(f"  Warning: a warning hook failed ({type(e).__name__})")
+
+
+class _Session(requests.Session):
+    def request(self, method, url, **kwargs):
+        if kwargs.get("timeout") is None:
+            kwargs["timeout"] = REQUEST_TIMEOUT
+        return super().request(method, url, **kwargs)
+
+
+def _wait_seconds(value, default):
+    """A server's requested wait, within 1 to MAX_WAIT; default when it isn't a number."""
+    if isinstance(value, bool):
+        return default
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return min(MAX_WAIT, max(1, seconds)) if math.isfinite(seconds) else default
+
+
+def _sleep_within(wait, deadline):
+    remaining = deadline - time.monotonic()
+    if remaining > 0:
+        time.sleep(min(wait, remaining))
 
 
 def _read_dotenv_key(key):
@@ -105,7 +145,7 @@ class CetaResearch:
             or os.environ.get("TS_BASE_URL")
             or DEFAULT_BASE_URL
         ).rstrip("/")
-        self.session = requests.Session()
+        self.session = _Session()
         self.session.headers.update({
             "X-API-Key": self.api_key,
             "Content-Type": "application/json",
@@ -197,6 +237,7 @@ class CetaResearch:
                 except (KeyboardInterrupt, SystemExit):
                     raise
                 except BaseException as e:  # polars panics are BaseException
+                    _warn("fetch_unrecorded")
                     print(f"  Warning: a query hook failed ({type(e).__name__}); the query's data is unaffected")
             return data
         elif task["status"] in ("failed", "execution_timed_out", "wait_timed_out", "cancelled"):
@@ -246,9 +287,11 @@ class CetaResearch:
             body["resources"] = resources
 
         for attempt in range(5):
+            if attempt:
+                _warn("api_retried")
             resp = self.session.post(f"{self.base_url}/data-explorer/execute", json=body)
-            if resp.status_code == 429:
-                wait = int(resp.headers.get("Retry-After", 60))
+            if resp.status_code == 429 and attempt < 4:
+                wait = _wait_seconds(resp.headers.get("Retry-After"), 60)
                 print(f"  Rate limited on submit, waiting {wait}s (attempt {attempt+1}/5)...")
                 time.sleep(wait)
                 continue
@@ -262,33 +305,48 @@ class CetaResearch:
             data = resp.json()
             return data.get("taskId") or resp.headers.get("X-Task-ID")
 
-        raise CetaResearchError("Submit failed after 5 retries (rate limit or server error)")
+    def _get_within(self, url, remaining, retry):
+        """Return a response or the transient failure of a repeatable GET."""
+        if retry:
+            _warn("api_retried")
+        connect, read = REQUEST_TIMEOUT
+        connect = min(connect, remaining / 2)  # the two add up, so they share what is left
+        try:
+            resp = self.session.get(url, timeout=(connect, min(read, remaining - connect)))
+        except (requests.Timeout, requests.ConnectionError) as e:
+            return None, type(e).__name__
+        if 500 <= resp.status_code < 600:
+            return None, resp.status_code
+        return resp, None
 
     def _poll(self, task_id, timeout=300, verbose=False):
         """Poll task status until completion or timeout."""
-        deadline = time.time() + timeout + 30  # extra buffer for poll overhead
+        deadline = time.monotonic() + timeout + 30  # extra buffer for poll overhead
+        url = f"{self.base_url}/data-explorer/tasks/{task_id}"
         backoff = DEFAULT_POLL_INTERVAL
-        consecutive_5xx = 0
-        while time.time() < deadline:
-            resp = self.session.get(f"{self.base_url}/data-explorer/tasks/{task_id}")
-            if resp.status_code == 429:
-                wait = int(resp.headers.get("Retry-After", 60))
-                if verbose:
-                    print(f"  Rate limited on poll, waiting {wait}s...")
-                time.sleep(wait)
-                backoff = min(backoff * 2, 30)  # increase poll interval after rate limit
-                consecutive_5xx = 0
-                continue
-            if 500 <= resp.status_code < 600:
-                consecutive_5xx += 1
-                if consecutive_5xx >= 5:
-                    raise CetaResearchError(f"Poll failed: {consecutive_5xx} consecutive server errors ({resp.status_code})")
+        failures = 0
+        retry = False
+        while (remaining := deadline - time.monotonic()) > 0:
+            resp, error = self._get_within(url, remaining, retry)
+            if error:
+                failures += 1
+                if failures >= 5:
+                    raise CetaResearchError(f"Poll failed: {failures} consecutive errors ({error})")
                 wait = min(backoff * 2, 30)
                 if verbose:
-                    print(f"  Server error {resp.status_code} on poll, retrying in {wait}s ({consecutive_5xx}/5)...")
-                time.sleep(wait)
+                    print(f"  Poll error {error}, retrying in {wait}s ({failures}/5)...")
+                _sleep_within(wait, deadline)
+                retry = True
                 continue
-            consecutive_5xx = 0
+            failures = 0
+            retry = resp.status_code == 429
+            if retry:
+                wait = _wait_seconds(resp.headers.get("Retry-After"), 60)
+                if verbose:
+                    print(f"  Rate limited on poll, waiting {wait}s...")
+                _sleep_within(wait, deadline)
+                backoff = min(backoff * 2, 30)
+                continue
             if resp.status_code != 200:
                 raise CetaResearchError(f"Poll failed ({resp.status_code}): {resp.text[:500]}")
             task = resp.json()
@@ -299,7 +357,7 @@ class CetaResearch:
 
             if verbose:
                 print(f"  Status: {status}...")
-            time.sleep(backoff)
+            _sleep_within(backoff, deadline)
 
         return {"status": "poll_timeout"}
 
@@ -328,14 +386,21 @@ class CetaResearch:
           - {"available": true, "url": "https://..."} - follow the presigned URL
           - {"available": false, "retryAfter": 5}     - file being prepared, retry
         """
+        deadline = time.monotonic() + DOWNLOAD_BUDGET
         wait_time = initial_wait
+        retry = False
         for attempt in range(max_retries):
-            resp = self.session.get(url)
-
-            if 500 <= resp.status_code < 600 and attempt < max_retries - 1:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            resp, error = self._get_within(url, remaining, retry)
+            retry = error is not None
+            if error:
+                if attempt == max_retries - 1:
+                    raise CetaResearchError(f"Download failed ({error}) after {max_retries} attempts")
                 wait = min(2 ** (attempt + 1), 30)
-                print(f"  Server error {resp.status_code} on download, retrying in {wait}s (attempt {attempt+1}/{max_retries})...")
-                time.sleep(wait)
+                print(f"  Download error {error}, retrying in {wait}s (attempt {attempt+1}/{max_retries})...")
+                _sleep_within(wait, deadline)
                 continue
             if resp.status_code != 200:
                 raise CetaResearchError(f"Download failed ({resp.status_code}): {resp.text[:500]}")
@@ -353,17 +418,19 @@ class CetaResearch:
 
             if body.get("available") is False:
                 # File is being prepared (JSON/CSV conversion from parquet)
-                wait = body.get("retryAfter", wait_time)
+                if attempt == max_retries - 1:
+                    raise CetaResearchError(f"File still preparing after {max_retries} attempts")
+                wait = _wait_seconds(body.get("retryAfter"), wait_time)
                 if attempt == 0:
-                    print(f"  File preparing (format conversion), waiting...")
-                time.sleep(wait)
+                    print("  File preparing (format conversion), waiting...")
+                _sleep_within(wait, deadline)
                 wait_time = min(wait_time * 1.5, 10)
                 continue
 
             # Unexpected response shape
             raise CetaResearchError(f"Unexpected download response: {body}")
 
-        raise CetaResearchError(f"File still preparing after {max_retries} retries (~{max_retries * initial_wait}s)")
+        raise CetaResearchError(f"Download link timed out after {DOWNLOAD_BUDGET}s")
 
     def _parse_response(self, resp, format):
         """Parse the final response based on requested format."""

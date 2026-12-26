@@ -10,12 +10,16 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from engine import hosted
 from engine.config_loader import read_config
+from engine.errors import DataFetchError
 from engine.pipeline import run_pipeline
 
 
-def fail(kind, reason, code):
+def fail(kind, reason, code, warnings=()):
     """End a hosted run with a non-zero exit and its reason as the last stderr line."""
     sys.stdout.flush()
+    if warnings:
+        counts = " ".join(f"{w['code']}={w['count']}" for w in warnings)
+        print(f"RunWarnings: {counts}", file=sys.stderr)
     print(f"{kind}: {reason}", file=sys.stderr, flush=True)
     sys.exit(code)
 
@@ -88,18 +92,24 @@ def main():
 
     strategy_type = raw_config.get("static", {}).get("strategy_type", "eod")
 
-    if strategy_type == "intraday":
-        from engine.intraday_pipeline import run_intraday_pipeline
-        sweep = run_intraday_pipeline(config_path)
-    elif strategy_type == "strategy_rule":
-        from engine.rule_pipeline import run_rule_pipeline
-        sweep = run_rule_pipeline(config_path)
-    else:
-        sweep = run_pipeline(config_path)
+    try:
+        if strategy_type == "intraday":
+            from engine.intraday_pipeline import run_intraday_pipeline
+            sweep = run_intraday_pipeline(config_path)
+        elif strategy_type == "strategy_rule":
+            from engine.rule_pipeline import run_rule_pipeline
+            sweep = run_rule_pipeline(config_path)
+        else:
+            sweep = run_pipeline(config_path)
+    except DataFetchError as e:
+        if not is_hosted:
+            raise
+        fail("DataFetchError", e, 1, e.run_warnings)
 
     if not sweep.configs:
         if is_hosted:
-            fail("NoResultError", sweep.no_result_reason or "the run produced no result", 1)
+            warnings = sweep.provenance.warning_list() if sweep.provenance else []
+            fail(sweep.no_result_kind, sweep.no_result_reason or "the run produced no result", 1, warnings)
     elif args.output:
         sweep.save(args.output, catalog=not is_hosted)
         print(f"\nResults written to: {args.output}")

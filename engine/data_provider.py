@@ -60,6 +60,7 @@ from lib.cr_client import CetaResearch
 
 from engine.calendar import session_date_str
 from engine.constants import SECONDS_IN_ONE_DAY
+from engine.errors import DataFetchError, reading
 
 _logger = logging.getLogger(__name__)
 
@@ -233,18 +234,16 @@ def one_bar_a_day(df: pl.DataFrame) -> pl.DataFrame:
 
 
 def cast_ohlcv_dtypes(df: pl.DataFrame, numeric_cols: list[str] = None) -> pl.DataFrame:
-    """Cast OHLCV columns to correct numeric types (Int64 for epochs, Float64 for prices)."""
+    """Cast OHLCV columns to correct numeric types (Int64 for epochs, Float64 for prices). Raises when one is
+    missing."""
     cols = numeric_cols or OHLCV_NUMERIC_COLS
-    cast_exprs = []
-    for col in cols:
-        if col in df.columns:
-            if "epoch" in col:
-                cast_exprs.append(pl.col(col).cast(pl.Int64).alias(col))
-            else:
-                cast_exprs.append(pl.col(col).cast(pl.Float64).alias(col))
-    if cast_exprs:
-        df = df.with_columns(cast_exprs)
-    return df
+    return df.with_columns(pl.col(col).cast(pl.Int64 if "epoch" in col else pl.Float64) for col in cols)
+
+
+def _frame(data, format="parquet"):
+    if not data:
+        return pl.DataFrame()
+    return pl.read_parquet(io.BytesIO(data)) if format == "parquet" else pl.DataFrame(data)
 
 
 def _parse_fmp_symbols_polars(df: pl.DataFrame, exchange_suffix: dict) -> pl.DataFrame:
@@ -347,6 +346,7 @@ class CRDataProvider:
     # "US" is a macro exchange that expands to NASDAQ+NYSE+AMEX
     US_EXCHANGES = {"NASDAQ", "NYSE", "AMEX", "US"}
 
+    @reading("the price query")
     def fetch_ohlcv(self, exchanges, symbols=None, start_epoch=None, end_epoch=None, prefetch_days=400,
                     drop_bad_bars=True):
         """Fetch OHLCV data from fmp.stock_eod.
@@ -491,13 +491,9 @@ class CRDataProvider:
             format=self._format,
         )
 
-        if not results:
-            return pl.DataFrame()
-
-        if self._format == "parquet":
-            df = pl.read_parquet(io.BytesIO(results))
-        else:
-            df = pl.DataFrame(results)
+        df = _frame(results, self._format)
+        if df.is_empty():
+            return df
 
         # Derive exchange and bare symbol from FMP symbol
         df = _parse_fmp_symbols_polars(df, self.EXCHANGE_SUFFIX)
@@ -590,14 +586,14 @@ class BhavcopyDataProvider:
             memory_mb=4096, threads=4, format="parquet",
         )
 
-        if not results:
+        df = _frame(results)
+        if df.is_empty():
             return []
-
-        df = pl.read_parquet(io.BytesIO(results))
         symbols = df["SYMBOL"].to_list()
         print(f"  Found {len(symbols)} qualifying symbols")
         return symbols
 
+    @reading("the price query")
     def fetch_ohlcv(self, exchanges, symbols=None, start_epoch=None, end_epoch=None, prefetch_days=400):
         """Fetch OHLCV from nse.nse_bhavcopy_historical.
 
@@ -648,10 +644,9 @@ class BhavcopyDataProvider:
             memory_mb=16384, threads=6, format="parquet",
         )
 
-        if not results:
-            return pl.DataFrame()
-
-        df = pl.read_parquet(io.BytesIO(results))
+        df = _frame(results)
+        if df.is_empty():
+            return df
 
         # Cast numeric types
         df = cast_ohlcv_dtypes(df)
@@ -678,6 +673,7 @@ class NseChartingDataProvider:
     def __init__(self, api_key=None):
         self.client = CetaResearch(api_key=api_key)
 
+    @reading("the price query")
     def fetch_ohlcv(self, exchanges, symbols=None, start_epoch=None, end_epoch=None, prefetch_days=400,
                     drop_bad_bars=True):
         """Fetch OHLCV from nse.nse_charting_day.
@@ -714,10 +710,9 @@ class NseChartingDataProvider:
             memory_mb=16384, threads=6, format="parquet",
         )
 
-        if not results:
-            return pl.DataFrame()
-
-        df = pl.read_parquet(io.BytesIO(results))
+        df = _frame(results)
+        if df.is_empty():
+            return df
 
         # Cast numeric types
         df = cast_ohlcv_dtypes(df)
@@ -753,6 +748,7 @@ class NseChartingRepairedProvider(NseChartingDataProvider):
         super().__init__(api_key=api_key)
         self.info = None
 
+    @reading("the price query")
     def fetch_ohlcv(self, exchanges, symbols=None, start_epoch=None, end_epoch=None, prefetch_days=400,
                     drop_bad_bars=True):
         from engine import charting_repairs as R
@@ -764,13 +760,13 @@ class NseChartingRepairedProvider(NseChartingDataProvider):
                       (high + low + close) / 3.0 AS average_price, volume
                FROM nse.nse_charting_day ORDER BY symbol, date_epoch""",
             timeout=600, limit=20000000, verbose=True, memory_mb=16384, threads=6, format="parquet")
-        if not raw:
+        if not provenance.rows(raw):
             return pl.DataFrame()
-        splits_raw = self.client.query(R.SPLITS_SQL, timeout=600, limit=200000, verbose=False, format="parquet")
-        splits = pl.read_parquet(io.BytesIO(splits_raw)) if splits_raw else pl.DataFrame()
-        if splits.is_empty():
-            from engine.signals.base import DataFetchError
-            raise DataFetchError("the split calendar query returned no rows, so the repaired prices can't be built")
+        with reading("the split calendar query"):
+            splits_raw = self.client.query(R.SPLITS_SQL, timeout=600, limit=200000, verbose=False, format="parquet")
+            splits = _frame(splits_raw)
+            if splits.is_empty():
+                raise DataFetchError("the split calendar query returned no rows, so the repaired prices can't be built")
         # Each batch keeps only these bars once repaired; the repairs themselves read every bar.
         keep = (pl.col("date_epoch") >= fetch_start) & (pl.col("date_epoch") <= end_epoch)
         if symbols:

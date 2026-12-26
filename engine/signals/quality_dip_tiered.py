@@ -25,9 +25,10 @@ from engine.config_loader import (
 )
 from engine.signals.base import (
     register_strategy, add_next_day_values, run_scanner, walk_forward_exit, finalize_orders, build_regime_filter,
-    exit_fill_param, fill_opens,
+    combine_regimes, exit_fill_param, fill_opens,
 )
 from engine.internal_regime import compute_internal_regime_epochs
+from lib.provenance import warn
 
 TRADING_DAYS_PER_YEAR = 252
 
@@ -51,7 +52,7 @@ class QualityDipTieredSignalGenerator:
         # Pre-build regime filters (one per unique instrument+period combo)
         regime_cache = {}
         for ri, rp in regime_configs:
-            regime_cache[(ri, rp)] = build_regime_filter(df_tick_data, ri, rp)
+            regime_cache[(ri, rp)] = build_regime_filter(df_tick_data, ri, rp, start_epoch=start_epoch)
 
         # Phase 1: Scanner (liquidity filter)
         shortlist_tracker, df_trimmed = run_scanner(context, df_tick_data)
@@ -83,7 +84,6 @@ class QualityDipTieredSignalGenerator:
 
             # External regime filter
             bull_epochs = regime_cache.get((regime_instrument, regime_sma_period), set())
-            use_external = bool(bull_epochs)
 
             # Internal regime from scanner universe
             use_internal = ir_sma > 0
@@ -93,11 +93,7 @@ class QualityDipTieredSignalGenerator:
                     regime_cache[ir_cache_key] = compute_internal_regime_epochs(
                         df_trimmed, sma_period=ir_sma, threshold=ir_thr
                     )
-                internal_bull = regime_cache[ir_cache_key]
-                if use_external:
-                    bull_epochs = bull_epochs & internal_bull
-                else:
-                    bull_epochs = internal_bull
+                bull_epochs = combine_regimes(bull_epochs, regime_cache[ir_cache_key])
 
             use_regime = bool(bull_epochs)
 
@@ -262,6 +258,7 @@ class QualityDipTieredSignalGenerator:
                         )
 
                         if exit_epoch is None or exit_price is None:
+                            warn("position_dropped")
                             continue
 
                         all_order_rows.append({

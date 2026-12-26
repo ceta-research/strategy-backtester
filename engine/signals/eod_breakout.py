@@ -32,9 +32,11 @@ from engine.signals.base import (
     run_scanner,
     finalize_orders,
     build_regime_filter,
+    combine_regimes,
 )
 from engine.exits import anomalous_drop
 from engine.internal_regime import compute_internal_regime_epochs, compute_internal_regime_epochs_hysteresis
+from lib.provenance import warn
 
 SECONDS_IN_ONE_DAY = 86400
 PRICE_DROP_THRESHOLD = 20.0  # % — forced exit on gap
@@ -91,7 +93,7 @@ class EodBreakoutSignalGenerator:
             rp = entry_config.get("regime_sma_period", 0)
             if ri and rp > 0 and (ri, rp) not in regime_cache:
                 regime_cache[(ri, rp)] = build_regime_filter(
-                    df_tick_data, ri, rp
+                    df_tick_data, ri, rp, start_epoch=start_epoch
                 )
 
         # Phase 3: Generate orders per entry/exit config
@@ -201,24 +203,21 @@ class EodBreakoutSignalGenerator:
                         regime_cache[ir_cache_key] = compute_internal_regime_epochs(
                             df_trimmed, sma_period=ir_sma, threshold=ir_thr
                         )
-                internal_bull = regime_cache[ir_cache_key]
-                if use_external:
-                    bull_epochs = bull_epochs & internal_bull
-                else:
-                    bull_epochs = internal_bull
+                bull_epochs = combine_regimes(bull_epochs, regime_cache[ir_cache_key])
 
             use_regime = bool(bull_epochs)
 
             # Hybrid: separate exit regime for force-exit
-            exit_bull_epochs = bull_epochs  # default: same as entry
-            if exit_regime_instrument and exit_regime_sma_period > 0:
+            exit_bull_epochs = bull_epochs if use_regime and force_exit_on_regime_flip else None
+            if exit_bull_epochs is not None and exit_regime_instrument and exit_regime_sma_period > 0:
                 exit_key = (exit_regime_instrument, exit_regime_sma_period)
                 if exit_key not in regime_cache:
                     regime_cache[exit_key] = build_regime_filter(
-                        df_tick_data, exit_regime_instrument,
-                        exit_regime_sma_period
+                        df_tick_data, *exit_key, start_epoch=start_epoch, exit_only=True
                     )
                 exit_bull_epochs = regime_cache[exit_key]
+                if not exit_bull_epochs:
+                    warn("exit_regime_empty")
 
             # Pre-compute flip-count-in-lookback per date_epoch (only when
             # filter active). Walks all trading days (sorted) tracking regime
@@ -487,9 +486,7 @@ class EodBreakoutSignalGenerator:
                         ed["next_opens"], ed["next_epochs"],
                         start_idx, entry_epoch,
                         trailing_stop_pct, min_hold_days,
-                        bull_epochs=exit_bull_epochs if (
-                            use_regime and force_exit_on_regime_flip
-                        ) else None,
+                        bull_epochs=exit_bull_epochs,
                         entry_price=entry_price,
                         tsl_tighten_after_pct=exit_config.get(
                             "tsl_tighten_after_pct", 999.0),
@@ -498,6 +495,7 @@ class EodBreakoutSignalGenerator:
                     )
 
                     if exit_epoch is None or exit_price is None:
+                        warn("position_dropped")
                         continue
 
                     all_order_rows.append({

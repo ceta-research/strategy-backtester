@@ -29,7 +29,23 @@ _COMMENT = re.compile(r"--[^\n]*")
 _TABLE = re.compile(r"\b(?:FROM|JOIN)\s+([A-Za-z_]\w*\.[A-Za-z_]\w*)\b(?!\s*\()", re.I)
 _IN_CALL = re.compile(r"\b(?:EXTRACT|SUBSTRING|TRIM|OVERLAY)\s*\([^()]*$", re.I)
 
+WARNING_CODES = (
+    "api_retried", "fetch_truncated", "fetch_unrecorded", "symbols_missing", "prices_start_late",
+    "prices_end_early", "prices_have_gaps", "thin_session", "regime_instrument_missing", "regime_filter_dropped",
+    "regime_sessions_missing", "exit_regime_empty", "fundamentals_uncovered", "position_dropped",
+    "liquidity_cap_skipped", "benchmark_unreadable", "benchmark_sessions_empty",
+)
+
 _current = None
+
+
+def warn(code, count=1):
+    """Count a known warning while a run is current."""
+    if code not in WARNING_CODES:
+        raise ValueError(f"Unknown warning code: {code}")
+    if _current is not None and count:
+        warnings = _current.warnings
+        warnings[code] = warnings.get(code, 0) + int(count)
 
 
 def engine(root=ROOT):
@@ -168,7 +184,12 @@ def fetch_record(sql, data, limit, task_id, task):
 def record_fetch(sql, data, limit, task_id, task):
     """The query hook: add a fetch to the current run, if there is one."""
     if _current is not None:
-        _current.fetches.append(fetch_record(sql, data, limit, task_id, task))
+        record = fetch_record(sql, data, limit, task_id, task)
+        _current.fetches.append(record)
+        if record["truncated"]:
+            warn("fetch_truncated")
+        if record["rows"] is None:
+            warn("fetch_unrecorded")
 
 
 def record_repairs(counts):
@@ -199,6 +220,7 @@ class Run:
         self.provider = provider
         self.engine, self.image_digest = _this_engine(), image_digest()
         self.fetches = []
+        self.warnings = {}
         self.repairs = None
         self._started_at, self._start = time.time(), time.monotonic()
         self._seconds, self._peak = None, (None, None)
@@ -213,6 +235,9 @@ class Run:
         if _current is self:
             _current = None
 
+    def warning_list(self):
+        return [{"code": code, "count": self.warnings[code]} for code in WARNING_CODES if code in self.warnings]
+
     def to_dict(self):
         self.finish()
         return {
@@ -221,6 +246,7 @@ class Run:
             "provider": self.provider,
             "config": self.config,
             "fetches": self.fetches,
+            "warnings": self.warning_list(),
             "repairs": self.repairs,
             "started_at": datetime.fromtimestamp(self._started_at, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "seconds": self._seconds,
@@ -240,11 +266,15 @@ def outputs(result):
 
 
 def finishes_run(pipeline):
-    """Decorate a pipeline function: the run it started ends when it returns, stops early or raises."""
+    """Decorate a pipeline function: the run it started ends when it returns, stops early or raises.
+    An error it raises carries the run's warnings as run_warnings, since there is no sweep to hold them."""
     @functools.wraps(pipeline)
     def run(*args, **kwargs):
         try:
             return pipeline(*args, **kwargs)
+        except Exception as e:
+            e.run_warnings = _current.warning_list() if _current is not None else []
+            raise
         finally:
             if _current is not None:
                 _current.finish()
@@ -252,3 +282,4 @@ def finishes_run(pipeline):
 
 
 cr_client.QUERY_HOOKS.append(record_fetch)
+cr_client.WARNING_HOOKS.append(warn)

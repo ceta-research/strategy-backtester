@@ -30,8 +30,9 @@ from engine.config_loader import (
     get_simulation_config_iterator,
 )
 from engine.data_provider import resolve_provider
-from engine import simulator
+from engine import run_checks, simulator
 from engine.benchmark import Benchmark
+from engine.errors import DataFetchError
 from engine.execution import DEFAULT_SLIPPAGE_RATE, execution_profile
 from engine.ranking import sort_orders
 from engine.utils import create_epoch_wise_instrument_stats, create_config_df_loc_lookup
@@ -39,7 +40,7 @@ from lib import provenance
 from lib.backtest_result import BacktestResult, SweepResult
 
 import engine.signals  # noqa: F401 — registers all signal generators
-from engine.signals.base import DataFetchError, get_signal_generator, sanitize_orders, validate_orders
+from engine.signals.base import get_signal_generator, sanitize_orders, validate_orders
 
 
 def build_context(config):
@@ -88,9 +89,12 @@ def run_pipeline(config_path, data_provider=None):
     # Join unique exchanges with "+" so multi-exchange sweeps are tagged
     # correctly in SweepResult (e.g. "NSE+JPX").
     exchange_set = set()
+    symbols = set()
     for scanner_cfg in get_scanner_config_iterator(config):
         for inst in scanner_cfg["instruments"]:
             exchange_set.add(inst["exchange"])
+            if inst["symbols"]:
+                symbols.update(inst["symbols"])
     if not exchange_set:
         exchange = "UNKNOWN"
     elif len(exchange_set) == 1:
@@ -110,40 +114,24 @@ def run_pipeline(config_path, data_provider=None):
 
     sweep.provenance = provenance.Run(sections(config), type(data_provider).__name__)
 
-    # Extract exchanges from scanner config
-    exchanges = set()
-    for scanner_cfg in get_scanner_config_iterator(config):
-        for inst in scanner_cfg["instruments"]:
-            exchanges.add(inst["exchange"])
-
-    # Collect symbols if specified
-    all_symbols = set()
-    has_symbol_filter = False
-    for scanner_cfg in get_scanner_config_iterator(config):
-        for inst in scanner_cfg["instruments"]:
-            if inst["symbols"]:
-                has_symbol_filter = True
-                all_symbols.update(inst["symbols"])
-
-    try:
-        df_tick_data = data_provider.fetch_ohlcv(
-            exchanges=list(exchanges),
-            symbols=list(all_symbols) if has_symbol_filter else None,
-            start_epoch=static["start_epoch"],
-            end_epoch=static["end_epoch"],
-            prefetch_days=static["prefetch_days"],
-        )
-    except DataFetchError as e:
-        return sweep.stop(str(e))
-
+    exchanges = list(exchange_set)
+    df_tick_data = data_provider.fetch_ohlcv(
+        exchanges=exchanges,
+        symbols=list(symbols) if symbols else None,
+        start_epoch=static["start_epoch"],
+        end_epoch=static["end_epoch"],
+        prefetch_days=static["prefetch_days"],
+    )
     if df_tick_data.is_empty():
         return sweep.stop("no price data for the config's instruments and dates")
+
+    run_checks.check_prices(df_tick_data, provider_type, exchanges, symbols, static["start_epoch"], static["end_epoch"])
 
     # Signal generation (strategy-specific scanner + order gen)
     try:
         df_orders = signal_gen.generate_orders(context, df_tick_data)
     except DataFetchError as e:
-        return sweep.stop(str(e))
+        return sweep.stop(str(e), "DataFetchError")
 
     if not df_orders.is_empty():
         validate_orders(df_orders, strategy_type)
@@ -202,6 +190,7 @@ def run_pipeline(config_path, data_provider=None):
                         context, df_config_orders, epoch_wise_instrument_stats,
                         {}, sim_cfg, config_id
                     )
+                    provenance.warn("liquidity_cap_skipped", len(snapshot.get("missing_avg_txn_events", ())))
                     sim_elapsed = round(time.time() - sim_start, 2)
 
                     # Build BacktestResult

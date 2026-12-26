@@ -24,10 +24,10 @@ ALL_TIER_LIMITS = {"free": FREE_LIMITS, "premium": PREMIUM_LIMITS}
 
 
 class FakeResponse:
-    def __init__(self, status_code=200, body=None):
+    def __init__(self, status_code=200, body=None, headers=None):
         self.status_code = status_code
         self._body = body if body is not None else {}
-        self.headers = {}
+        self.headers = headers or {}
         self.text = json.dumps(self._body)
 
     def json(self):

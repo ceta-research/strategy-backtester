@@ -549,13 +549,15 @@ class SweepResult:
             "slippage_bps": slippage_bps,
         }
         self.configs = []  # [(params_dict, BacktestResult)]
+        self.no_result_kind = "NoResultError"
         self.no_result_reason = None  # set when the pipeline stops before any config runs
         self.provenance = None  # a lib.provenance.Run, written as "provenance" when set
         self.param_values = {}  # config_id -> each sweep section's values, written beside params
 
-    def stop(self, reason):
-        """End the run with no configs, saying why."""
+    def stop(self, reason, kind="NoResultError"):
+        """End the run with no configs, saying why. A hosted run's last stderr line opens with kind."""
         print(f"No result: {reason}. Aborting.")
+        self.no_result_kind = kind
         self.no_result_reason = reason
         return self
 

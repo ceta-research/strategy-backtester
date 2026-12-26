@@ -263,7 +263,7 @@ def test_the_block_holds_every_field_the_issue_names(tmp_path, monkeypatch):
     provenance.record_fetch("SELECT * FROM fmp.stock_eod", [{"date_epoch": FEB1}] * 3, 3, "t1", {})
     run.finish()
     block = json.loads(json.dumps(run.to_dict(), allow_nan=False))
-    assert set(block) == {"engine", "image_digest", "provider", "config", "fetches", "repairs", "started_at",
+    assert set(block) == {"engine", "image_digest", "provider", "config", "fetches", "repairs", "warnings", "started_at",
                           "seconds", "peak_rss_mb", "peak_child_rss_mb"}
     assert block["repairs"] is None
     assert block["engine"]["commit"] == SHA and block["image_digest"] == DIGEST

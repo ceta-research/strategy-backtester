@@ -412,18 +412,19 @@ def every_order_invalid(stub, monkeypatch):
 
 
 NO_RESULT = [
-    (empty_data, "no price data for the config's instruments and dates"),
-    (no_entry_fires, "the strategy generated no orders for this data and config"),
-    (every_order_invalid, "every order had a zero or missing price"),
-    (fundamentals_fail, "the fundamentals query failed (CetaResearchError: Submit failed (403): forbidden)"),
+    (empty_data, "NoResultError: no price data for the config's instruments and dates"),
+    (no_entry_fires, "NoResultError: the strategy generated no orders for this data and config"),
+    (every_order_invalid, "NoResultError: every order had a zero or missing price"),
+    (fundamentals_fail,
+     "DataFetchError: the fundamentals query failed (CetaResearchError: Submit failed (403): forbidden)"),
 ]
 
 
-@pytest.mark.parametrize("setup,reason", NO_RESULT, ids=[s.__name__ for s, _ in NO_RESULT])
-def test_no_result_exits_1_and_says_why(setup, reason, tmp_path, monkeypatch, capsys, stub_data):
+@pytest.mark.parametrize("setup,line", NO_RESULT, ids=[s.__name__ for s, _ in NO_RESULT])
+def test_no_result_exits_1_and_says_why(setup, line, tmp_path, monkeypatch, capsys, stub_data):
     code, out = run_main(tmp_path, monkeypatch, setup(stub_data, monkeypatch))
     assert code == 1 and not out.exists()
-    assert last_stderr_line(capsys) == f"NoResultError: {reason}"
+    assert last_stderr_line(capsys) == line
 
 
 def test_a_local_run_with_no_result_still_exits_0(tmp_path, monkeypatch, stub_data):
@@ -502,7 +503,7 @@ def test_a_repaired_run_without_the_split_calendar_ends_and_says_why(splits, tmp
     stub_http.splits = splits
     code, out = run_main(tmp_path, monkeypatch, synthetic_config(data_provider="nse_charting_repaired"))
     assert code == 1 and not out.exists()
-    assert last_stderr_line(capsys) == ("NoResultError: the split calendar query returned no rows, "
+    assert last_stderr_line(capsys) == ("DataFetchError: the split calendar query returned no rows, "
                                         "so the repaired prices can't be built")
 
 
@@ -545,13 +546,6 @@ def test_each_fundamentals_fetch_raises_when_its_query_fails(fetch, monkeypatch)
     fail_queries(monkeypatch)
     with pytest.raises(DataFetchError, match=r"^the fundamentals query failed \(CetaResearchError: Submit failed"):
         fetch(["NSE"])
-
-
-@pytest.mark.parametrize("fetch", FUNDAMENTALS_FETCHES)
-def test_each_fundamentals_fetch_returns_empty_when_its_query_has_no_rows(fetch, monkeypatch):
-    monkeypatch.setenv("CR_API_KEY", "test-only")
-    monkeypatch.setattr(CetaResearch, "query", lambda *a, **k: b"")
-    assert fetch(["NSE"]).is_empty()
 
 
 def test_a_long_error_is_cut_to_one_short_line(monkeypatch):

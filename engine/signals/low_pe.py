@@ -33,10 +33,12 @@ from engine.config_loader import (
     get_entry_config_iterator,
     get_exit_config_iterator,
 )
+from engine.errors import reading
 from engine.signals.base import (
     exit_fill_param, fill_opens, fundamentals_lag, hold_to_rebalance, register_strategy, run_scanner,
 )
 from engine.signals.factor_composite import (
+    Coverage,
     _fmp_symbol_to_instrument,
     _epoch_to_ym,
     _empty_orders,
@@ -55,6 +57,7 @@ REBALANCE_MONTHS = {1, 4, 7, 10}  # Jan, Apr, Jul, Oct
 # Fundamental data fetching
 # -----------------------------------------------------------------------
 
+@reading("the fundamentals query")
 def fetch_pe_fundamentals(exchanges: list[str]) -> pl.DataFrame:
     """Fetch P/E, ROE, D/E, and market cap from FMP.
 
@@ -94,9 +97,6 @@ def fetch_pe_fundamentals(exchanges: list[str]) -> pl.DataFrame:
 
     print("  Fetching P/E fundamental data...")
     df = query_fundamentals(sql)
-
-    if df.is_empty():
-        return df
 
     instruments = [_fmp_symbol_to_instrument(s) for s in df["symbol"].to_list()]
     df = df.with_columns(pl.Series("instrument", instruments, dtype=pl.Utf8))
@@ -204,10 +204,6 @@ class LowPeSignalGenerator:
         fund_elapsed = round(time.time() - t1, 2)
         print(f"  Fundamentals: {fund_elapsed}s")
 
-        if df_fund.is_empty():
-            print("  No fundamental data available. Aborting.")
-            return _empty_orders()
-
         # Phase 4: Pre-build per-instrument price lookup
         inst_daily = {}
         for inst_tuple, group in df_tick_data.group_by("instrument", maintain_order=True):
@@ -222,6 +218,8 @@ class LowPeSignalGenerator:
         # Phase 5: Generate orders per entry x exit config
         t2 = time.time()
         all_order_rows = []
+        coverage = Coverage()
+        lag_days = fundamentals_lag(context)
 
         for entry_config in get_entry_config_iterator(context):
             pe_max = entry_config.get("pe_max", 15)
@@ -250,12 +248,13 @@ class LowPeSignalGenerator:
 
                     if len(eligible) < min_stocks:
                         continue
+                    coverage.add(df_fund, eligible, reb_epoch, lag_days)
 
                     # Screen stocks
                     selected = screen_at_date(
                         df_fund, reb_epoch, eligible,
                         pe_min, pe_max, roe_min, de_max, mktcap_min, max_stocks,
-                        lag_days=fundamentals_lag(context),
+                        lag_days=lag_days,
                     )
 
                     if len(selected) < min_stocks:
@@ -311,6 +310,7 @@ class LowPeSignalGenerator:
                             "exit_at_close": exit_at_close,
                         })
 
+        coverage.warn()
         elapsed = round(time.time() - t2, 2)
 
         if not all_order_rows:

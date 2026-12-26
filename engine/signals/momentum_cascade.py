@@ -38,6 +38,7 @@ from engine.config_loader import (
 from engine.signals.base import (
     register_strategy, run_scanner, add_next_day_values, build_regime_filter, exit_fill_param,
 )
+from lib.provenance import warn
 
 
 def build_inst_data(df_ind: pl.DataFrame) -> dict:
@@ -190,7 +191,7 @@ class MomentumCascadeSignalGenerator:
             ri = entry_config.get("regime_instrument", "")
             rp = entry_config.get("regime_sma_period", 0)
             if ri and rp > 0 and (ri, rp) not in regime_cache:
-                regime_cache[(ri, rp)] = build_regime_filter(df_tick_data, ri, rp)
+                regime_cache[(ri, rp)] = build_regime_filter(df_tick_data, ri, rp, start_epoch=start_epoch)
 
         # Build scanner pass set for quick lookup
         scanner_pass = set()
@@ -306,6 +307,7 @@ class MomentumCascadeSignalGenerator:
                             exit_at_close = True
 
                     if exit_epoch is None or exit_price is None:
+                        warn("position_dropped")
                         continue
 
                     all_order_rows.append({
