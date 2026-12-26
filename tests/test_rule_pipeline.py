@@ -389,8 +389,24 @@ def test_a_day_most_symbols_miss_is_no_session_whatever_follows(market, run_rule
     """Coverage falls for good on 2 June. A window that looked ahead would call that day normal."""
     kept = pl.col("symbol").is_in(["SPY", "QQQ", "TLT", "XLP"])
     market(us_market().filter(kept | (pl.col("date_epoch") < epoch("2025-06-02"))))
-    dates = {p["date"] for p in detail(run_rule(US_RUN))["equity_curve"]}
+    result = run_rule(edited(US_RUN, "static.benchmark", "NYSE:SPY"))
+    dates = {p["date"] for p in detail(result)["equity_curve"]}
     assert "2025-05-30" in dates and "2025-06-02" not in dates
+    assert result["meta"]["benchmark"]["reason"] is None  # SPY itself never missed a day
+
+
+def test_a_benchmark_reads_the_same_whether_or_not_the_rule_names_it(market, run_rule):
+    """The curve starts on Sunday, so the base is the last bar before it: a stray one on Good Friday, 18 April."""
+    df = us_market()
+    stray = df.filter(pl.col("date_epoch") == epoch("2025-04-17")).with_columns(
+        pl.lit(epoch("2025-04-18")).cast(pl.Int64).alias("date_epoch"), pl.col("close") * 1.1)
+    market(pl.concat([df, stray]))
+    values = []
+    for symbols in (["XLB"], ["SPY", "XLB"]):
+        rule = cash_rule(universe={"exchange": "NYSE", "symbols": symbols}, allocation={"asset": {"id": "a", "symbol": "XLB"}})
+        result = run_rule(request(rule, "2025-04-21", "2025-05-30", benchmark="NYSE:SPY"), str(len(symbols)))
+        values.append([p["benchmark"] for p in detail(result)["equity_curve"]])
+    assert values[0] == values[1]
 
 
 # --- runs with no result -------------------------------------------------------------------------

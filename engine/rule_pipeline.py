@@ -102,7 +102,7 @@ def _decisions(config, bars, sessions, due, members, named, needed):
         bars = bars.filter(pl.col("symbol").is_in(named))
     keep = pl.col("symbol").is_in(named) | (pl.col("date_epoch").is_in(due) & pl.col("symbol").is_in(members))
     columns = ["symbol", "instrument", "date_epoch", "close", "average_price", "volume"]
-    history = bars.select(columns).filter(_priced("close"))
+    history = bars.select(columns).filter(pl.col("date_epoch").is_in(sessions) & _priced("close"))
     signals = rule_signals.signal_rows(history, needed, keep).sort("date_epoch")
 
     # Stream one day's members. Only explicitly named symbols can carry a reading across sessions.
@@ -194,8 +194,8 @@ def run_rule_pipeline(config_path):
     # Read from the whole exchange, so one suspended symbol never closes a day.
     sessions = benchmark.fetch_sessions(provider, exchange, start - history * DAY, end, centered=False)
     window = [s for s in sessions if start <= s <= end]
-    bars = bars.filter(pl.col("date_epoch").is_in(sessions))
-    priced = bars.filter(_priced("close") | _priced("open"))
+    priced = bars.filter(pl.col("date_epoch").is_in(sessions) & (_priced("close") | _priced("open"))).select(
+        "date_epoch", "symbol")
     if priced.filter(pl.col("date_epoch").is_in(window)).is_empty():
         return sweep.stop(NO_PRICES)
     usable = sessions[max(0, sessions.index(window[0]) - MAX_BAR_AGE)]
@@ -209,7 +209,8 @@ def run_rule_pipeline(config_path):
     if all(d is None for _, d in decided):
         return sweep.stop("no rebalance could be decided, the rule needs more price history")
 
-    # Judging a bar bad takes later closes, so only fills, marks and the benchmark leave bad bars out.
+    # Judging a bar bad takes later closes, so only fills, marks and the benchmark leave bad bars out. Bars off the
+    # rule's sessions stay in: the benchmark has its own.
     held = {s for _, decision in decided if decision is not None for s in decision.weights}
     _, compared = benchmark_ref(static.get("benchmark", "")) or (None, None)
     clean = remove_price_oscillations(bars.filter(pl.col("symbol").is_in(held | {compared})))
