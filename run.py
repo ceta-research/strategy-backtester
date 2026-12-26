@@ -22,6 +22,8 @@ def fail(kind, reason, code, warnings=()):
         counts = " ".join(f"{w['code']}={w['count']}" for w in warnings)
         print(f"RunWarnings: {counts}", file=sys.stderr)
     print(f"{kind}: {reason}", file=sys.stderr, flush=True)
+    # Python can still warn as it exits, about a user's unawaited coroutine say. That goes to stdout.
+    os.dup2(1, 2)
     sys.exit(code)
 
 
@@ -122,10 +124,4 @@ def main():
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except SystemExit:
-        # Python can still warn as it exits, about a user's unawaited coroutine say, and the reason must stay last.
-        sys.stderr.flush()
-        os.dup2(sys.stdout.fileno(), sys.stderr.fileno())
-        raise
+    main()

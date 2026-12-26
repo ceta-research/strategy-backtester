@@ -427,12 +427,13 @@ def test_a_weight_of_zero_is_no_holding():
     assert [d.weights for _, d in decided] == [{"BBB": 0.5}] * 8 == [dict.fromkeys(d.nodes, 0.5) for _, d in decided]
 
 
-def test_what_python_prints_as_it_exits_never_follows_the_reason(tmp_path):
+@pytest.mark.parametrize("start", [["run.py"], ["-c", "from run import main; main()"]], ids=["script", "imported"])
+def test_what_python_prints_as_it_exits_never_follows_the_reason(start, tmp_path):
     """An unawaited coroutine that the error keeps alive is reported only when the process ends."""
     config = tmp_path / "config.json"
     source = "async def helper(): pass\nleft = helper()\n1 / 0\ndef signal(inputs): return []\n"
     config.write_text(json.dumps(request(source, "2025-03-03", "2025-03-12")))
-    got = subprocess.run([sys.executable, "run.py", "--config", str(config)], cwd=ROOT, capture_output=True, text=True,
+    got = subprocess.run([sys.executable, *start, "--config", str(config)], cwd=ROOT, capture_output=True, text=True,
                          env={**os.environ, "PIPELINE_CONFIG": str(config)}, timeout=120)
     assert got.returncode == 1 and "never awaited" in got.stdout
     assert got.stderr.splitlines()[-1] == "SignalError: line 3: ZeroDivisionError: division by zero"

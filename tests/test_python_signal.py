@@ -1,6 +1,7 @@
 """A user's Python file loaded and called once: what it gets, and which line a failure names."""
 
 import sys
+from types import ModuleType
 
 import pytest
 
@@ -146,15 +147,22 @@ def test_a_dataclass_with_postponed_annotations_works():
     assert call(source) == [TargetWeight("US:AAA", 0.5)]
 
 
-def test_no_state_is_left_behind():
+@pytest.mark.parametrize("before", [None, ModuleType("strategy")], ids=["none", "another"])
+def test_no_state_is_left_behind(before, monkeypatch):
+    monkeypatch.delitem(sys.modules, "strategy", raising=False)
+    if before:
+        monkeypatch.setitem(sys.modules, "strategy", before)
     code = python_signal.compile_source(IMPORTS + "seen = []\ndef signal(inputs):\n    seen.append(1)\n"
                                         "    return [TargetWeight('US:AAA', 1 / len(seen))]\n", "signal")
-    before = sys.modules.get("strategy")
     assert [python_signal.call(code, "signal", INPUTS) for _ in range(2)] == [[TargetWeight("US:AAA", 1.0)]] * 2
     assert sys.modules.get("strategy") is before
     with pytest.raises(SignalError):
         call("raise ValueError\ndef signal(inputs): return []\n")
     assert sys.modules.get("strategy") is before
+
+
+def test_a_generic_entry_point_works():
+    assert call(IMPORTS + "def signal[T](inputs):\n    return [TargetWeight('US:AAA', 1.0)]\n") == [TargetWeight("US:AAA", 1.0)]
 
 
 def test_the_local_tool_names_the_line_too():

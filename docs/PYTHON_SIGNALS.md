@@ -68,7 +68,7 @@ SignalError: line 9: ZeroDivisionError: division by zero (deciding 2025-03-31)
 - A return value the engine can't use names the line of the `def`.
 - `sys.exit()` is a failure too.
 - Whatever the code prints goes to stdout.
-- Two bars for one instrument and day end the run with a `DataFetchError` that names them, since the engine doesn't guess which close is final. The NSE table is like that for a few hours after 00:00 UTC, while its last day is updated. Run it again later, or end the range earlier.
+- Two bars for one instrument and day end the run with a `DataFetchError` that names them, since the engine doesn't guess which close is final. The NSE table can be like that for a few hours while its last day is updated. Run it again later, or end the range earlier.
 
 ## What the result adds
 
