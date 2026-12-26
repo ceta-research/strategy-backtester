@@ -52,7 +52,7 @@ PRINTS_SQL = f"""SELECT SYMBOL AS symbol, date_epoch, CLOSE AS close, VOLUME AS 
 # a leg. Its small and inverted ratios matched ordinary days, hence the 3:2 floor. A listing counts for a ticker
 # when both are the same share by ISIN: a company's first nine characters, since a face-value split changes the
 # rest, or a fund's whole ISIN. That finds old tickers, and leaves out another company with the ticker in Bombay.
-# With no NSE profile to compare, the Bombay ticker is taken as the same company.
+# A ticker with no NSE profile is taken as the company its Bombay profile names.
 SPLITS_SQL = """WITH listed AS (
     SELECT symbol AS listing, dateEpoch AS ex_epoch, date AS ex_date, numerator AS num, denominator AS den
     FROM fmp.splits_calendar
@@ -66,11 +66,8 @@ shares AS (
 names AS (
     SELECT listing, substr(listing, 1, length(listing) - 3) AS symbol FROM listed WHERE listing LIKE '%.NS'
     UNION ALL
-    SELECT other.listing, nse.ticker FROM shares other JOIN shares nse ON nse.share = other.share
-    WHERE nse.listing LIKE '%.NS'
-    UNION ALL
-    SELECT listing, ticker FROM shares
-    WHERE listing LIKE '%.BO' AND ticker NOT IN (SELECT ticker FROM shares WHERE listing LIKE '%.NS'))
+    SELECT other.listing, own.ticker FROM shares other JOIN shares own ON own.share = other.share
+    WHERE own.listing LIKE '%.NS' OR own.ticker NOT IN (SELECT ticker FROM shares WHERE listing LIKE '%.NS'))
 SELECT DISTINCT names.symbol, ex_epoch, ex_date, num, den
 FROM listed JOIN names ON names.listing = listed.listing"""
 

@@ -1,7 +1,6 @@
 """Tests for charting_repairs.SPLITS_SQL: the query itself, run in sqlite3 on small calendar and profile tables."""
 
 import sqlite3
-from datetime import datetime, timezone
 
 import polars as pl
 import pytest
@@ -10,10 +9,11 @@ from engine import benchmark
 from engine import charting_repairs as R
 from engine.constants import SECONDS_IN_ONE_DAY as DAY
 from tests.api_stub import parquet_bytes, stub_queries
+from tests.test_charting_breaks import bars, epoch, jump
 
 SCHEMA = {"symbol": pl.Utf8, "ex_epoch": pl.Int64, "ex_date": pl.Utf8, "num": pl.Float64, "den": pl.Float64}
-EX_DATE = "2021-07-26"
-EX = int(datetime.fromisoformat(EX_DATE).replace(tzinfo=timezone.utc).timestamp())
+EX_DATE = "2015-01-21"  # where jump() falls: 20 bars at 100, then 20 at its ratio
+EX = epoch(EX_DATE)
 
 
 def run_sql(sql, calendar, profile=()):
@@ -40,15 +40,8 @@ def ratios(calendar, profile=()):
 AAA = [("AAA.NS", "INE000A01018"), ("AAA.BO", "INE000A01018")]
 
 
-def falling_to(share, symbol="AAA"):
-    """Twenty bars around EX: 100 before it, share of that from it on."""
-    closes = [100.0] * 10 + [100.0 * share] * 10
-    return pl.DataFrame([{"symbol": symbol, "date_epoch": EX + (d - 10) * DAY, "open": c, "high": c, "low": c, "close": c,
-                          "average_price": c, "volume": 1000.0} for d, c in enumerate(closes)])
-
-
 def repaired(share, calendar):
-    df, info = R.repair(falling_to(share), run_sql(R.SPLITS_SQL, calendar, AAA))
+    df, info = R.repair(jump(share), run_sql(R.SPLITS_SQL, calendar, AAA))
     return df.sort("date_epoch")["close"].to_list(), info["events"]["raw_ratio"].to_list()
 
 
@@ -99,9 +92,11 @@ def test_without_profiles_only_the_nse_rows_come():
     assert ratios([("AAA.NS", 2.0, 1.0), ("AAA.BO", 10.0, 1.0)]) == [("AAA", 2.0, 1.0)]
 
 
-def test_a_ticker_only_bombay_lists_gets_no_rows_of_another():
-    profile = [("OLD.NS", "INE484C01022"), ("ONLYBO.BO", "INE484C01022")]
-    assert ratios([("OLD.NS", 2.0, 1.0)], profile) == [("OLD", 2.0, 1.0)]
+def test_an_old_tickers_rows_reach_a_new_one_only_bombay_has_a_profile_for():
+    """The table holds such tickers too; one another company has on NSE still gets none."""
+    profile = [("OLD.NS", "INE484C01022"), ("NEW.BO", "INE484C01139"), ("TAKEN.BO", "INE484C01139"),
+               ("TAKEN.NS", "INE985W01018")]
+    assert ratios([("OLD.NS", 2.0, 1.0)], profile) == [("NEW", 2.0, 1.0), ("OLD", 2.0, 1.0)]
 
 
 def test_repeated_calendar_and_profile_rows_list_a_split_once():
@@ -117,11 +112,11 @@ def test_the_same_ratio_on_two_dates_is_two_splits():
 def test_of_two_ratios_for_a_day_the_one_the_price_shows_is_applied_once(share):
     """A split and a bonus on one day: one exchange's row holds a leg, the other's the whole."""
     closes, applied = repaired(share, [("AAA.NS", 2.0, 1.0), ("AAA.BO", 4.0, 1.0)])
-    assert applied == [share] and closes == pytest.approx([100.0 * share] * 20)
+    assert applied == [share] and closes == pytest.approx([100.0 * share] * 40)
 
 
 def test_a_bombay_row_for_a_split_already_adjusted_does_nothing():
-    assert repaired(0.97, [("AAA.BO", 5.0, 1.0)]) == ([100.0] * 10 + [97.0] * 10, [])
+    assert repaired(0.97, [("AAA.BO", 5.0, 1.0)]) == ([100.0] * 20 + [97.0] * 20, [])
 
 
 def test_a_benchmark_reads_its_own_symbols_rows(monkeypatch):
@@ -132,10 +127,9 @@ def test_a_benchmark_reads_its_own_symbols_rows(monkeypatch):
     assert benchmark.fetch_splits("US", "NEW").is_empty() and len(sent) == 1
 
 
-def an_older_company(shift, level):
-    """Sixty daily bars at level, over a year before the newer history for a shift of 500."""
-    return pl.concat([falling_to(1.0).with_columns(pl.col("date_epoch") - (shift + n) * DAY) for n in (59, 39, 19)]
-                     ).with_columns([pl.lit(level).alias(c) for c in R.PRICE_COLS])
+def an_older_company(level):
+    """Sixty daily bars that end over a year before jump()'s first."""
+    return bars("AAA", "2013-08-01", [level] * 60)
 
 
 def instruments(older, newer, *calendar):
@@ -146,32 +140,33 @@ def instruments(older, newer, *calendar):
 
 def test_a_split_leaves_an_older_company_with_the_ticker_as_it_was():
     """Two histories over a year apart are two instruments: a split adjusts its own, prices and volume."""
-    by = instruments(an_older_company(500, 7.0), falling_to(0.1), ("AAA.NS", 10.0, 1.0))
+    by = instruments(an_older_company(7.0), jump(0.1), ("AAA.NS", 10.0, 1.0))
     assert list(by) == ["AAA", "AAA~0"]
     assert by["AAA~0"]["close"].to_list() == pytest.approx([7.0] * 60)
     assert by["AAA~0"]["volume"].to_list() == pytest.approx([1000.0] * 60)
-    assert by["AAA"]["close"].to_list() == pytest.approx([10.0] * 20)
-    assert by["AAA"]["volume"].to_list() == pytest.approx([10000.0] * 10 + [1000.0] * 10)
+    assert by["AAA"]["close"].to_list() == pytest.approx([10.0] * 40)
+    assert by["AAA"]["volume"].to_list() == pytest.approx([10000.0] * 20 + [1000.0] * 20)
 
 
-def test_an_older_company_keeps_its_own_split():
-    older = falling_to(0.5).with_columns(pl.col("date_epoch") - 500 * DAY)
-    by = instruments(older, falling_to(0.1), ("AAA.NS", 2.0, 1.0, -500), ("AAA.NS", 10.0, 1.0))
-    assert by["AAA~0"]["close"].to_list() == pytest.approx([50.0] * 20)
-    assert by["AAA"]["close"].to_list() == pytest.approx([10.0] * 20)
+@pytest.mark.parametrize("after", [20, 1], ids=["mid-history", "on its last bar"])
+def test_an_older_company_keeps_its_own_split(after):
+    older = jump(0.5, after=after).with_columns(pl.col("date_epoch") - 500 * DAY)
+    by = instruments(older, jump(0.1), ("AAA.NS", 2.0, 1.0, -500), ("AAA.NS", 10.0, 1.0))
+    assert by["AAA~0"]["close"].to_list() == pytest.approx([50.0] * (20 + after))
+    assert by["AAA"]["close"].to_list() == pytest.approx([10.0] * 40)
 
 
 def test_a_stray_bar_in_the_gap_does_not_join_two_companies():
     """The stray is dropped first, so the gap it sat in still parts them."""
-    stray = falling_to(1.0).head(1).with_columns(
+    stray = jump(1.0).head(1).with_columns(
         pl.col("date_epoch") - 250 * DAY, *[pl.lit(7.0).alias(c) for c in R.PRICE_COLS])
-    by = instruments(pl.concat([an_older_company(500, 100.0), stray]), falling_to(0.1), ("AAA.NS", 10.0, 1.0))
-    assert {s: len(b) for s, b in by.items()} == {"AAA": 20, "AAA~0": 60}
+    by = instruments(pl.concat([an_older_company(100.0), stray]), jump(0.1), ("AAA.NS", 10.0, 1.0))
+    assert {s: len(b) for s, b in by.items()} == {"AAA": 40, "AAA~0": 60}
     assert by["AAA~0"]["close"].to_list() == pytest.approx([100.0] * 60)
 
 
 def test_a_new_listing_just_split_keeps_its_bars_beside_an_older_company():
-    newer = falling_to(0.1).filter(pl.col("date_epoch").is_between(EX - 2 * DAY, EX + 5 * DAY))
-    by = instruments(an_older_company(500, 100.0), newer, ("AAA.NS", 10.0, 1.0))
+    newer = jump(0.1).filter(pl.col("date_epoch").is_between(EX - 2 * DAY, EX + 5 * DAY))
+    by = instruments(an_older_company(100.0), newer, ("AAA.NS", 10.0, 1.0))
     assert by["AAA"]["close"].to_list() == pytest.approx([10.0] * 8)
     assert by["AAA~0"]["close"].to_list() == pytest.approx([100.0] * 60)
