@@ -43,10 +43,16 @@ def check(raw):
     (config_loader.validate_config) included."""
     if not isinstance(raw, dict):
         raise ConfigError("", "an object with sections " + ", ".join(SECTIONS))
-    if isinstance(raw.get("static"), dict) and raw["static"].get("strategy_type") == "strategy_rule":
-        from engine.rule_pipeline import check_request
-        check_request(raw)
-        return
+    if isinstance(raw.get("static"), dict):
+        strategy = raw["static"].get("strategy_type")
+        if strategy == "strategy_rule":
+            from engine.rule_pipeline import check_request
+            check_request(raw)
+            return
+        if strategy == "python_package":
+            from engine.python_pipeline import check_request
+            check_request(raw)
+            return
     for sec in sorted(raw, key=str):
         if sec not in SECTIONS:
             raise ConfigError(param_name(sec), "one of " + ", ".join(SECTIONS))

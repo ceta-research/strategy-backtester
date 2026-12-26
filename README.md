@@ -54,7 +54,7 @@ docs/               Development guide and output schema
 
 [Evaluate a JSON rule at a historical close](templates/rules/README.md) to see the target weights and which branches the rule took.
 
-To try a signal offline, [package a Python function and run it on as-of inputs](templates/python_signal/README.md). The example returns typed target weights and needs no API key.
+To try a signal offline, [package a Python function and run it on as-of inputs](templates/python_signal/README.md). The example returns typed target weights and needs no API key. Then [backtest it over a date range](docs/PYTHON_SIGNALS.md).
 
 See the [engine strategy guide](docs/ENGINE_STRATEGY_GUIDE.md) to add a signal generator. The [backtest guide](docs/BACKTEST_GUIDE.md) covers execution rules and result formats. To run a strategy written as a JSON rule instead of Python, see [strategy rules](docs/STRATEGY_RULES.md).
 

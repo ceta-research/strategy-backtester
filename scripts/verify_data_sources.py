@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from lib.cr_client import CetaResearch
 from engine.pipeline import run_pipeline
 from engine.constants import SECONDS_IN_ONE_DAY
+from engine.data_provider import sql_literals
 
 
 class NativeNSEDataProvider:
@@ -30,7 +31,7 @@ class NativeNSEDataProvider:
 
         where = f"date_epoch >= {fetch_start} AND date_epoch <= {end_epoch}"
         if symbols:
-            sym_list = ", ".join(f"'{s}'" for s in symbols)
+            sym_list = sql_literals(symbols)
             where += f" AND symbol IN ({sym_list})"
 
         sql = f"""
@@ -88,7 +89,7 @@ class KiteDataProvider:
 
         where = f"date_epoch >= {fetch_start} AND date_epoch <= {end_epoch} AND exchange = 'NSE'"
         if symbols:
-            sym_list = ", ".join(f"'{s}'" for s in symbols)
+            sym_list = sql_literals(symbols)
             where += f" AND symbol IN ({sym_list})"
 
         sql = f"""
