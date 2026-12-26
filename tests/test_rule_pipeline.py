@@ -326,7 +326,7 @@ def test_a_later_close_that_proves_a_bar_bad_never_changes_the_choice(next_close
                      signals={"gain": {"indicator": "total_return", "lookback": 5}},
                      allocation={"select": {"id": "top", "rank_by": "gain", "order": "descending", "count": 1,
                                             "weighting": "equal"}})
-    trades = detail(run_rule(request(rule, "2025-05-05", "2025-05-07")))["trades"]
+    trades = detail(run_rule(request(rule, "2025-05-06", "2025-05-07")))["trades"]  # nothing is held before
     chosen = [t["symbol"] for t in trades if t["rule"]["entry"]["rebalance_date"] == "2025-05-06"]
     assert chosen == ([f"US:{bought}"] if bought else [])
 
@@ -344,9 +344,10 @@ def test_a_day_one_listed_symbol_misses_is_still_a_session(market, run_rule):
 
 
 def test_a_symbol_of_another_exchange_never_mixes_with_the_rules_own(market, run_rule):
-    """Asked for XLB and XLB.NS, the provider returns both under the bare name XLB."""
-    df = us_market()
-    indian = df.filter(pl.col("symbol") == "XLB").with_columns(
+    """Asked for XLB and XLB.NS, the provider returns both under the bare name XLB. On 8 May only the second trades."""
+    every = us_market()
+    df = every.filter((pl.col("symbol") != "XLB") | (pl.col("date_epoch") != epoch("2025-05-08")))
+    indian = every.filter(pl.col("symbol") == "XLB").with_columns(
         [(pl.col(c) * 80).alias(c) for c in ("open", "high", "low", "close", "average_price")]
         + [pl.lit("NSE:XLB").alias("instrument"), pl.lit("NSE").alias("exchange")])
     rule = cash_rule(universe={"exchange": "NYSE", "symbols": ["XLB", "XLB.NS"]},
@@ -354,8 +355,8 @@ def test_a_symbol_of_another_exchange_never_mixes_with_the_rules_own(market, run
     cfg = request(rule, "2025-05-01", "2025-05-14")
     market(df)
     alone = run_rule(cfg, "alone")
-    market(pl.concat([df, indian.with_columns(pl.lit("XLB").alias("symbol"))]))
-    assert detail(run_rule(cfg, "both"))["trades"] == detail(alone)["trades"]
+    market(pl.concat([df, indian]))
+    assert detail(run_rule(cfg, "both"))["equity_curve"] == detail(alone)["equity_curve"]
 
 
 def test_a_day_most_symbols_miss_is_no_session_whatever_follows(market, run_rule):
