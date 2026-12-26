@@ -197,7 +197,7 @@ def fetch_splits(exchange, symbol):
     """A symbol's split events from fmp.splits_calendar, in charting_repairs' shape; NSE only."""
     if exchange != "NSE":
         return pl.DataFrame()
-    return _query(f"{charting_repairs.SPLITS_SQL} AND symbol = '{symbol}.NS'")
+    return _query(f"SELECT * FROM ({charting_repairs.SPLITS_SQL}) WHERE symbol = '{symbol}'")
 
 
 def symbol_bars(df_tick_data, data_provider, exchange, symbol, start_epoch, end_epoch, session_epochs):

@@ -1,15 +1,16 @@
 """Repairs for nse.nse_charting_day.
 
 Pure functions over the full charting frame (columns symbol, date_epoch, open, high, low,
-close, average_price, volume) and the NSE split calendar (symbol, ex_epoch, ex_date, num, den
-from fmp.splits_calendar, '.NS' stripped). For early windows, NseChartingRepairedProvider
+close, average_price, volume) and the split calendar (symbol, ex_epoch, ex_date, num, den).
+From fmp.splits_calendar we read .NS rows and .BO ratios of at least 3:2, using fmp.profile
+to match Bombay listings and old tickers. For early windows, NseChartingRepairedProvider
 also passes raw exchange prints (symbol, date_epoch, close, volume) to `repair()`.
 
   0. scale_breaks uses bhavcopy prints to put prices before 3 Jan 2000 on the later scale; volume has no break.
   1. detect_raw_events / back_adjust repair splits the feed left raw or adjusted twice.
-     If no jump matches within five days of the ex-date, raw splits of 2:1 or larger
-     get a wider match, up to seven days early with log error under 0.25, if the fall came in one
-     session and the next bars stay down.
+     Each split adjusts only its own instrument. If no jump matches within five days of
+     the ex-date, raw splits of 2:1 or larger get a wider match, up to seven days early with
+     log error under 0.25, if the fall came in one session and the next bars stay down.
   2. drop_interleaved: a second thin price series interleaved into a symbol's history
      (TATASTEEL 2018-20 partly-paid shares at Rs 7 vs the stock at Rs 55), listing stubs on
      another scale (IDEAFORGE x551), and two quarantined stretches.
@@ -46,11 +47,30 @@ PRINTS_SQL = f"""SELECT SYMBOL AS symbol, date_epoch, CLOSE AS close, VOLUME AS 
                  WHERE SERIES = 'EQ' AND CLOSE > 0
                    AND date_epoch >= {PRINTS_FROM} AND date_epoch < {PRINTS_UNTIL}"""
 
-SPLITS_SQL = """SELECT replace(symbol, '.NS', '') AS symbol, dateEpoch AS ex_epoch, date AS ex_date,
-                       numerator AS num, denominator AS den
-                FROM fmp.splits_calendar
-                WHERE symbol LIKE '%.NS' AND numerator > 0 AND denominator > 0
-                  AND numerator <> denominator"""
+# Bombay (.BO) can have the only row or the full ratio of a split and bonus. Small or inverted ratios
+# matched ordinary days, hence the 3:2 floor. Find old tickers by share, using the first nine characters
+# of a company's ISIN (a face-value split changes the rest) or a fund's whole ISIN.
+# A Bombay ticker needs its own profile. With no NSE profile to compare, assume it's the same company.
+SPLITS_SQL = """WITH listed AS (
+    SELECT symbol AS listing, dateEpoch AS ex_epoch, date AS ex_date, numerator AS num, denominator AS den
+    FROM fmp.splits_calendar
+    WHERE numerator > 0 AND denominator > 0 AND numerator <> denominator
+      AND (symbol LIKE '%.NS' OR (symbol LIKE '%.BO' AND numerator >= 1.5 * denominator))),
+shares AS (
+    SELECT symbol AS listing, substr(symbol, 1, length(symbol) - 3) AS ticker,
+           CASE WHEN isin LIKE 'INE%' THEN substr(isin, 1, 9) ELSE isin END AS share
+    FROM fmp.profile
+    WHERE (symbol LIKE '%.NS' OR symbol LIKE '%.BO') AND length(isin) = 12),
+names AS (
+    SELECT listing, substr(listing, 1, length(listing) - 3) AS symbol FROM listed WHERE listing LIKE '%.NS'
+    UNION ALL
+    SELECT other.listing, nse.ticker FROM shares other JOIN shares nse ON nse.share = other.share
+    WHERE nse.listing LIKE '%.NS'
+    UNION ALL
+    SELECT listing, ticker FROM shares
+    WHERE listing LIKE '%.BO' AND ticker NOT IN (SELECT ticker FROM shares WHERE listing LIKE '%.NS'))
+SELECT DISTINCT names.symbol, ex_epoch, ex_date, num, den
+FROM listed JOIN names ON names.listing = listed.listing"""
 
 
 def _session_day(epoch: str) -> pl.Expr:
@@ -126,7 +146,8 @@ def scale_breaks(df: pl.DataFrame, prints: pl.DataFrame) -> pl.DataFrame:
 
 
 def detect_raw_events(df: pl.DataFrame, splits: pl.DataFrame) -> pl.DataFrame:
-    """Split events whose jump is visible in df, with the bar it lands on and its kind."""
+    """Split events whose jump is visible in df, with the bar it lands on, its kind and the instrument's first bar.
+    The first bar after a gap of over a year is never a jump because it compares two instruments."""
     # Sub-5% factors (FMP files rights issues as 1017:1000 splits) are skipped: too small to
     # move a stop, and an ordinary down day near the ex-date matches them by chance.
     raw = (splits.with_columns((pl.col("den") / pl.col("num")).alias("raw_ratio"), pl.lit("raw").alias("kind"))
@@ -134,19 +155,22 @@ def detect_raw_events(df: pl.DataFrame, splits: pl.DataFrame) -> pl.DataFrame:
     dbl = (splits.with_columns((pl.col("num") / pl.col("den")).alias("raw_ratio"), pl.lit("double").alias("kind"))
                  .filter(pl.col("raw_ratio").log().abs() >= DOUBLE_MIN_EFFECT))
     ev = pl.concat([raw, dbl])
+    start = pl.when(_after_gap().fill_null(True)).then(pl.col("date_epoch"))
     bars = (df.select(["symbol", "date_epoch", "close"])
               .join(ev.select("symbol").unique(), on="symbol", how="semi")
               .sort(["symbol", "date_epoch"])
               .with_columns((pl.col("close") / pl.col("close").shift(1).over("symbol")).alias("bar_ratio"),
                             (_next_high() / pl.col("close").shift(1).over("symbol")).alias("next_high"),
-                            pl.col("date_epoch").cast(pl.Int64).diff().over("symbol").alias("gap"))
+                            pl.col("date_epoch").cast(pl.Int64).diff().over("symbol").alias("gap"),
+                            start.forward_fill().over("symbol").alias("from_epoch"))
+              .filter(pl.col("date_epoch") > pl.col("from_epoch"))
               .drop_nulls("bar_ratio"))
     hits = _match_jumps(ev, bars)
     # The calendar has duplicate rows. Prefer a tight match even when two events claim the same bar.
     return (hits.sort(["symbol", "date_epoch", "priority", "err", "ex_epoch"])
                 .group_by(["symbol", "date_epoch"], maintain_order=True).first()
                 .select(["symbol", "ex_epoch", "ex_date", "num", "den", "raw_ratio", "kind",
-                         pl.col("date_epoch").alias("jump_epoch"), "bar_ratio"]))
+                         "from_epoch", pl.col("date_epoch").alias("jump_epoch"), "bar_ratio"]))
 
 
 def _match_jumps(events: pl.DataFrame, bars: pl.DataFrame) -> pl.DataFrame:
@@ -190,9 +214,9 @@ def back_adjust(df: pl.DataFrame, events: pl.DataFrame, volume: bool = True) -> 
 def drop_interleaved(df: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Drop bars from a second series interleaved into a symbol's history, and listing stubs.
 
-    Walk each symbol that has any >JUMP bar: keep a bar within JUMP of the last kept close; an
+    Walk each instrument of a symbol with any >JUMP bar: keep a bar within JUMP of the last kept close; an
     off-level run is dropped unless it lasts PERSIST bars (a real level change). Bars before the
-    last >3x jump in a symbol's first 60 are listing stubs (IDEAFORGE x551, AWL x153).
+    last >3x jump in an instrument's first 60 are listing stubs (IDEAFORGE x551, AWL x153).
     """
     df = df.sort(["symbol", "date_epoch"])
     q = pl.lit(False)
@@ -202,9 +226,10 @@ def drop_interleaved(df: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
     df = df.filter(~q)
     r = pl.col("close") / pl.col("close").shift(1).over("symbol")
     hit = df.filter((r > JUMP) | (r < 1 / JUMP))["symbol"].unique(maintain_order=True)
-    keep_parts, dropped_parts = [df.filter(~pl.col("symbol").is_in(hit))], []
-    for sym in hit:
-        s = df.filter(pl.col("symbol") == sym)
+    check = pl.col("symbol").is_in(hit.implode())
+    keep_parts, dropped_parts = [df.filter(~check)], []
+    instrument = _after_gap().fill_null(True).cum_sum()
+    for _, s in df.filter(check).group_by(instrument, maintain_order=True):
         c = s["close"].to_numpy()
         keep = [True] * len(c)
         start = 0
