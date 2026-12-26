@@ -282,7 +282,7 @@ def calculate_daywise_instrument_score(df_orders: pl.DataFrame, instrument_day_w
             rows.append({"entry_epoch": epoch, "instrument": inst, "score": score})
 
     if not rows:
-        return pl.DataFrame(schema={"entry_epoch": pl.Float64, "instrument": pl.Utf8, "score": pl.Float64, "rank": pl.Float64})
+        return pl.DataFrame(schema={"entry_epoch": df_orders.schema["entry_epoch"], "instrument": pl.Utf8, "score": pl.Float64, "rank": pl.Float64})
 
     df_score = pl.DataFrame(rows)
     df_score = df_score.with_columns(
