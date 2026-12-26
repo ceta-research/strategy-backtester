@@ -76,15 +76,15 @@ class _Session(requests.Session):
         return super().request(method, url, **kwargs)
 
 
-def _wait_seconds(value, default):
-    """A server's requested wait, within 1 to MAX_WAIT; default when it isn't a number."""
+def _wait_seconds(value, default, most=MAX_WAIT):
+    """A server's requested wait, within 1 to most; default when it isn't a number."""
     if isinstance(value, bool):
         return default
     try:
         seconds = float(value)
     except (TypeError, ValueError, OverflowError):
         return default
-    return min(MAX_WAIT, max(1, seconds)) if math.isfinite(seconds) else default
+    return min(most, max(1, seconds)) if math.isfinite(seconds) else default
 
 
 def _sleep_within(wait, deadline):
@@ -443,13 +443,13 @@ class CetaResearch:
                 _sleep_within(wait, deadline)
                 continue
             if retry:
-                if attempt == max_retries - 1:
-                    raise CetaResearchError(f"Download failed (rate limited) after {max_retries} attempts")
-                # At least 5 s, so short waits can't use up the attempts before a slow file is there.
-                wait = max(DEFAULT_POLL_INTERVAL, _wait_seconds(resp.headers.get("Retry-After"), 60))
-                print(f"  Rate limited on download, waiting {wait}s (attempt {attempt+1}/{max_retries})...")
-                _sleep_within(wait, deadline)
-                continue
+                # At least 5 s, so short waits can't use up the attempts before a slow file is there. A wait too long
+                # to sit out, such as a daily cap's, raises what the server said, below.
+                wait = max(DEFAULT_POLL_INTERVAL, _wait_seconds(resp.headers.get("Retry-After"), 60, math.inf))
+                if attempt < max_retries - 1 and wait <= MAX_WAIT and wait < deadline - time.monotonic():
+                    print(f"  Rate limited on download, waiting {wait}s (attempt {attempt+1}/{max_retries})...")
+                    time.sleep(wait)
+                    continue
             if resp.status_code != 200:
                 raise CetaResearchError(f"Download failed ({resp.status_code}): {resp.text[:500]}")
 

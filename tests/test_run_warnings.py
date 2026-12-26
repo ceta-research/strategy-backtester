@@ -230,9 +230,11 @@ def test_an_answered_poll_starts_the_count_of_failures_again(answer, serve):
     assert len(server.calls) == 10
 
 
-@pytest.mark.parametrize("reply", [Reply(429, headers={"Retry-After": "100"}), TIMED_OUT, Reply(200, {"status": "running"})])
-def test_a_poll_never_runs_past_its_deadline(reply, serve):
-    client, _, clock = serve(reply)
+@pytest.mark.parametrize("replies", [
+    [Reply(429, headers={"Retry-After": "100"})], [TIMED_OUT], [Reply(200, {"status": "running"})],
+    [Reply(200, {"status": "running"}), TIMED_OUT]])
+def test_a_poll_never_runs_past_its_deadline(replies, serve):
+    client, _, clock = serve(*replies)
     start = clock.now
     assert client._poll("t1", timeout=60)["status"] == "poll_timeout"
     assert clock.now - start <= 60 + 30 + 1e-6
@@ -286,6 +288,8 @@ def test_the_quick_checks_come_back_after_a_minute(serve):
 def test_quick_checks_come_at_fixed_times_however_long_a_request_takes(serve):
     client, _, clock = serve(DONE)
     assert polled(client, clock, 4.3, latency=0.4) == pytest.approx([0.4, 0.9, 1.4, 2.4, 3.4, 4.4])
+    client, _, clock = serve(DONE)
+    assert polled(client, clock, 4.6, latency=0.7) == pytest.approx([0.7, 1.7, 2.7, 3.7, 4.7])  # the 0.5 s one is late
 
 
 def test_a_query_right_after_one_that_took_a_minute_gets_no_quick_checks(serve):
@@ -487,11 +491,18 @@ def test_a_rate_limited_download_link_waits_and_counts_it(headers, slept, serve,
     assert clock.slept == [slept] and len(server.calls) == 2 and codes(current) == {"api_retried": 1}
 
 
-def test_a_download_link_limited_to_the_last_attempt_says_so(serve):
-    client, server, clock = serve(Reply(429, headers={"Retry-After": "7"}))
-    with pytest.raises(CetaResearchError, match="rate limited.*after 21 attempts"):
+@pytest.mark.parametrize("headers,waits", [
+    ({"Retry-After": "7"}, [7] * 20),  # to the last attempt
+    ({}, [60] * 9),  # to the end of the budget
+    ({"Retry-After": "36000"}, []),  # a daily cap: nothing to wait for
+    ({"Retry-After": "120"}, [120] * 4), ({"Retry-After": "121"}, [])])
+def test_a_link_that_stays_limited_raises_what_the_server_said(headers, waits, serve):
+    limited = Reply(429, {"code": "DAILY_DOWNLOAD_LIMIT"}, headers)
+    client, server, clock = serve(limited)
+    with pytest.raises(CetaResearchError) as raised:
         client._fetch_with_retry("https://example.invalid/x", "json")
-    assert len(server.calls) == 21 and clock.slept == [7] * 20
+    assert str(raised.value) == f"Download failed (429): {limited.text}" and "DAILY_DOWNLOAD_LIMIT" in limited.text
+    assert clock.slept == waits and len(server.calls) == len(waits) + 1
 
 
 @pytest.mark.parametrize("reply", [PREPARING, TIMED_OUT, Reply(503), Reply(429)])
