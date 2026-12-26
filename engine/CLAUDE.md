@@ -27,7 +27,7 @@ The backtest pipelines. Strategy logic lives in `signals/` (see `signals/CLAUDE.
 
 ## Conventions
 
-- A new knob defaults to the old behaviour, so existing configs reproduce byte for byte (see the comments in `config_loader.py`). Two deliberate exceptions: the 2026-10-09 `ranking_nulls_last` flip, and 2026-12's exit fill, exit order and fundamentals lag (the section below).
+- A new knob defaults to the old behaviour, so existing configs reproduce byte for byte (see the comments in `config_loader.py`). Three deliberate exceptions: the 2026-10-09 `ranking_nulls_last` flip; 2026-12's exit fill, exit order and fundamentals lag (the section below); and the curve's last point, which since 2026-12 holds the end-of-run close's sell costs, so a run that ends with open positions reads slightly lower than before and has no setting to undo it.
 - Pass `maintain_order=True` to every polars `group_by`. `tests/test_determinism.py` scans `engine/*.py` and `engine/signals/*.py` for it.
 - Audit hooks in `scanner.py`, `order_generator.py` and `signals/eod_breakout.py` stay behind an `audit_mode and audit_collector is not None` check (with `self.` inside `OrderGenerationUtil`). `tests/test_audit_noninvasive.py` greps the source for these guards.
 - `tests/test_charges.py` pins every fee constant in `charges.py`. A rate change edits both in the same commit, with a rate-vintage note in the `charges.py` docstring. `prod_runner/` holds hand copies of code from `charges.py`, `internal_regime.py` and `intraday_breakout_pipeline.py` that a change here doesn't reach: see `prod_runner/CLAUDE.md`.

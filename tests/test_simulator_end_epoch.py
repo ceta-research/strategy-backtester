@@ -301,10 +301,11 @@ class TestDecision7EndEpochWalkBack(unittest.TestCase):
             "exit_price": pl.Float64,
         })
 
-        _, _, snapshot, _, trade_log = process(
+        day_log, _, snapshot, _, trade_log = process(
             _make_trivial_context(start, end), df_orders, stats,
             prior_snapshot, _make_sim_config(), "orphan_test")
 
+        self.assertEqual(day_log, [])
         # The open snapshot position is force-closed.
         self.assertEqual(len(trade_log), 1)
         # exit_epoch falls back to end_epoch literally (no prior MTM day).
@@ -315,6 +316,59 @@ class TestDecision7EndEpochWalkBack(unittest.TestCase):
             any("precedes all MTM data" in w for w in warnings),
             f"Expected degenerate-case warning, got: {warnings}"
         )
+
+
+START = 1577836800  # 2020-01-01
+
+
+def _day(n):
+    return START + n * SECONDS_IN_ONE_DAY
+
+
+class TestLastPointIsTheSettledAccount(unittest.TestCase):
+    """One order entered on day 5 at 100, marked at 105, on market days 0 to 28."""
+
+    def _run(self, exit_day, end_day):
+        df_orders = pl.DataFrame([{
+            "instrument": "NSE:TEST",
+            "entry_epoch": _day(5), "exit_epoch": _day(exit_day),
+            "entry_price": 100.0, "exit_price": 110.0,
+        }])
+        stats = _make_stats([_day(d) for d in range(29)], "NSE:TEST", close_price=105.0)
+        log, _, snapshot, positions, trades = process(
+            _make_trivial_context(START, _day(end_day)), df_orders, stats, {}, _make_sim_config(), "settled")
+        self.assertEqual([p["log_date_epoch"] for p in log], [_day(d) for d in range(29)])
+        self.assertEqual(len(trades), 1)
+        self.assertEqual(log[-1]["invested_value"], 0)
+        self.assertEqual(log[-1]["margin_available"], snapshot["margin_available"])
+        self.assertEqual(snapshot["current_position_value"], 0)
+        return log, positions, trades[0]
+
+    def _assert_closed_at_the_end(self, log, positions, trade):
+        self.assertEqual((trade["exit_reason"], trade["exit_epoch"]), ("end_of_sim", _day(28)))
+        held = trade["quantity"] * 105.0
+        self.assertEqual(log[-2]["invested_value"], held)
+        costs = trade["sell_charges"] + held * 0.0005
+        self.assertGreater(costs, 1)
+        self.assertAlmostEqual(log[-1]["margin_available"], log[-2]["margin_available"] + held - costs, places=6)
+        self.assertIn("NSE:TEST", positions[_day(28)])
+
+    def test_an_end_of_run_close_is_in_the_last_point_alone(self):
+        self._assert_closed_at_the_end(*self._run(exit_day=100, end_day=28))
+
+    def test_an_end_date_after_the_last_market_day_settles_on_that_day(self):
+        self._assert_closed_at_the_end(*self._run(exit_day=100, end_day=30))
+
+    def test_a_sale_after_the_last_market_day_is_in_the_last_point(self):
+        log, _, trade = self._run(exit_day=29, end_day=30)
+        self.assertEqual((trade["exit_reason"], trade["exit_epoch"]), ("natural", _day(29)))
+        self.assertGreater(log[-2]["invested_value"], 0)
+
+    def test_a_run_already_flat_keeps_its_last_point(self):
+        log, _, trade = self._run(exit_day=20, end_day=28)
+        self.assertEqual(trade["exit_reason"], "natural")
+        self.assertGreater(log[-1]["margin_available"], 1_000_000)
+        self.assertEqual({**log[-1], "log_date_epoch": 0}, {**log[-2], "log_date_epoch": 0})
 
 
 if __name__ == "__main__":

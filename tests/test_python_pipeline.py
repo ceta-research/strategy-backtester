@@ -76,6 +76,8 @@ def test_the_example_signal_gives_the_result_worked_by_hand(market, run_rule):  
     Tuesday 11 March, at the open, CCC joins: 450.25 + 166 x 320 + 71 x 700 = 103,270.25, a third is 34,423.42.
     That is 107 AAA, 49 BBB and 860 CCC at 40. Selling 59 AAA (18,880) costs 9.44 slippage and 0.59 in fees,
     selling 22 BBB (15,400) costs 7.70 and 0.48, buying CCC (34,400) costs 17.20: cash is 294.84.
+    Wednesday 12 March, at the close, the run ends: 107 x 330 + 49 x 690 + 860 x 42 = 105,240 is sold for 52.62
+    slippage and 3.27 in fees, so the curve ends on 105,478.95 in cash.
     """
     market(small_market())
     first, second = run_rule(EXAMPLE_RUN, "one"), run_rule(EXAMPLE_RUN, "two")
@@ -84,7 +86,7 @@ def test_the_example_signal_gives_the_result_worked_by_hand(market, run_rule):  
     assert [(p["date"], p["value"]) for p in got["equity_curve"]] == [
         ("2025-03-02", 100_000), ("2025-03-03", 100_000),
         ("2025-03-04", 102_320.25), ("2025-03-05", 102_320.25), ("2025-03-06", 102_320.25), ("2025-03-07", 102_320.25),
-        ("2025-03-10", 102_320.25), ("2025-03-11", 104_094.84), ("2025-03-12", 105_534.84)]
+        ("2025-03-10", 102_320.25), ("2025-03-11", 104_094.84), ("2025-03-12", 105_478.95)]
     assert sorted((t["symbol"], t["quantity"], t["entry_date"], t["entry_price"], t["exit_date"], t["exit_price"],
                    t["exit_reason"]) for t in got["trades"]) == [
         ("US:AAA", 59, "2025-03-04", 300, "2025-03-11", 320, "rebalance"),
