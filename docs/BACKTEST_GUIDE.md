@@ -308,7 +308,7 @@ Cross-exchange ratios must normalize to a common currency.
 
 - `benchmark` and `comparison` are `null` unless `set_benchmark_values()` was given a value for each equity-curve point, on the curve's own epochs (it refuses any other series). Each `equity_curve` point then carries the benchmark's `benchmark` value too. `beta`, `alpha` and `correlation` need 20 periods. The EOD pipeline sets a series only when `static.benchmark` names one (`engine/benchmark.py`).
 - A trade's `charges` and `slippage` each cover its entry and exit, `net_pnl` is `gross_pnl` less both, and `costs` sums them over the trades.
-- An EOD or rule run sells what it still holds on the last day, and the curve's last point is the cash after that sale. Without payouts, `final_value` is the capital plus every trade's `net_pnl`, within rounding.
+- An EOD, rule or Python signal run sells what it still holds on the last day, and the curve's last point is the cash after that sale. Without payouts, `final_value` is the capital plus every trade's `net_pnl`, within rounding.
 
 ### Config Sweep (`type: "sweep"`)
 
