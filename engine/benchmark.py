@@ -149,13 +149,13 @@ def fetch_sessions(provider, exchange, lo, hi, centered=True):
 
 
 def open_days(epochs, provider, exchange):
-    """Leave out dates the exchange calendar marks closed in a year it covers."""
+    """epochs less the dates the shared calendar marks closed in a year it covers."""
     cal = try_get_calendar(exchange)
     if cal is None:
         return epochs
     shift = provider_clock_shift(provider)
     kept = []
-    for ep in sorted(epochs):
+    for ep in epochs:
         trade_date = datetime.fromtimestamp(ep - shift, tz=timezone.utc).date()
         if cal.has_holiday_coverage(trade_date.year) and not cal.is_trading_day(trade_date):
             continue

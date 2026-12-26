@@ -61,6 +61,7 @@ def keep_sessions(df, provider, data_provider, symbols, start, end):
             sessions = _query_sessions(provider, exchange, start, end)
         else:
             _, sessions, _ = _split_days(counts.drop_nulls("date_epoch").rename({"date_epoch": "epoch"}))
+            sessions = sorted(sessions)
             if api:
                 sessions = benchmark.open_days(sessions, provider, exchange)
         filters.append((pl.col("exchange") == exchange) & pl.col("date_epoch").is_in(sessions))
@@ -70,8 +71,7 @@ def keep_sessions(df, provider, data_provider, symbols, start, end):
     if kept_days.height == days.height:
         return df
     kept = df.filter(keep)
-    n = days["date_epoch"].n_unique() - kept_days["date_epoch"].n_unique()
-    print(f"  Trading days: left out {n} thin days ({df.height - kept.height} bars)")
+    print(f"  Trading days: left out {days.height - kept_days.height} thin days ({df.height - kept.height} bars)")
     return kept
 
 
