@@ -92,10 +92,11 @@ def test_without_profiles_only_the_nse_rows_come():
     assert ratios([("AAA.NS", 2.0, 1.0), ("AAA.BO", 10.0, 1.0)]) == [("AAA", 2.0, 1.0)]
 
 
-def test_an_old_tickers_rows_reach_a_new_one_only_bombay_has_a_profile_for():
-    """The table holds such tickers too; one another company has on NSE still gets none."""
+@pytest.mark.parametrize("nse_isin", ["INE985W01018", "INE985W01", "", None])
+def test_an_old_tickers_rows_reach_a_new_one_only_bombay_has_a_profile_for(nse_isin):
+    """The table holds such tickers too. One with an NSE profile of another company, or of no known one, gets none."""
     profile = [("OLD.NS", "INE484C01022"), ("NEW.BO", "INE484C01139"), ("TAKEN.BO", "INE484C01139"),
-               ("TAKEN.NS", "INE985W01018")]
+               ("TAKEN.NS", nse_isin)]
     assert ratios([("OLD.NS", 2.0, 1.0)], profile) == [("NEW", 2.0, 1.0), ("OLD", 2.0, 1.0)]
 
 
