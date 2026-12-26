@@ -14,7 +14,7 @@ import os
 import polars as pl
 
 from engine.constants import SECONDS_IN_ONE_DAY
-from engine.data_provider import _parse_fmp_symbols_polars, cast_ohlcv_dtypes, remove_price_oscillations
+from engine.data_provider import _parse_fmp_symbols_polars, cast_ohlcv_dtypes, remove_price_oscillations, sql_literals
 
 
 class ParquetDataProvider:
@@ -235,14 +235,12 @@ class DuckDBParquetDataProvider:
         ]
 
         if symbols:
-            # Symbols come from scanner config (internal); f-string is safe here.
-            # Full parameterization is impractical with DuckDB read_parquet SQL.
             fmp_symbols = []
             for exchange in exchanges:
                 suffix = self.EXCHANGE_SUFFIX.get(exchange, "")
                 for s in symbols:
                     fmp_symbols.append(f"{s}{suffix}")
-            symbol_list = ", ".join(f"'{s}'" for s in fmp_symbols)
+            symbol_list = sql_literals(fmp_symbols)
             where_clauses.append(f"symbol IN ({symbol_list})")
         else:
             suffix_clauses = []
@@ -263,7 +261,7 @@ class DuckDBParquetDataProvider:
                 symbol, open, high, low, close,
                 (high + low + close) / 3.0 AS average_price,
                 volume
-            FROM read_parquet('{glob_path}', union_by_name=true)
+            FROM read_parquet({sql_literals([glob_path])}, union_by_name=true)
             WHERE {where}
             ORDER BY symbol, date_epoch
         """
