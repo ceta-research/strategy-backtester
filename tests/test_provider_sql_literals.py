@@ -57,4 +57,5 @@ def test_each_symbol_is_one_literal(name, symbols, literals, sent):
 
 def test_a_folder_with_a_quote_is_one_literal(sent):
     fetch("duckdb", ["RELIANCE"], folder="/it's/bars")
-    assert "read_parquet('/it''s/bars/*.parquet', union_by_name=true)" in sent[0]
+    files = os.path.join("/it''s/bars", "*.parquet")
+    assert f"read_parquet('{files}', union_by_name=true)" in sent[0]
