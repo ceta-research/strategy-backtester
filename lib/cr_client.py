@@ -347,8 +347,10 @@ class CetaResearch:
                 break
             wait = start + after - time.monotonic()
             if wait > 0:
-                time.sleep(wait)
-                resp, error = self._check(route, url, deadline - time.monotonic())
+                _sleep_within(wait, deadline)
+                if (remaining := deadline - time.monotonic()) <= 0:
+                    break
+                resp, error = self._check(route, url, remaining)
         return resp, error
 
     def _poll(self, task_id, timeout=300, verbose=False):
@@ -443,7 +445,8 @@ class CetaResearch:
             if retry:
                 if attempt == max_retries - 1:
                     raise CetaResearchError(f"Download failed (rate limited) after {max_retries} attempts")
-                wait = _wait_seconds(resp.headers.get("Retry-After"), 60)
+                # At least 5 s, so short waits can't use up the attempts before a slow file is there.
+                wait = max(DEFAULT_POLL_INTERVAL, _wait_seconds(resp.headers.get("Retry-After"), 60))
                 print(f"  Rate limited on download, waiting {wait}s (attempt {attempt+1}/{max_retries})...")
                 _sleep_within(wait, deadline)
                 continue

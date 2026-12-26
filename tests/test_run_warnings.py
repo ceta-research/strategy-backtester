@@ -441,18 +441,36 @@ FAILED_LINK = [Reply(503), Reply(429, headers={"Retry-After": "2"})]
 @pytest.mark.parametrize("latency", [0, 0.2, 0.4])
 @pytest.mark.parametrize("replies", [
     [], *([failure] for failure in FAILED_LINK), *([PREPARING, failure] for failure in FAILED_LINK),
-    [PREPARING, *[Reply(503)] * 3], [PREPARING, FAILED_LINK[1], *[Reply(503)] * 2], [PREPARING] * 6 + [Reply(503)]])
+    [PREPARING, *[Reply(503)] * 3], [PREPARING, FAILED_LINK[1], *[Reply(503)] * 2], [PREPARING] * 6 + [Reply(503)],
+    FAILED_LINK, [PREPARING, *FAILED_LINK], [PREPARING, *FAILED_LINK * 3], [FAILED_LINK[1]] * 10])
 @pytest.mark.parametrize("quick", [True, False])
 def test_a_slow_file_gets_all_the_patience_it_had(quick, replies, latency, serve, file_ok):
     """20 checks, each 5 s after the last answer: the old client's last one went out 19 waits after its first."""
     def timed(reply):
+        answer = reply() if callable(reply) else reply  # as things stand when the request goes out
         clock.now += latency
-        return reply() if callable(reply) else reply
+        return answer
     ready_at = 19 * (5 + latency)
     client, _, clock = serve(*[lambda reply=reply: timed(reply) for reply in [
         *replies, lambda: LINK if clock.now - start >= ready_at else PREPARING]])
     client._limited, start = not quick, clock.now
     assert client._fetch_with_retry("https://example.invalid/x", "parquet") is file_ok
+
+
+@pytest.mark.parametrize("route", ["poll", "download"])
+@pytest.mark.parametrize("left,overslept", [(0.25, 0), (30, 3600)])
+def test_no_quick_check_goes_out_after_the_deadline(left, overslept, route, serve, monkeypatch):
+    """The second case is a computer that slept through it."""
+    client, server, clock = serve(RUNNING if route == "poll" else PREPARING)
+    sleep = clock.sleep
+    monkeypatch.setattr(clock, "sleep", lambda seconds: sleep(seconds) or setattr(clock, "now", clock.now + overslept))
+    if route == "poll":
+        assert client._poll("t1", timeout=left - 30)["status"] == "poll_timeout"  # _poll adds 30 s
+    else:
+        monkeypatch.setattr(cr_client, "DOWNLOAD_BUDGET", left)
+        with pytest.raises(CetaResearchError, match="timed out"):
+            client._fetch_with_retry("https://example.invalid/x", "parquet")
+    assert len(server.calls) == 1 and clock.slept == [min(left, 0.5)]
 
 
 def test_a_file_that_is_never_stored_ends_the_download(serve):
@@ -462,7 +480,7 @@ def test_a_file_that_is_never_stored_ends_the_download(serve):
     assert clock.slept == [0.5, 0.5, 1, 1, 1, 1, 2.5, 2.5, *[5] * 20] and len(server.calls) == 29
 
 
-@pytest.mark.parametrize("headers,slept", [({}, 60), ({"Retry-After": "7"}, 7)])
+@pytest.mark.parametrize("headers,slept", [({}, 60), ({"Retry-After": "7"}, 7), ({"Retry-After": "2"}, 5)])
 def test_a_rate_limited_download_link_waits_and_counts_it(headers, slept, serve, current, file_ok):
     client, server, clock = serve(Reply(429, headers=headers), LINK)
     assert client._fetch_with_retry("https://example.invalid/x", "parquet") is file_ok
