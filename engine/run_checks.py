@@ -1,4 +1,4 @@
-"""Checks on the prices a run received, before any scanner or strategy filters them."""
+"""Keep prices on trading days and check them before any scanner or strategy filters them."""
 
 import itertools
 import math
@@ -6,9 +6,10 @@ import time
 
 import polars as pl
 
-from engine import benchmark
+from engine import benchmark, errors
 from engine.calendar import provider_clock_shift
 from engine.constants import SECONDS_IN_ONE_DAY as DAY
+from engine.data_provider import API_PROVIDERS
 from lib.provenance import warn
 
 
@@ -28,6 +29,50 @@ def _split_days(counts):
 def sessions_of(df):
     _, sessions, _ = _split_days(complete_days(df))
     return sessions
+
+
+def _exchange_days(df, symbols):
+    """One row per exchange and date, with counts when the run fetched the whole exchange."""
+    if symbols:
+        return df.select("exchange", "date_epoch").unique(maintain_order=True)
+    priced = pl.col("close").is_finite() & (pl.col("close") > 0)
+    return (df.select("exchange", "date_epoch", priced.alias("priced"))
+              .group_by("exchange", "date_epoch", maintain_order=True).agg(pl.col("priced").sum().alias("n")))
+
+
+def _query_sessions(provider, exchange, start, end):
+    with errors.reading("the session query"):
+        sessions = benchmark.fetch_sessions(provider, exchange, start, end)
+    if not sessions:
+        raise errors.DataFetchError("the session query returned no sessions")
+    return sessions
+
+
+def keep_sessions(df, provider, data_provider, symbols, start, end):
+    """Keep each exchange's bars on its sessions, judging listed symbols by the whole exchange."""
+    api = isinstance(data_provider, API_PROVIDERS)
+    if df.is_empty() or (symbols and not api):
+        return df
+
+    days = _exchange_days(df, symbols)
+    filters = []
+    for (exchange,), counts in days.group_by("exchange", maintain_order=True):
+        if symbols:
+            sessions = _query_sessions(provider, exchange, start, end)
+        else:
+            _, sessions, _ = _split_days(counts.drop_nulls("date_epoch").rename({"date_epoch": "epoch"}))
+            if api:
+                sessions = benchmark.open_days(sessions, provider, exchange)
+        filters.append((pl.col("exchange") == exchange) & pl.col("date_epoch").is_in(sessions))
+
+    keep = pl.any_horizontal(filters)
+    kept_days = days.filter(keep)
+    if kept_days.height == days.height:
+        return df
+    kept = df.filter(keep)
+    n = days["date_epoch"].n_unique() - kept_days["date_epoch"].n_unique()
+    print(f"  Trading days: left out {n} thin days ({df.height - kept.height} bars)")
+    return kept
 
 
 def _expected(provider, exchanges, start, end):

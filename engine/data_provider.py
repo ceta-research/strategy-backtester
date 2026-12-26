@@ -791,6 +791,10 @@ class NseChartingRepairedProvider(NseChartingDataProvider):
         return df
 
 
+# The providers whose exchange the data API can count.
+API_PROVIDERS = (CRDataProvider, BhavcopyDataProvider, NseChartingDataProvider)
+
+
 def resolve_provider(static, data_provider=None):
     """(name, provider) for static.data_provider; a provider passed in is the one it names."""
     provider_type = static.get("data_provider", "cr")
