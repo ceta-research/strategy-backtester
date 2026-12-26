@@ -2,6 +2,7 @@
 
 import json
 import math
+from pathlib import Path
 
 import polars as pl
 import pytest
@@ -402,6 +403,11 @@ def test_a_bad_request_is_refused_before_any_fetch(path, value, field, tmp_path,
                                         ("static.end_epoch", "static.end_epoch"), ("rule", "rule")])
 def test_a_missing_part_is_refused(path, field):
     assert refused(without(NSE_RUN, path)) == field
+
+
+def test_the_guides_example_request_is_accepted():
+    guide = (Path(__file__).resolve().parents[1] / "docs" / "STRATEGY_RULES.md").read_text()
+    hosted.check(json.loads(guide.split("```json\n")[1].split("```")[0]))
 
 
 def test_an_nse_provider_needs_an_nse_rule():

@@ -54,9 +54,9 @@ def _array(value, path, low, high):
 
 
 def number(value, path, integer=False):
-    if isinstance(value, int) and abs(value) >= 10 ** 40:
+    if isinstance(value, int) and abs(value) >= 10 ** 40:  # one too large for a float breaks is_number
         raise ConfigError(path, "a number of at most 40 characters")
-    if not is_number(float(value) if isinstance(value, Decimal) else value) or (integer and int(value) != value):
+    if not is_number(value) or (integer and int(value) != value):
         raise ConfigError(path, "a whole number" if integer else "a number")
     return int(value) if integer else value
 
@@ -128,7 +128,7 @@ def _variant(obj, path, choices):
 
 
 def _operand(obj, path, rule, candidate):
-    if not isinstance(obj, dict) or not obj:
+    if not isinstance(obj, dict) or set(obj) <= {"symbol"}:
         raise ConfigError(path, "a comparison operand")
     if "signal" in obj:
         fields(obj, path, ("signal",) if candidate else ("signal", "symbol"), ("symbol",))

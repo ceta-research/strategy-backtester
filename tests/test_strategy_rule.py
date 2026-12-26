@@ -97,6 +97,7 @@ def test_values_on_a_bound_pass(path, value):
     ("allocation.if.id", "gold", f"rule.{FIXED}.children[0].asset.id"),
     (f"{COND}.op", "eq", f"rule.{COND}.op"),
     (f"{COND}.left", {}, f"rule.{COND}.left"),
+    (f"{COND}.left", {"symbol": "TCS"}, f"rule.{COND}.left"),
     (f"{COND}.left", {"signal": "trend_fast"}, f"rule.{COND}.left.symbol"),
     (f"{COND}.left", {"signal": "nope", "symbol": "TCS"}, f"rule.{COND}.left.signal"),
     (f"{COND}.left", {"value": 1, "symbol": "TCS"}, f"rule.{COND}.left.symbol"),

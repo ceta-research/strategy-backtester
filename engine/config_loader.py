@@ -8,7 +8,6 @@ Supports per-strategy config schemas via strategy_type in static section.
 import json
 import math
 import re
-from decimal import Decimal
 
 import yaml
 
@@ -73,16 +72,9 @@ def benchmark_ref(value):
 
 
 def is_rule_request(raw):
+    """True for a request that runs a strategy_rule document (engine/rule_pipeline.py)."""
     static = raw.get("static") if isinstance(raw, dict) else None
     return isinstance(static, dict) and static.get("strategy_type") == "strategy_rule"
-
-
-def _rule_number(text):
-    """Keep JSON precision through rule validation. Invalid literals fail at their own field."""
-    exponent = text.lower().partition("e")[2]
-    if len(text) > 40 or (exponent and abs(int(exponent)) > 100):
-        return None
-    return Decimal(text) if "." in text or exponent else int(text)
 
 
 def read_config(path: str):
@@ -94,12 +86,9 @@ def read_config(path: str):
     with open(path, "r") as f:
         text = f.read()
     try:
-        raw = json.loads(text)
+        return json.loads(text)
     except ValueError:
         return yaml.safe_load(text)
-    if is_rule_request(raw):
-        return json.loads(text, parse_int=_rule_number, parse_float=_rule_number)
-    return raw
 
 
 def load_config(yaml_path: str) -> dict:

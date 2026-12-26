@@ -1,6 +1,5 @@
 """Run one validated strategy rule as a single-config daily sweep."""
 
-import json
 import re
 
 import polars as pl
@@ -17,7 +16,6 @@ from engine.rule_schedule import rebalance_epochs
 from engine.signals.base import DataFetchError
 from lib import provenance
 from lib.backtest_result import BacktestResult, SweepResult
-from lib.cr_client import CetaResearchError
 from lib.equity_curve import Frequency
 
 PROVIDERS = ("cr", "nse_charting", "nse_charting_repaired")
@@ -173,8 +171,6 @@ def _record(sweep, config, account, instruments, decided, comparison):
 @provenance.finishes_run
 def run_rule_pipeline(config_path, data_provider=None):
     config, profile = check_request(read_config(config_path))
-    # Fractional literals stay exact through the checks, then use the same floats as the bars.
-    config = json.loads(json.dumps(config, default=float))
     static, rule = config["static"], config["rule"]
     exchange = rule["universe"]["exchange"]
     start, end = static["start_epoch"], static["end_epoch"]
@@ -190,8 +186,6 @@ def run_rule_pipeline(config_path, data_provider=None):
         bars, members = _fetch(data_provider, static, rule["universe"], named, needed)
     except DataFetchError as exc:
         return _no_result(sweep, str(exc))
-    except (CetaResearchError, OSError, pl.exceptions.PolarsError):
-        return _no_result(sweep, "the price data could not be fetched")
 
     if bars.is_empty():
         return _no_result(sweep, NO_PRICES)
@@ -205,7 +199,7 @@ def run_rule_pipeline(config_path, data_provider=None):
         return _no_result(sweep, NO_PRICES)
     missing = named - set(bars.select(pl.col("symbol").filter(priced).unique())["symbol"])
     if missing:
-        return _no_result(sweep, f"no price data for {min(missing)}")
+        return _no_result(sweep, "no price data for " + ", ".join(sorted(missing)))
     due = rebalance_epochs(sessions, rule["rebalance"], get_calendar(exchange), start, end)
     if not due:
         return _no_result(sweep, "no rebalance falls in the requested window")
