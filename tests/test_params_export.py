@@ -63,12 +63,6 @@ def test_champions_are_their_files_loaded_with_every_raw_key_kept(exported):
         assert _dropped_keys(yaml.safe_load(f.read_text()), champion) == [], f
 
 
-def test_only_the_unread_static_keys_may_be_dropped(tmp_path):
-    raw = {"static": {"strategy_type": "low_pe", "data_granularity": "day", "typo_key": 1},
-           "entry": {"pe_max": [8], "pe_maxx": [9]}}
-    assert sorted(_dropped_keys(raw, _loaded(tmp_path, raw))) == [("entry", "pe_maxx"), ("static", "typo_key")]
-
-
 def test_data_granularity_is_not_exported(exported):
     assert "data_granularity" not in exported["shared"]["static"]
     assert "data_granularity" not in params_export.NOT_OPTIONS

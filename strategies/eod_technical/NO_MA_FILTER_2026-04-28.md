@@ -1,98 +1,63 @@
-# NO MA FILTER experiment — eod_technical (2026-04-28)
+# No MA filter experiment: eod_technical (2026-04-28, re-run 2026-12-26)
 
-**Hypothesis** (from Phase 3 audit, `docs/inspection/FINDINGS_eod_technical.md`):
-the `close > n_day_ma` clause has `conditional_fail_rate = 0.13%` —
-when all other entry clauses pass, the MA clause additionally rejects
-only 0.13% of rows. Removing it should leave performance unchanged.
+**Question.** The Phase 3 audit (`docs/inspection/FINDINGS_eod_technical.md`) found that `close > n_day_ma` rejects 0.13% of the rows that pass every other entry clause. Does dropping it change the champion?
 
-**Result: confirmed.** The no-MA variant produces a **byte-identical**
-trade set to the champion: same 1,303 trades, same equity curve, same
-metrics to full float precision.
+**Answer.** No. Dropping the clause adds 227 candidate orders to 184,228 (0.12%), and the simulator buys none of them. The trades, equity curve and metrics are the same with and without it.
 
----
+**The first run never tested this.** On 2026-04-28 eod_technical's `build_entry_config` didn't list `disable_close_gt_ma`, so the loader dropped the flag and both runs were the champion. Their identical result said nothing about the clause. The loader now refuses a key its strategy doesn't read.
 
-## Setup
+## Re-run
 
-- Engine baseline: this commit's `engine/order_generator.py` adds an
-  optional `disable_close_gt_ma` entry-config flag (default `False`,
-  preserves byte-identical behavior on existing configs).
-- New config: `strategies/eod_technical/config_no_ma_filter.yaml`
-  (champion + `disable_close_gt_ma: [true]`).
+One sweep with `disable_close_gt_ma: [false, true]`, so both arms share one price fetch. Data: `nse_charting`. The champion window trades from 2012-06-01 and fetches from 2011-01-01. The first run's window trades from 2010-01-01, before most splits in that table are adjusted, and is here only for comparison with the first run.
 
-## Results
+| | Champion window | First run's window |
+|---|---:|---:|
+| Candidate orders, clause on | 184,228 | 195,736 |
+| Candidate orders, clause off | 184,455 | 195,993 |
+| Added by dropping it | 227 | 257 |
+| Removed by dropping it | 0 | 0 |
+| Trades, clause on and off | 1,228 | 1,355 |
+| Trades the same in both | 1,228 | 1,355 |
+| CAGR, both | 21.10% | 16.36% |
+| Max drawdown, both | -26.52% | -28.95% |
+| Calmar, both | 0.796 | 0.565 |
+| Sharpe, both | 1.042 | 0.824 |
 
-| Metric | Champion | No-MA variant | Δ |
-|---|---:|---:|---:|
-| CAGR | 0.1963276938896985 | 0.1963276938896985 | 0.0 |
-| MaxDD | -0.2594960154843559 | -0.2594960154843559 | 0.0 |
-| Sharpe | 1.0666989228712191 | 1.0666989228712191 | 0.0 |
-| Calmar | 0.7565730576758486 | 0.7565730576758486 | 0.0 |
-| Total trades | 1,303 | 1,303 | 0 |
+## Why the added orders never trade
 
-Trade-set diff:
+A close at its 5-day high is above its 3-day average unless the stock has no earlier bar or its last three closes are equal. Each order buys at the open after its signal. The added orders are these two groups:
 
-- Intersection: 1,303 trades
-- Only-in-champion: 0
-- Only-in-no_ma: 0
-- Jaccard: 1.0000
+| Added orders | Champion window | First run's window |
+|---|---:|---:|
+| Signal on the stock's first bar in the data, such as a listing day | 96 | 110 |
+| Signal after flat closes, nearly all in liquid ETFs such as LIQUIDBEES | 131 | 147 |
 
-## Why is the audit-level 0.13% a complete no-op?
+What the simulator did with each:
 
-The audit measures clause-binding power **before** the position cap.
-At audit level, removing the MA clause adds ~250 audit-level entries
-(193,691 → 193,941, est.). After capacity-ranking those candidates,
-the top-15 / top-N selected daily are identical because the
-MA-rejected candidates rank below the cap. They never make it into
-`simulator_trade_log`.
+| Reason | Champion window | First run's window |
+|---|---:|---:|
+| All 15 slots were full before the day's entries | 57 | 124 |
+| Higher-ranked orders took the last slots that day | 41 | 60 |
+| The cash left was under one order's size | 79 | 58 |
+| The stock was already held | 50 | 15 |
 
-This pattern (audit-level binding power → zero capacity-effect) is
-common when:
-1. The strategy is heavily capacity-constrained (eod_t is 99%+
-   blocked — `FINDINGS_eod_technical.md`).
-2. The dropped clause is nearly subsumed by a stricter clause that
-   keeps firing first (`close ≥ n_day_high` with a 5-day window
-   essentially implies `close > 3-day MA` for a typical breakout).
+This holds for the champion's 15 positions and its ranking, which puts a stock with too little history to rank last. Rank those first, as the engine did until 2026-10-09 (`ranking_nulls_last: [false]`), and some of the orders from a first-bar signal trade. The effect then changes sign between the windows:
+
+| With `ranking_nulls_last: [false]` | Champion window | First run's window |
+|---|---:|---:|
+| First-bar orders that trade, clause off | 25 | 28 |
+| CAGR, clause on, then off | 22.18%, 22.64% | 17.28%, 16.19% |
+| Max drawdown, clause on, then off | -26.93%, -27.69% | -26.43%, -27.12% |
 
 ## Recommendation
 
-Either keep the clause as defensive belt-and-suspenders or drop it
-to simplify the parameter surface. Mathematically it has zero
-binding power on this champion. **No performance reason to make a
-decision either way** — the choice is about config readability and
-parameter-search efficiency only.
+Keep the clause. Dropping it doesn't change this champion, and neither ranking shows a gain in both windows. When the ranking doesn't hold back a new listing, the clause is what stops its first bar from being a signal to buy at the next open.
 
-## Reproduction
+## Reproduce
+
+`experiments/config_no_ma_filter.yaml` is the champion plus the flag. With `CR_API_KEY` set, from the repo root:
 
 ```bash
-source .venv/bin/activate
-python3 - <<'PY'
-import json
-from engine import pipeline
-from engine.signals import eod_technical  # noqa
-
-champ = pipeline.run_pipeline("strategies/eod_technical/config_champion.yaml")
-no_ma = pipeline.run_pipeline("strategies/eod_technical/config_no_ma_filter.yaml")
-_, rc = champ.configs[0]; _, rn = no_ma.configs[0]
-dc, dn = rc.to_dict(), rn.to_dict()
-for k in ["cagr", "max_drawdown", "sharpe_ratio", "calmar_ratio"]:
-    print(f"{k}: champ={dc['summary'][k]} no_ma={dn['summary'][k]}")
-PY
+.venv/bin/python run.py --config strategies/eod_technical/config_champion.yaml --output results/eod_technical/champion.json
+.venv/bin/python run.py --config strategies/eod_technical/experiments/config_no_ma_filter.yaml --output results/eod_technical/no_ma.json
 ```
-
-## Files modified
-
-- `engine/config_loader.py` — `_build_entry_config_default` accepts
-  the new `disable_close_gt_ma` key (default `[False]`).
-- `engine/order_generator.py` — `add_entry_signal_inplace` reads the
-  flag and replaces `close > n_day_ma` with `pl.lit(True)` when set.
-  The audit clause-mirror column also reflects the flag for
-  consistency.
-- `strategies/eod_technical/config_no_ma_filter.yaml` — new test
-  config.
-
-## Tests
-
-- 435/435 pass after the changes.
-- Champion regression confirmed byte-identical to
-  `champion_pre_audit_baseline.json` with the flag omitted (default
-  False).

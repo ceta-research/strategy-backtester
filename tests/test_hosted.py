@@ -145,6 +145,7 @@ SERVER_SENDS = [  # (strategy, section.key, value): values the platform's own ch
 NEW_KEYS = [
     ("low_pe", "exit.exit_fill", ["close"]),
     ("eod_breakout", "simulation.exit_before_entry", [False]),
+    ("eod_technical", "entry.disable_close_gt_ma", [True]),
 ]
 
 
@@ -180,9 +181,14 @@ REFUSED = [  # (name, cfg, field, words the reason holds)
      "entry.direction_score", "a list"),
     ("one-level instruments", with_value(EOD, "scanner.instruments", [nse()]),
      "scanner.instruments[0]", "exchange, symbols"),
-    ("an unknown key", with_value(EOD, "entry.n_day_hihg", [3]), "entry.n_day_hihg", "reads"),
+    ("an unknown key", with_value(EOD, "entry.n_day_hihg", [3]), "entry.n_day_hihg",
+     "a param this strategy reads"),
     ("an unknown key that isn't a name", with_value(EOD, "entry.look back;", [3]),
      "entry.<unknown key>", "reads"),
+    ("a bad value before an unknown key", with_value(with_value(EOD, "entry.n_day_high", 3), "entry.zzz", [3]),
+     "entry.n_day_high", "a list"),
+    ("a string for a flag", with_value(form_default("eod_technical"), "entry.disable_close_gt_ma", ["false"]),
+     "entry.disable_close_gt_ma[0]", "true or false"),
     ("another strategy's param", with_value(EOD, "entry.pe_max", [8]), "entry.pe_max", "reads"),
     ("a number for a static string", with_value(EOD, "static.data_granularity", 5),
      "static.data_granularity", "plain string"),

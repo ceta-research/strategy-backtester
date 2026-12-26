@@ -41,7 +41,7 @@ Follow [momentum top gainers](../engine/signals/momentum_top_gainers.py) as a wo
 
 Add a module under `engine/signals/`. In the example, `MomentumTopGainersSignalGenerator` implements these methods.
 
-- `build_entry_config` and `build_exit_config` return dictionaries of lists. Supply defaults for omitted keys. Each list participates in the sweep.
+- `build_entry_config` and `build_exit_config` return dictionaries of lists. Supply defaults for omitted keys. Each list participates in the sweep. A config key they don't return is refused at load.
 - `generate_orders(context, df_tick_data)` runs the scanner and computes indicators. Use `add_next_day_values` to get the next open for entries. Iterate over entry and exit configs, then pass the collected rows and elapsed time to `finalize_orders`.
 
 Each order carries `instrument`, `entry_epoch`, `exit_epoch`, `entry_price`, `exit_price`, `entry_volume`, `exit_volume`, `scanner_config_ids`, `entry_config_ids` and `exit_config_ids`.
