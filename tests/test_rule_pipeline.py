@@ -317,6 +317,21 @@ def test_a_bar_on_a_closed_day_is_not_a_session(market, run_rule):
     assert provenance.outputs(run_rule(US_RUN, "stray")) == provenance.outputs(clean)
 
 
+def test_a_spike_on_a_closed_day_never_costs_the_next_session_its_fill(market, run_rule):
+    """Beside Good Friday's 210, Monday's 100 looks like the bad bar. The rule and its benchmark hold the same symbol."""
+    days = get_calendar("NYSE").trading_day_epochs(epoch("2025-04-01"), epoch("2025-04-30"))
+    after = days.index(epoch("2025-04-22"))
+    steady = {"XLB": [(at, 100, 100 if i < after else 110) for i, at in enumerate(days)]}
+    rule = cash_rule(universe={"exchange": "NYSE", "symbols": ["XLB"]}, allocation={"asset": {"id": "a", "symbol": "XLB"}})
+    cfg = request(rule, "2025-04-21", "2025-04-30", benchmark="NYSE:XLB")
+    market(frame(steady, exchange="US"))
+    clean = detail(run_rule(cfg, "clean"))
+    market(frame({"XLB": sorted([*steady["XLB"], (epoch("2025-04-18"), 210, 210)])}, exchange="US"))
+    spiked = detail(run_rule(cfg, "spiked"))
+    assert spiked["trades"] == clean["trades"] and clean["trades"][0]["entry_date"] == "2025-04-21"
+    assert [p["value"] for p in spiked["equity_curve"]] == [p["value"] for p in clean["equity_curve"]]
+
+
 @pytest.mark.parametrize("close", [None, 0.0])
 def test_a_bar_with_no_close_inside_a_lookback_counts_as_no_bar(close, market, run_rule):
     df = us_market()

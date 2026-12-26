@@ -125,10 +125,9 @@ def _decisions(config, bars, sessions, due, members, named, needed):
     return decisions
 
 
-def _prices(bars, held, start):
+def _prices(bars, start):
     prices, instruments = {}, {}
-    used = bars.select("date_epoch", "symbol", "instrument", "open", "close").filter(
-        (pl.col("date_epoch") >= start) & pl.col("symbol").is_in(held))
+    used = bars.filter(pl.col("date_epoch") >= start).select("date_epoch", "symbol", "instrument", "open", "close")
     for at, symbol, instrument, opening, close in used.iter_rows():
         prices.setdefault(at, {})[symbol] = opening, close
         instruments[symbol] = instrument
@@ -209,14 +208,15 @@ def run_rule_pipeline(config_path):
     if all(d is None for _, d in decided):
         return sweep.stop("no rebalance could be decided, the rule needs more price history")
 
-    # Judging a bar bad takes later closes, so only fills, marks and the benchmark leave bad bars out. Bars off the
-    # rule's sessions stay in: the benchmark has its own.
+    # Judging a bar bad takes later closes, so decisions never do it; fills, marks and the benchmark do.
     held = {s for _, decision in decided if decision is not None for s in decision.weights}
-    _, compared = benchmark_ref(static.get("benchmark", "")) or (None, None)
-    clean = remove_price_oscillations(bars.filter(pl.col("symbol").is_in(held | {compared})))
-    prices, instruments = _prices(clean, held, start)
+    prices, instruments = _prices(remove_price_oscillations(
+        bars.filter(pl.col("symbol").is_in(held) & pl.col("date_epoch").is_in(sessions))), start)
     account = simulate(decided, prices, window, exchange=exchange, execution=rule["rebalance"]["execution"],
                        capital=capital, profile=profile)
-    comparison = benchmark.Benchmark.fetch(static.get("benchmark", ""), provider, data_provider, clean,
+    # The benchmark has sessions of its own, so it gets its symbol's bars from every day.
+    _, compared = benchmark_ref(static.get("benchmark", "")) or (None, "")
+    comparison = benchmark.Benchmark.fetch(static.get("benchmark", ""), provider, data_provider,
+                                          remove_price_oscillations(bars.filter(pl.col("symbol") == compared)),
                                           [exchange], start, end)
     return _record(sweep, config, account, instruments, decided, comparison)
