@@ -3,8 +3,8 @@
 CRDataProvider fetches from Ceta Research API.
 BhavcopyDataProvider reads nse.nse_bhavcopy_historical (UNADJUSTED prices,
   survivorship-bias-free, 5072 symbols).
-NseChartingDataProvider reads nse.nse_charting_day (split-adjusted, ~2447
-  symbols; matches the standalone champion strategies).
+NseChartingDataProvider reads nse.nse_charting_day (~2447 symbols; matches the
+  standalone champion strategies).
 
 Corporate-action handling (audit P4.3, 2026-04-21):
   - CRDataProvider SELECTs `close` from `fmp.stock_eod`.
@@ -16,8 +16,10 @@ Corporate-action handling (audit P4.3, 2026-04-21):
   - BhavcopyDataProvider is EXPLICITLY UNADJUSTED (see its docstring).
     Oscillation filter not applied because legitimate split-day jumps are
     expected. Consumers must apply corporate actions externally.
-  - NseChartingDataProvider reads nse.nse_charting_day which is also
-    split-adjusted.
+  - NseChartingDataProvider reads nse.nse_charting_day, which prints most
+    splits before 2011 raw, and some later ones.
+    NseChartingRepairedProvider adjusts those it can match to
+    fmp.splits_calendar.
 
 Missing-data handling (audit P4.4, 2026-04-21):
   All providers return whatever the source yields: missing trading days
@@ -555,7 +557,7 @@ class BhavcopyDataProvider:
         WARNING: `AVG(CLOSE) > price_threshold` runs on UNADJUSTED prices,
         so splits skew the average (a pre-split ₹5000 stock passes a ₹50
         threshold even after a 100:1 split drops it to ₹50). For
-        split-aware selection use `NseChartingDataProvider`.
+        split-aware selection use `NseChartingRepairedProvider`.
         """
         having_clauses = []
         if self.turnover_threshold > 0:
@@ -671,7 +673,7 @@ class NseChartingDataProvider:
     """Fetch NSE OHLCV from nse.nse_charting_day via CR API.
 
     This is the same data source the standalone champion strategies use.
-    Split-adjusted prices, ~2,447 symbols. Best quality for NSE backtesting.
+    ~2,447 symbols. Some splits are raw: see the module docstring.
     """
 
     def __init__(self, api_key=None):
@@ -807,8 +809,14 @@ class NseChartingRepairedProvider(NseChartingDataProvider):
         return df
 
 
+# The providers whose exchange the data API can count, by config name; a subclass comes before its base.
+API_PROVIDERS = {"cr": CRDataProvider, "bhavcopy": BhavcopyDataProvider,
+                 "nse_charting_repaired": NseChartingRepairedProvider, "nse_charting": NseChartingDataProvider}
+
+
 def resolve_provider(static, data_provider=None):
-    """(name, provider) for static.data_provider; a provider passed in is the one it names."""
+    """(name, provider) for static.data_provider. A provider passed in is used as it is, under its own name when it
+    is an API provider, since the name sets the clock its bars are read in."""
     provider_type = static.get("data_provider", "cr")
     if data_provider is None:
         if provider_type == "bhavcopy":
@@ -829,4 +837,7 @@ def resolve_provider(static, data_provider=None):
                 mild_threshold=static.get("price_oscillation_mild", 1.3),
                 min_mild_count=static.get("price_oscillation_min_count", 5),
             )
+    else:
+        provider_type = next((name for name, cls in API_PROVIDERS.items() if isinstance(data_provider, cls)),
+                             provider_type)
     return provider_type, data_provider

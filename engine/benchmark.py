@@ -9,8 +9,9 @@ Alignment. The curve's points are the simulator's days in the data provider's cl
 (engine/pipeline.py). An index bar is stamped in that clock: 00:00 UTC on its trade date, a day earlier on
 bhavcopy, which files each session at 18:30 UTC the day before and the provider floors that. An index bar
 is kept only on the provider's sessions, the days it holds at least half its usual rows, which drops an
-index's bars on exchange holidays and on days the provider missed. A symbol from the run's own provider is in
-its clock already and is read as the legs read it. Each point takes the latest kept bar at or before it.
+index's bars on exchange holidays and on days the provider missed. A symbol from the run's own provider is
+in its clock already. When the session query finds any sessions, only the symbol's bars on those days are
+kept. Each point takes the latest kept bar at or before it.
 
 There is no benchmark, with a reason, when the series has no bar at or before the first point, misses more
 than MAX_GAP sessions in a row (the last ones included), or is an index priced in another currency than the
@@ -27,7 +28,7 @@ from typing import NamedTuple
 import polars as pl
 
 from engine import charting_repairs
-from engine.calendar import PROVIDER_CLOCK_SHIFT, default_registry, try_get_calendar
+from engine.calendar import PROVIDER_CLOCK_SHIFT, default_registry, provider_clock_shift, try_get_calendar
 from engine.config_loader import benchmark_ref
 from engine.constants import SECONDS_IN_ONE_DAY as DAY
 from engine.data_provider import CRDataProvider, _epoch_to_date_str, _frame, midnight
@@ -94,9 +95,9 @@ def _priced(df):
     return df.filter(pl.col("close").is_not_null() & (pl.col("close") > 0))
 
 
-def _query(sql):
-    raw = CetaResearch().query(sql, timeout=300, limit=1_000_000, verbose=False, memory_mb=4096, threads=2,
-                               format="parquet")
+def _query(sql, client=None):
+    raw = (client or CetaResearch()).query(sql, timeout=300, limit=1_000_000, verbose=False, memory_mb=4096,
+                                           threads=2, format="parquet")
     return _frame(raw)
 
 
@@ -105,8 +106,11 @@ def sessions(counts, centered=True):
     if counts.is_empty():
         return []
     usual = pl.col("n").cast(pl.Float64).rolling_median(SESSION_WINDOW, center=centered, min_samples=1)
-    return (counts.sort("epoch").with_columns(usual.alias("usual"))
-                  .filter(pl.col("n") >= SESSION_SHARE * pl.col("usual"))["epoch"].to_list())
+    kept = counts.sort("epoch").filter(pl.col("n") >= SESSION_SHARE * usual)
+    # At a window's edge a cluster of stray days can set the usual count, so judge the kept days until none goes.
+    while centered and kept.height < counts.height:
+        counts, kept = kept, kept.filter(pl.col("n") >= SESSION_SHARE * usual)
+    return kept["epoch"].to_list()
 
 
 def _us_profile_exchanges(exchange):
@@ -129,7 +133,7 @@ def calendar_sessions(exchange, lo, hi, provider="cr"):
     return cal.trading_day_epochs(lo, hi, clock_shift=CLOCK[provider])
 
 
-def fetch_sessions(provider, exchange, lo, hi, centered=True):
+def fetch_sessions(provider, exchange, lo, hi, centered=True, client=None):
     """The provider's session epochs from lo to hi, in its clock. fmp stamps some cr days a few minutes before
     their midnight; they count on their own day. Drops dates the shared calendar marks closed when the
     calendar covers that year. centered=False judges each day by the days before it alone."""
@@ -139,17 +143,22 @@ def fetch_sessions(provider, exchange, lo, hi, centered=True):
     else:
         suffix = CRDataProvider.EXCHANGE_SUFFIX.get(exchange, "")
         sql = CALENDAR_SQL[provider].format(lo=lo - DAY, hi=hi + DAY, suffix=suffix)
-    counts = _query(sql)
+    counts = _query(sql, client)
     if provider == "cr" and not counts.is_empty():
         counts = (counts.with_columns(midnight(pl.col("epoch")).alias("epoch"))
                         .group_by("epoch", maintain_order=True).agg(pl.col("n").sum()))
     found = [e for e in sessions(counts, centered) if lo <= e <= hi]
+    return open_days(found, provider, exchange)
+
+
+def open_days(epochs, provider, exchange):
+    """epochs less the dates the shared calendar marks closed in a year it covers."""
     cal = try_get_calendar(exchange)
     if cal is None:
-        return found
-    shift = CLOCK[provider]
+        return epochs
+    shift = provider_clock_shift(provider)
     kept = []
-    for ep in found:
+    for ep in epochs:
         trade_date = datetime.fromtimestamp(ep - shift, tz=timezone.utc).date()
         if cal.has_holiday_coverage(trade_date.year) and not cal.is_trading_day(trade_date):
             continue
@@ -191,9 +200,9 @@ def fetch_splits(exchange, symbol):
     return _query(f"{charting_repairs.SPLITS_SQL} AND symbol = '{symbol}.NS'")
 
 
-def symbol_bars(df_tick_data, data_provider, exchange, symbol, start_epoch, end_epoch):
+def symbol_bars(df_tick_data, data_provider, exchange, symbol, start_epoch, end_epoch, session_epochs):
     """A symbol's bars (epoch, close) as the run's legs read them: from the run's own fetch when it holds the
-    symbol, else fetched the same way; raw splits back-adjusted."""
+    symbol, else fetched the same way; on the sessions only, if there are any, then raw splits back-adjusted."""
     held = "instrument" in df_tick_data.columns
     instruments = [f"{exchange}:{symbol}"]
     if exchange in CRDataProvider.US_EXCHANGES and exchange != "US":
@@ -206,6 +215,8 @@ def symbol_bars(df_tick_data, data_provider, exchange, symbol, start_epoch, end_
             return []
         df = df.filter(pl.col("symbol") == symbol)
     df = _priced(df).sort("date_epoch")
+    if session_epochs:  # before the splits: a stray bar at a price of its own hides a split's jump
+        df = df.filter(pl.col("date_epoch").is_in(session_epochs))
     splits = fetch_splits(exchange, symbol)
     if not df.is_empty() and not splits.is_empty():
         df = charting_repairs.back_adjust(df, charting_repairs.detect_raw_events(df, splits)).sort("date_epoch")
@@ -296,10 +307,11 @@ class Benchmark:
                 bars = on_sessions(index_bars(rows, provider, end_epoch).rows(), session_epochs)
             else:
                 info["currency"] = run_currency
-                bars = symbol_bars(df_tick_data, data_provider, exchange, symbol, start_epoch, end_epoch)
+                session_epochs = fetch_sessions(provider, exchange, lo, end_epoch)
+                bars = symbol_bars(df_tick_data, data_provider, exchange, symbol, start_epoch, end_epoch,
+                                   session_epochs)
                 if not bars:
                     return cls(info, reason=NO_DATA)
-                session_epochs = fetch_sessions(provider, exchange, lo, end_epoch)
         except (Exception, pl.exceptions.PanicException) as e:  # a run never fails for its benchmark
             print(f"  Benchmark {ref}: its data could not be read ({type(e).__name__})")
             return cls(info, reason=FETCH_FAILED)

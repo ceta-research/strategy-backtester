@@ -145,6 +145,7 @@ SERVER_SENDS = [  # (strategy, section.key, value): values the platform's own ch
 NEW_KEYS = [
     ("low_pe", "exit.exit_fill", ["close"]),
     ("eod_breakout", "simulation.exit_before_entry", [False]),
+    ("eod_technical", "entry.disable_close_gt_ma", [True]),
 ]
 
 
@@ -180,9 +181,14 @@ REFUSED = [  # (name, cfg, field, words the reason holds)
      "entry.direction_score", "a list"),
     ("one-level instruments", with_value(EOD, "scanner.instruments", [nse()]),
      "scanner.instruments[0]", "exchange, symbols"),
-    ("an unknown key", with_value(EOD, "entry.n_day_hihg", [3]), "entry.n_day_hihg", "reads"),
+    ("an unknown key", with_value(EOD, "entry.n_day_hihg", [3]), "entry.n_day_hihg",
+     "a param this strategy reads"),
     ("an unknown key that isn't a name", with_value(EOD, "entry.look back;", [3]),
      "entry.<unknown key>", "reads"),
+    ("a bad value before an unknown key", with_value(with_value(EOD, "entry.n_day_high", 3), "entry.zzz", [3]),
+     "entry.n_day_high", "a list"),
+    ("a string for a flag", with_value(form_default("eod_technical"), "entry.disable_close_gt_ma", ["false"]),
+     "entry.disable_close_gt_ma[0]", "true or false"),
     ("another strategy's param", with_value(EOD, "entry.pe_max", [8]), "entry.pe_max", "reads"),
     ("a number for a static string", with_value(EOD, "static.data_granularity", 5),
      "static.data_granularity", "plain string"),
@@ -461,13 +467,18 @@ def test_a_hosted_result_records_its_image_provider_and_fetch(tmp_path, monkeypa
                                  "last_date": "2020-02-29", "truncated": None, "task_id": "task-1"}]
 
 
+def printed_raw(df, symbol, ex, ratio):
+    """df with symbol's bars before ex as they traded: ratio times the price, 1/ratio of the volume."""
+    before = (pl.col("symbol") == symbol) & (pl.col("date_epoch") < ex)
+    return df.with_columns(
+        [pl.when(before).then(pl.col(c) * ratio).otherwise(pl.col(c)).alias(c) for c in charting_repairs.PRICE_COLS]
+        + [pl.when(before).then(pl.col("volume") / ratio).otherwise(pl.col("volume")).alias("volume")])
+
+
 def raw_split_on_sym1(stub):
     """SYM1 printed raw across a 2:1 split on day 30, which the calendar lists."""
     ex = int(stub.frame["date_epoch"].min()) + 30 * SECONDS_IN_ONE_DAY
-    after = (pl.col("symbol") == "SYM1") & (pl.col("date_epoch") >= ex)
-    stub.frame = stub.frame.with_columns(
-        [pl.when(after).then(pl.col(c) / 2).otherwise(pl.col(c)).alias(c) for c in charting_repairs.PRICE_COLS]
-        + [pl.when(after).then(pl.col("volume") * 2).otherwise(pl.col("volume")).alias("volume")])
+    stub.frame = printed_raw(stub.frame, "SYM1", ex, 2.0)
     stub.splits = pl.DataFrame({"symbol": ["SYM1"], "ex_epoch": [ex], "ex_date": ["2020-01-31"],
                                 "num": [2.0], "den": [1.0]})
 

@@ -19,7 +19,7 @@ DEFAULT_START_MARGIN = 1_000_000
 
 # Static keys a config may carry that no engine code reads, each with the value it holds: older configs and
 # the platform's form still send data_granularity. engine/hosted.py accepts them, and the champion test lets
-# them drop on load as the loader drops any static key it doesn't build.
+# them drop on load.
 UNREAD_STATIC = {"data_granularity": "day"}
 
 # Days after a fiscal period ends before its figures count. NSE rows carry no usable filing date, and SEBI's
@@ -55,6 +55,12 @@ class ConfigError(ValueError):
 def param_name(key):
     """A plain param name or a stand-in, so a refusal never repeats input."""
     return key if isinstance(key, str) and _PARAM_NAME.fullmatch(key) else "<unknown key>"
+
+
+def check_param(section, key, known):
+    """Refuse a section's key that nothing reads, which would otherwise drop out without a word."""
+    if key not in known:
+        raise ConfigError(f"{section}.{param_name(key)}", "a param this strategy reads")
 
 
 def is_number(value):
@@ -138,28 +144,18 @@ def build_config(raw: dict) -> dict:
         scanner_config_input, entry_config_input, exit_config_input,
         simulation_config_input, static_config
     """
-    static = _build_static_config(raw.get("static", {}))
-    strategy_type = static.get("strategy_type", "eod_technical")
-
     # Lazy import to avoid circular dependency (base.py imports from config_loader).
     # Importing engine.signals triggers registration of all signal generators.
     import engine.signals  # noqa: F401
-    from engine.signals.base import _STRATEGY_REGISTRY
+    from engine.signals.base import get_signal_generator
 
-    # Strategy-specific entry/exit config builders (defined on signal generator classes)
-    cls = _STRATEGY_REGISTRY.get(strategy_type)
-    entry_cfg = raw.get("entry", {})
-    exit_cfg = raw.get("exit", {})
-
-    if cls and hasattr(cls, "build_entry_config"):
-        entry_config = cls.build_entry_config(entry_cfg)
-    else:
-        entry_config = _build_entry_config_default(entry_cfg)
-
-    if cls and hasattr(cls, "build_exit_config"):
-        exit_config = cls.build_exit_config(exit_cfg)
-    else:
-        exit_config = _build_exit_config_default(exit_cfg)
+    static_cfg = raw.get("static", {})
+    cls = type(get_signal_generator(static_cfg.get("strategy_type", "eod_technical")))
+    static = _build_static_config(static_cfg)
+    build_entry = getattr(cls, "build_entry_config", _build_entry_config_default)
+    build_exit = getattr(cls, "build_exit_config", _build_exit_config_default)
+    entry_config = build_entry(raw.get("entry", {}))
+    exit_config = build_exit(raw.get("exit", {}))
 
     sim = raw.get("simulation", {})
     exits_first = "exit_before_entry" not in sim and _exits_first(cls, exit_config)  # a set order is kept
@@ -170,6 +166,14 @@ def build_config(raw: dict) -> dict:
         "simulation_config_input": _build_simulation_config(sim, exits_first),
         "static_config": static,
     }
+
+    known = sections(config)
+    known["static"] = {**UNREAD_STATIC, **static}
+    for section in sorted(raw, key=str):
+        if section not in known:
+            raise ConfigError(param_name(section), "one of " + ", ".join(known))
+        for key in sorted(raw[section], key=str):
+            check_param(section, key, known[section])
 
     validate_config(config)
     return config
@@ -231,13 +235,6 @@ def _build_entry_config_default(entry: dict) -> dict:
         "direction_score": entry.get("direction_score", [
             {"n_day_ma": 3, "score": 0.54}
         ]),
-        # Phase 4 (2026-04-28): optional flag to disable the
-        # `close > n_day_ma` clause from add_entry_signal_inplace.
-        # Default False preserves byte-identical behavior on existing
-        # configs. Used to test the audit finding that the MA clause
-        # is essentially redundant on eod_technical (conditional_fail_rate
-        # 0.13%).
-        "disable_close_gt_ma": entry.get("disable_close_gt_ma", [False]),
     }
 
 
@@ -356,6 +353,9 @@ def validate_config(config: dict) -> None:
     # Strategy-specific validation
     strategy_type = static.get("strategy_type", "eod_technical")
     if strategy_type == "eod_technical":
+        for i, off in enumerate(config["entry_config_input"].get("disable_close_gt_ma", [])):
+            if not isinstance(off, bool):  # "false" would switch the clause off
+                raise ConfigError(f"entry.disable_close_gt_ma[{i}]", "true or false")
         for i, tsl in enumerate(config["exit_config_input"]["trailing_stop_pct"]):
             if tsl <= 0:
                 raise ConfigError(f"exit.trailing_stop_pct[{i}]", "a number above 0")

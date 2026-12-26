@@ -1,6 +1,5 @@
 # Audit 2026-04-23 A/B — single AGGRESSIVE champion.
 # TSL=35, pos=12, dir>0.45 → reported Cal 0.82 pre-audit.
-# Used ONLY by scripts/measure_bias_impact.py for legacy-vs-honest delta.
 
 static:
   strategy_type: momentum_top_gainers
@@ -28,7 +27,6 @@ entry:
   direction_score_threshold: [0.45]
   regime_instrument: ['NSE:NIFTYBEES']
   regime_sma_period: [200]
-  universe_mode: ["full_period"]   # overridden by harness
 
 exit:
   trailing_stop_pct: [35]
@@ -44,4 +42,4 @@ simulation:
   max_order_value:
     - {type: fixed, value: 1000000000}
 
-# Total: 1 config. Harness runs it twice (legacy + honest).
+# Total: 1 config.

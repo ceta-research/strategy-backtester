@@ -10,10 +10,7 @@ Emits a delta report: CAGR, Calmar, MDD, total_trades, total_return.
 Usage:
   python scripts/measure_bias_impact.py <strategy> <config_path> [--provider parquet|cr]
 
-The `strategy` argument must be one of:
-  - momentum_rebalance   (flag: moc_signal_lag_days 0 vs 1)
-  - momentum_top_gainers (flag: universe_mode full_period vs point_in_time)
-  - momentum_dip_quality (flag: universe_mode full_period vs point_in_time)
+The `strategy` argument must be momentum_rebalance (moc_signal_lag_days 0 vs 1).
 
 With `--provider parquet` (default), uses ~/ATO_DATA/tick_data local kite
 parquet (NSE only, 2019-2021 in the dev fixture). For a full run, use
@@ -43,16 +40,6 @@ FLAG_BY_STRATEGY = {
         "path": ("entry", "moc_signal_lag_days"),
         "legacy": [0],
         "honest": [1],
-    },
-    "momentum_top_gainers": {
-        "path": ("entry", "universe_mode"),
-        "legacy": ["full_period"],
-        "honest": ["point_in_time"],
-    },
-    "momentum_dip_quality": {
-        "path": ("entry", "universe_mode"),
-        "legacy": ["full_period"],
-        "honest": ["point_in_time"],
     },
 }
 
