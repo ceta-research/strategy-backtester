@@ -279,6 +279,11 @@ def _parse_fmp_symbols_polars(df: pl.DataFrame, exchange_suffix: dict) -> pl.Dat
     return df
 
 
+def sql_literals(values):
+    """Return comma-separated SQL string literals with embedded single quotes doubled."""
+    return ", ".join("'" + str(value).replace("'", "''") + "'" for value in values)
+
+
 class CRDataProvider:
     """Fetch OHLCV data from Ceta Research API via SQL."""
 
@@ -398,7 +403,7 @@ class CRDataProvider:
         non_us_exchanges = [e for e in exchanges if e not in self.US_EXCHANGES]
 
         if fmp_symbols:
-            symbol_list = ", ".join(f"'{s}'" for s in fmp_symbols)
+            symbol_list = sql_literals(fmp_symbols)
             where_clauses.append(f"symbol IN ({symbol_list})")
         elif non_us_exchanges:
             # Non-US: filter by suffix patterns
@@ -618,7 +623,7 @@ class BhavcopyDataProvider:
             f"(date_epoch - date_epoch % 86400) <= {end_epoch}",
         ]
         if symbols:
-            sym_list = ", ".join(f"'{s}'" for s in symbols)
+            sym_list = sql_literals(symbols)
             where_parts.append(f"SYMBOL IN ({sym_list})")
 
         where = " AND ".join(where_parts)
@@ -684,7 +689,7 @@ class NseChartingDataProvider:
         fetch_start = start_epoch - (prefetch_days * SECONDS_IN_ONE_DAY)
 
         if symbols:
-            sym_list = ", ".join(f"'{s}'" for s in symbols)
+            sym_list = sql_literals(symbols)
             sym_filter = f"AND symbol IN ({sym_list})"
         else:
             sym_filter = ""
