@@ -315,7 +315,7 @@ def test_no_prices_at_all_ends_the_run(market, tmp_path, monkeypatch, capsys):  
 
 def test_a_failed_read_of_the_sessions_keeps_its_own_error(market, tmp_path, monkeypatch, capsys):  # noqa: F811
     market(small_market())
-    monkeypatch.setattr(benchmark, "_query", lambda sql: pl.DataFrame())
+    monkeypatch.setattr(benchmark, "_query", lambda sql, client: pl.DataFrame())
     assert "session query" in no_result(EXAMPLE_RUN, tmp_path, monkeypatch, capsys, "DataFetchError")
 
 
