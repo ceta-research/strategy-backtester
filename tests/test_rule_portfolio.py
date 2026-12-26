@@ -4,6 +4,8 @@ The stub profile charges 1% of a leg's notional and slips 0.5%, so 1,000 of stoc
 and brings 985 when sold.
 """
 
+from dataclasses import asdict
+
 import pytest
 
 from engine.execution import Fill, execution_profile
@@ -16,6 +18,8 @@ DATES = ["2025-01-06", "2025-01-07", "2025-01-08", "2025-01-09"]
 
 
 class Profile:
+    name = ""
+
     def fill(self, exchange, side, price, quantity):
         assert exchange == "NSE" and side in ("BUY_SIDE", "SELL_SIDE")
         return Fill(quantity, quantity, price, quantity * price * 0.01, quantity * price * 0.005)
@@ -141,6 +145,15 @@ def test_a_named_profile_fills_and_costs_what_it_says():
     assert only["charges"] == pytest.approx(buy.charges + sell.charges)
     assert only["slippage"] == pytest.approx(25 * 100 * 0.0015 + 25 * 110 * 0.0015)
     assert account.cash[0] == pytest.approx(10_000 - 2500 - buy.charges - 3.75)
+    assert only["fills"] == {"entry": asdict(buy), "exit": asdict(sell)}
+
+
+def test_trades_that_share_an_order_repeat_its_fill():
+    profile = execution_profile("delivery_v1")
+    first, second = run([(0, hold(A=0.5)), (1, hold(A=0.2))], {"A": [100] * 4}, profile=profile).trades
+    assert first["quantity"] + second["quantity"] == first["fills"]["entry"]["quantity"] == 50
+    assert first["fills"]["entry"] == second["fills"]["entry"]
+    assert first["fills"]["exit"]["quantity"] == first["quantity"]
 
 
 def test_a_weight_that_is_a_whole_number_of_shares_buys_them_all():
@@ -205,6 +218,13 @@ def test_a_sale_names_the_nodes_that_held_it_and_were_reached_again():
     assert a["rule"] == {"entry": leg(0, "trend", "top"), "exit": leg(1, "trend", "top")}
     assert b["rule"] == {"entry": leg(1, "trend", "top"), "exit": leg(2, "trend")}
     assert g["rule"] == {"entry": leg(2, "trend", "safe", "gold"), "exit": None}
+
+
+def test_a_weight_too_small_for_one_share_is_a_full_sale():
+    held = Decision({"A": 0.4}, {"A": ("trend", "top")}, ("trend", "top"))
+    sliver = Decision({"A": 0.001}, {"A": ("trend", "safe")}, ("trend", "safe"))
+    account = run([(0, held), (1, sliver)], {"A": [100] * 4})
+    assert [t["rule"]["exit"] for t in account.trades] == [leg(1, "trend")]
 
 
 def test_the_nodes_that_last_held_a_symbol_survive_an_undecided_rebalance():

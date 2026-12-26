@@ -63,16 +63,21 @@ def market(monkeypatch):
 
     def serve(df, listed=None):
         """listed: the symbols a fetch of a whole exchange returns; all of them when None."""
-        def fetch(self, exchanges, symbols=None, start_epoch=None, end_epoch=None, prefetch_days=400):
+        def fetch(self, exchanges, symbols=None, start_epoch=None, end_epoch=None, prefetch_days=400,
+                  drop_bad_bars=True):
             calls.append({"provider": type(self).__name__, "exchanges": exchanges, "prefetch_days": prefetch_days,
                           "symbols": sorted(symbols) if symbols else None})
             keep = symbols if symbols else listed
             got = df.filter((pl.col("date_epoch") >= start_epoch - prefetch_days * DAY)
                             & (pl.col("date_epoch") <= end_epoch))
-            return got if keep is None else got.filter(pl.col("symbol").is_in(list(keep)))
+            got = got if keep is None else got.filter(pl.col("symbol").is_in(list(keep)))
+            return data_provider.remove_price_oscillations(got, verbose=False) if drop_bad_bars else got
         for cls in (data_provider.CRDataProvider, data_provider.NseChartingDataProvider,
                     data_provider.NseChartingRepairedProvider):
             monkeypatch.setattr(cls, "fetch_ohlcv", fetch)
+        # The exchange's bars per day, which benchmark.fetch_sessions reads.
+        counts = df.group_by("date_epoch", maintain_order=True).len(name="n").rename({"date_epoch": "epoch"})
+        monkeypatch.setattr(benchmark, "_query", lambda sql: counts)
         return calls
     return serve
 
@@ -220,6 +225,18 @@ def test_the_curve_starts_before_the_first_sessions_costs(market, run_rule):
     assert curve[0]["value"] == 100_000 > curve[1]["value"]
 
 
+def test_the_point_before_the_first_session_opens_no_month_or_year(market, run_rule):
+    """NSE traded on 1 January 2025, so the curve starts on 31 December, outside the range asked for."""
+    market(nse_market())
+    rule = cash_rule(allocation={"asset": {"id": "gold", "symbol": "GOLDBEES"}})
+    got = detail(run_rule(request(rule, "2025-01-01", "2025-01-31", start_margin=100_000)))
+    curve = got["equity_curve"]
+    assert [p["date"] for p in curve[:2]] == ["2024-12-31", "2025-01-01"]
+    total = pytest.approx(curve[-1]["value"] / 100_000 - 1, abs=1e-6)  # the first session's costs included
+    assert got["monthly_returns"] == {"2025": {"1": total}}
+    assert [(y["year"], y["return"]) for y in got["yearly_returns"]] == [(2025, total)]
+
+
 def test_an_all_cash_rule_gives_a_flat_result(market, run_rule):
     market(nse_market())
     got = detail(run_rule(request(cash_rule(), "2025-01-01", "2025-06-30")))
@@ -234,13 +251,12 @@ def test_a_profile_sets_the_costs(market, run_rule):
     assert "execution_profile" not in plain["meta"]
     assert stressed["meta"]["execution_profile"]["name"] == "stress_v1" and stressed["meta"]["slippage_bps"] == 10
     assert stressed["detailed"][0]["trades"] != plain["detailed"][0]["trades"]
+    assert all(t["fills"].keys() == {"entry", "exit"} for t in stressed["detailed"][0]["trades"])
+    assert not any("fills" in t for t in plain["detailed"][0]["trades"])
 
 
 def test_a_benchmark_is_read_on_the_curves_dates(market, run_rule, monkeypatch):
-    df = nse_market()
-    market(df)
-    days = sorted(df["date_epoch"].unique().to_list())
-    monkeypatch.setattr(benchmark, "fetch_sessions", lambda provider, exchange, lo, hi: [d for d in days if lo <= d <= hi])
+    market(nse_market())
     monkeypatch.setattr(benchmark, "fetch_splits", lambda exchange, symbol: pl.DataFrame())
     cfg = edited(NSE_RUN, "static.benchmark", "NSE:NIFTYBEES")
     result = run_rule(cfg)
@@ -298,6 +314,50 @@ def test_a_bar_on_a_closed_day_is_not_a_session(market, run_rule):
     assert "2025-04-18" not in {p["date"] for p in curve}
 
 
+@pytest.mark.parametrize("next_close,bought", [(250, "XLB"), (100, None)], ids=["it holds", "it reverts"])
+def test_a_later_close_that_proves_a_bar_bad_never_changes_the_choice(next_close, bought, market, run_rule):
+    """XLB jumps to 250 on 6 May. Only 7 May's close shows whether that bar was bad, so on 6 May the rule picks
+    XLB either way. A bar that proves bad is no price to buy at, so nothing is bought, and never XLK instead."""
+    days = get_calendar("NYSE").trading_day_epochs(epoch("2025-01-02"), epoch("2025-05-07"))
+    calm = {s: [100 + 0.01 * k * i for i in range(len(days))] for k, s in enumerate(["XLB", "XLK"])}
+    calm["XLB"][-2:] = 250, next_close
+    market(frame(bars(calm, days), exchange="US"))
+    rule = cash_rule(universe={"exchange": "NYSE", "symbols": ["XLB", "XLK"]},
+                     signals={"gain": {"indicator": "total_return", "lookback": 5}},
+                     allocation={"select": {"id": "top", "rank_by": "gain", "order": "descending", "count": 1,
+                                            "weighting": "equal"}})
+    trades = detail(run_rule(request(rule, "2025-05-05", "2025-05-07")))["trades"]
+    chosen = [t["symbol"] for t in trades if t["rule"]["entry"]["rebalance_date"] == "2025-05-06"]
+    assert chosen == ([f"US:{bought}"] if bought else [])
+
+
+def test_a_day_one_listed_symbol_misses_is_still_a_session(market, run_rule):
+    """The exchange was open on Tuesday 6 May, so Monday's order for the suspended XLB is dropped, not moved."""
+    df = us_market()
+    market(df.filter((pl.col("symbol") != "XLB") | (pl.col("date_epoch") != epoch("2025-05-06"))))
+    rule = cash_rule(universe={"exchange": "NYSE", "symbols": ["XLB"]}, allocation={"asset": {"id": "xlb", "symbol": "XLB"}},
+                     rebalance={"frequency": "daily", "execution": "next_open"})
+    got = detail(run_rule(request(rule, "2025-05-05", "2025-05-09")))
+    assert "2025-05-06" in {p["date"] for p in got["equity_curve"]}
+    first = got["trades"][0]
+    assert (first["rule"]["entry"]["rebalance_date"], first["entry_date"]) == ("2025-05-06", "2025-05-07")
+
+
+def test_a_symbol_of_another_exchange_never_mixes_with_the_rules_own(market, run_rule):
+    """Asked for XLB and XLB.NS, the provider returns both under the bare name XLB."""
+    df = us_market()
+    indian = df.filter(pl.col("symbol") == "XLB").with_columns(
+        [(pl.col(c) * 80).alias(c) for c in ("open", "high", "low", "close", "average_price")]
+        + [pl.lit("NSE:XLB").alias("instrument"), pl.lit("NSE").alias("exchange")])
+    rule = cash_rule(universe={"exchange": "NYSE", "symbols": ["XLB", "XLB.NS"]},
+                     allocation={"asset": {"id": "xlb", "symbol": "XLB"}})
+    cfg = request(rule, "2025-05-01", "2025-05-14")
+    market(df)
+    alone = run_rule(cfg, "alone")
+    market(pl.concat([df, indian.with_columns(pl.lit("XLB").alias("symbol"))]))
+    assert detail(run_rule(cfg, "both"))["trades"] == detail(alone)["trades"]
+
+
 def test_a_day_most_symbols_miss_is_no_session_whatever_follows(market, run_rule):
     """Coverage falls for good on 2 June. A window that looked ahead would call that day normal."""
     kept = pl.col("symbol").is_in(["SPY", "QQQ", "TLT", "XLP"])
@@ -316,8 +376,9 @@ def no_result(cfg, tmp_path, monkeypatch, capsys):
     return line
 
 
-def test_a_named_symbol_with_no_prices_ends_the_run(market, tmp_path, monkeypatch, capsys):
-    market(us_market().filter(pl.col("symbol") != "TLT"))
+@pytest.mark.parametrize("last", ["2020-01-01", "2024-08-23"], ids=["never", "six sessions too old"])
+def test_a_named_symbol_with_no_prices_ends_the_run(last, market, tmp_path, monkeypatch, capsys):
+    market(us_market().filter((pl.col("symbol") != "TLT") | (pl.col("date_epoch") <= epoch(last))))
     assert "TLT" in no_result(US_RUN, tmp_path, monkeypatch, capsys)
 
 
@@ -380,6 +441,9 @@ def test_a_named_symbols_last_bar_counts_for_five_sessions(market, run_rule):
     ("static.start_epoch", 1.5, "static.start_epoch"),
     ("static.start_epoch", True, "static.start_epoch"),
     ("static.start_epoch", epoch("2026-01-01"), "static.start_epoch"),
+    ("static.start_epoch", 1736726400000, "static.start_epoch"),  # milliseconds
+    ("static.start_epoch", -1, "static.start_epoch"),
+    ("static.end_epoch", 1736726400000, "static.end_epoch"),
     ("static.end_epoch", "x", "static.end_epoch"),
     ("static.end_epoch", float("inf"), "static.end_epoch"),
     ("static.start_margin", 0, "static.start_margin"),

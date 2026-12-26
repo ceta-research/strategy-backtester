@@ -2,7 +2,7 @@
 
 import math
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
 from engine.calendar import session_date_str
 from engine.execution import Fill
@@ -42,8 +42,9 @@ def _shares(target):
     return math.floor(target + 1e-9)
 
 
-def _trade(symbol, lot, epoch, price, quantity, sale, leg):
+def _trade(symbol, lot, epoch, price, quantity, sale, leg, profile):
     bought, sold = quantity / lot.fill.quantity, quantity / sale.quantity
+    fills = {"entry": asdict(lot.fill), "exit": asdict(sale)} if profile.name else None
     return {
         "symbol": symbol, "quantity": quantity,
         "entry_epoch": lot.epoch, "entry_price": lot.price,
@@ -51,6 +52,7 @@ def _trade(symbol, lot, epoch, price, quantity, sale, leg):
         "charges": lot.fill.charges * bought + sale.charges * sold,
         "slippage": lot.fill.slippage * bought + sale.slippage * sold,
         "exit_reason": "rebalance" if leg else "end_of_sim",
+        "fills": fills,
         "rule": {"entry": lot.leg, "exit": leg},
     }
 
@@ -73,7 +75,7 @@ class _Portfolio:
         while remaining:
             lot = position.lots[0]
             count = min(remaining, lot.remaining)
-            self.trades.append(_trade(symbol, lot, epoch, price, count, sale, leg))
+            self.trades.append(_trade(symbol, lot, epoch, price, count, sale, leg, self.profile))
             remaining -= count
             lot.remaining -= count
             if not lot.remaining:
@@ -125,7 +127,7 @@ class _Portfolio:
                 continue
             target = _shares(value * decision.weights.get(symbol, 0) / (price or position.close))
             held = position.quantity if position else 0
-            if position and symbol in decision.nodes:
+            if position and target:
                 position.nodes = decision.nodes[symbol]
             if held > target:
                 nodes = [node for node in position.nodes if node in decision.reached]

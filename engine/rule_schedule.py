@@ -20,8 +20,12 @@ def rebalance_epochs(sessions, rebalance, calendar, start_epoch, end_epoch):
         return [s for s in sessions if start_epoch <= s <= end_epoch]
 
     days = [session_date_for_epoch(s) for s in sessions]
+    after = calendar.next_trading_day(days[-1])
+    if not calendar.has_holiday_coverage(after.year):
+        # The calendar can't name this year's holidays, so a day in the range with no bars counts as one.
+        after = max(after, calendar.next_trading_day(session_date_for_epoch(end_epoch)))
     # One neighbour on either side keeps a partial period from creating a spurious rebalance.
-    days = [calendar.prev_trading_day(days[0]), *days, calendar.next_trading_day(days[-1])]
+    days = [calendar.prev_trading_day(days[0]), *days, after]
     on = rebalance["on"]
     due = []
     for _, group in groupby(days, key=lambda day: _period(day, frequency)):

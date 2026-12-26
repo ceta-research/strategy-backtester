@@ -27,7 +27,7 @@ It needs a `CR_API_KEY`. `tests/fixtures/rules/` holds two full rules: an NSE mo
 
 | Key | Meaning |
 | --- | --- |
-| `static.start_epoch`, `static.end_epoch` | The date range, in Unix seconds. Both are required. |
+| `static.start_epoch`, `static.end_epoch` | The date range, in Unix seconds from 1970 to 2100. Both are required. |
 | `static.start_margin` | Starting capital in the exchange's currency. Default 1,000,000. |
 | `static.data_provider` | `cr`, `nse_charting` or `nse_charting_repaired`. Default `nse_charting_repaired` for NSE and `cr` elsewhere. `bhavcopy` is refused, since its unadjusted prices turn a split into a crash. |
 | `static.benchmark`, `static.execution_profile` | As in every other strategy. |
@@ -56,9 +56,9 @@ A signal reads one instrument's own daily bars, up to and including the decision
 
 ## How a rebalance is decided
 
-- **Sessions** are the days on which the provider holds at least half its usual bars, less the days the exchange calendar marks closed.
-- **Weekly** runs once a week: on the named day, else the next session that week, else the week's last session. **Monthly** and **quarterly** run on the period's first or last session. A range that ends inside a period doesn't end the period.
-- **Selection** needs a bar on the decision session. A symbol the rule names in a condition or an asset may use its last bar, up to 5 sessions old.
+- **Sessions** are the days on which the provider holds at least half its usual bars for the whole exchange, less the days the exchange calendar marks closed. A day your own symbols miss is still a session.
+- **Weekly** runs once a week: on the named day, else the next session that week, else the week's last session. **Monthly** and **quarterly** run on the period's first or last session. A range that ends inside a period doesn't end the period. In a year the calendar has no holidays for, a weekday in the range with no bars counts as closed.
+- **Selection** needs a bar on the decision session. A symbol the rule names in a condition or an asset may use its last bar, up to 5 sessions old. The run ends with no result when such a symbol has no bar in the range or the 5 sessions before it. Only bars listed on the rule's exchange count.
 - **A signal with no value** makes its comparison unknown. A filter that stays unknown doesn't pass. An `if` that stays unknown skips that rebalance: the holdings stay, and the result lists the date.
 - **Inverse volatility** skips a symbol with missing or zero volatility. When none is left, the weight stays in cash.
 - Until the first rebalance the portfolio is in cash.
@@ -70,6 +70,8 @@ A signal reads one instrument's own daily bars, up to and including the decision
 - A buy with no price at the fill is dropped. A sale with no price waits for the next session with one, until another rebalance is decided. A price of 0 or below counts as missing.
 - On the last session every open holding is closed at its last close, with `exit_reason` `end_of_sim`. The equity curve marks holdings at the close and leaves out the cost of that final sale.
 - Prices are adjusted for splits and not for dividends. A later split rescales earlier prices, so a filter on the price itself sees today's share basis.
+- A bar whose price jumps and then reverts within two sessions is bad data, which only the later closes show. A decision reads such a bar as it was printed, since that day nobody could tell. Fills and marks leave it out, as every other strategy does: a buy that day is dropped, a sale waits, and a holding keeps its last mark.
+- `nse_charting_repaired` first repairs errors in its stored table, for decisions too. It adjusts missed splits, and drops a run of under 10 bars at more than twice, or under half, the price around it, which takes up to 10 later bars to tell. The result's `provenance.repairs` counts them. Pick `nse_charting` to run without those repairs.
 
 ## What the result adds
 
@@ -87,5 +89,7 @@ The result is the usual sweep of one configuration. Each trade is one lot, close
 - An entry, or a sale that only trims, names the nodes that gave the symbol its weight.
 - A sale of the whole holding names the nodes that held it last time and were reached again. Above, the `if` took its other branch.
 - `exit` is `null` for `end_of_sim`.
+
+With an execution profile, each trade also carries `fills`. Each leg there is the whole order it was part of, so trades that share an order repeat it. The trade's own `charges` and `slippage` hold its share.
 
 `meta.rule` holds the rule's name, its schema version, every parameter value used, the revision id and source hash you sent, and `rebalances`: how many were `due`, how many were `made`, and the dates that stayed `undecided`.

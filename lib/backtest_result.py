@@ -53,13 +53,16 @@ class BacktestResult:
 
     def __init__(self, strategy_name, params, instrument, exchange,
                  capital, slippage_bps=5, description="", risk_free_rate=0.02,
-                 equity_curve_frequency=Frequency.DAILY_CALENDAR):
+                 equity_curve_frequency=Frequency.DAILY_CALENDAR, opens_with_capital=False):
         """
         equity_curve_frequency: sampling rate of add_equity_point() calls.
             Default DAILY_CALENDAR matches the engine's forward-filled output.
             Use DAILY_TRADING for strategies that only emit points on trading
             days (e.g. intraday pipelines, standalone index scripts).
+        opens_with_capital: the first equity point is the capital before the first session, so a
+            month or year that holds only that point is left out of the breakdowns.
         """
+        self._opens_with_capital = opens_with_capital
         self.strategy = {
             "name": strategy_name,
             "description": description,
@@ -307,6 +310,12 @@ class BacktestResult:
 
     # ── Private: metric computation ──────────────────────────────────────
 
+    def _only_capital(self, date_format):
+        """Whether the curve's first month or year, as date_format prints it, holds only the opening capital."""
+        first, second = (datetime.fromtimestamp(at, tz=timezone.utc).strftime(date_format)
+                         for at, _ in self.equity_curve[:2])
+        return self._opens_with_capital and first != second
+
     def _monthly_returns(self):
         """Month-by-month returns keyed by year then month number."""
         if len(self.equity_curve) < 2:
@@ -324,6 +333,8 @@ class BacktestResult:
         sorted_keys = sorted(buckets.keys())
         for i, (year, month) in enumerate(sorted_keys):
             if i == 0:
+                if self._only_capital("%Y-%m"):
+                    continue
                 base = buckets[(year, month)]["first"]
             else:
                 prev = sorted_keys[i - 1]
@@ -366,6 +377,8 @@ class BacktestResult:
         for i, yr in enumerate(sorted_years):
             y = yearly[yr]
             if i == 0:
+                if self._only_capital("%Y"):
+                    continue
                 base = y["first"]
             else:
                 base = yearly[sorted_years[i - 1]]["last"]

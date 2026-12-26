@@ -9,7 +9,7 @@ from engine.calendar import get_calendar, session_date_str
 from engine.config_loader import (DEFAULT_START_MARGIN, ConfigError, benchmark_ref, check_window, read_config,
                                   static_profile)
 from engine.constants import SECONDS_IN_ONE_DAY as DAY
-from engine.data_provider import resolve_provider
+from engine.data_provider import CRDataProvider, remove_price_oscillations, resolve_provider
 from engine.rule_decision import decide
 from engine.rule_portfolio import simulate
 from engine.rule_schedule import rebalance_epochs
@@ -20,6 +20,7 @@ from lib.equity_curve import Frequency
 
 PROVIDERS = ("cr", "nse_charting", "nse_charting_repaired")
 NO_PRICES = "no price data for the rule's instruments and dates"
+MAX_EPOCH = 4_102_444_800  # 2100-01-01, so an epoch in milliseconds is refused
 MAX_BAR_AGE = 5  # sessions a named symbol's last bar stays good for (docs/STRATEGY_RULES.md)
 
 
@@ -33,6 +34,9 @@ def check_request(raw):
         raise ConfigError("static.strategy_type", "strategy_rule")
     start = strategy_rule.number(static["start_epoch"], "static.start_epoch", integer=True)
     end = strategy_rule.number(static["end_epoch"], "static.end_epoch", integer=True)
+    for field, at in (("static.start_epoch", start), ("static.end_epoch", end)):
+        if not 0 <= at < MAX_EPOCH:
+            raise ConfigError(field, "Unix seconds between 1970 and 2100")
     check_window(start, end)
     capital = strategy_rule.number(static.get("start_margin", DEFAULT_START_MARGIN), "static.start_margin")
     if capital <= 0:
@@ -59,29 +63,32 @@ def check_request(raw):
     return {**raw, "static": static, "parameters": params}, profile
 
 
-def _fetch(provider, static, universe, named, needed):
-    options = dict(exchanges=[universe["exchange"]], start_epoch=static["start_epoch"],
-                   end_epoch=static["end_epoch"], prefetch_days=rule_signals.history_days(needed))
+def _fetch(provider, static, universe, named, history):
+    """The bars as the provider prints them, on the rule's exchange alone, and the universe's members."""
+    exchange = universe["exchange"]
+    listed = "US" if exchange in CRDataProvider.US_EXCHANGES else exchange
+
+    def fetch(symbols):
+        got = provider.fetch_ohlcv(exchanges=[exchange], symbols=symbols, start_epoch=static["start_epoch"],
+                                   end_epoch=static["end_epoch"], prefetch_days=history, drop_bad_bars=False)
+        # Bare symbols key everything below, and a fetch by symbol can return another exchange's.
+        return got if got.is_empty() else got.filter(pl.col("exchange") == listed)
+
     if "symbols" in universe:
         members = set(universe["symbols"])
-        return provider.fetch_ohlcv(symbols=sorted(members | named), **options), members
+        return fetch(sorted(members | named)), members
 
-    bars = provider.fetch_ohlcv(symbols=None, **options)
+    bars = fetch(None)
     if bars.is_empty():
         return bars, set()
     members = set(bars["symbol"].unique())
     # Named instruments can be listed elsewhere. Only the exchange fetch establishes membership.
     missing = named - members
     if missing:
-        more = provider.fetch_ohlcv(symbols=sorted(missing), **options)
+        more = fetch(sorted(missing))
         if not more.is_empty():
             bars = pl.concat([bars, more.filter(pl.col("symbol").is_in(missing))])
     return bars, members
-
-
-def _sessions(bars, exchange, provider):
-    counts = bars.group_by("date_epoch", maintain_order=True).len(name="n").rename({"date_epoch": "epoch"})
-    return benchmark.open_sessions(counts, exchange, provider, centered=False)
 
 
 def _priced(column):
@@ -134,7 +141,8 @@ def _record(sweep, config, account, instruments, decided, comparison):
     capital = static["start_margin"]
     row = {"config_id": "1_1_1_1"}
     result = BacktestResult("strategy_rule", row, "PORTFOLIO", rule["universe"]["exchange"], capital,
-                            slippage_bps=sweep.meta["slippage_bps"], equity_curve_frequency=Frequency.DAILY_TRADING)
+                            slippage_bps=sweep.meta["slippage_bps"], equity_curve_frequency=Frequency.DAILY_TRADING,
+                            opens_with_capital=True)
     if "execution_profile" in sweep.meta:
         result.strategy["execution_profile"] = sweep.meta["execution_profile"]
     result.add_equity_point(min(static["start_epoch"], account.curve[0][0] - DAY), capital)
@@ -174,22 +182,27 @@ def run_rule_pipeline(config_path, data_provider=None):
 
     named = set(strategy_rule.named_symbols(rule))
     needed = rule_signals.needed(rule, config["parameters"])
+    history = rule_signals.history_days(needed)
     try:
         provider, data_provider = resolve_provider(static, data_provider)
         sweep.provenance = provenance.Run(config, type(data_provider).__name__)
-        bars, members = _fetch(data_provider, static, rule["universe"], named, needed)
+        bars, members = _fetch(data_provider, static, rule["universe"], named, history)
     except DataFetchError as exc:
         return sweep.stop(str(exc))
 
     if bars.is_empty():
         return sweep.stop(NO_PRICES)
-    sessions = _sessions(bars, exchange, provider)
+    # Read from the whole exchange, so one suspended symbol never closes a day.
+    sessions = benchmark.fetch_sessions(provider, exchange, start - history * DAY, end, centered=False)
     window = [s for s in sessions if start <= s <= end]
+    # Decisions read bars, since judging a bar bad takes later closes. Fills, marks and the benchmark read clean.
+    clean = remove_price_oscillations(bars)
     bars = bars.filter(pl.col("date_epoch").is_in(sessions))
-    priced = _priced("close") | _priced("open")
-    if bars.filter(priced & pl.col("date_epoch").is_in(window)).is_empty():
+    priced = bars.filter(_priced("close") | _priced("open"))
+    if priced.filter(pl.col("date_epoch").is_in(window)).is_empty():
         return sweep.stop(NO_PRICES)
-    missing = named - set(bars.select(pl.col("symbol").filter(priced).unique())["symbol"])
+    usable = sessions[max(0, sessions.index(window[0]) - MAX_BAR_AGE)]
+    missing = named - set(priced.filter(pl.col("date_epoch") >= usable)["symbol"].unique())
     if missing:
         return sweep.stop("no price data for " + ", ".join(sorted(missing)))
     due = rebalance_epochs(sessions, rule["rebalance"], get_calendar(exchange), start, end)
@@ -199,9 +212,9 @@ def run_rule_pipeline(config_path, data_provider=None):
     if all(d is None for _, d in decided):
         return sweep.stop("no rebalance could be decided, the rule needs more price history")
 
-    prices, instruments = _prices(bars, decided, start)
+    prices, instruments = _prices(clean, decided, start)
     account = simulate(decided, prices, window, exchange=exchange, execution=rule["rebalance"]["execution"],
                        capital=capital, profile=profile)
-    comparison = benchmark.Benchmark.fetch(static.get("benchmark", ""), provider, data_provider, bars,
+    comparison = benchmark.Benchmark.fetch(static.get("benchmark", ""), provider, data_provider, clean,
                                           [exchange], start, end)
     return _record(sweep, config, account, instruments, decided, comparison)

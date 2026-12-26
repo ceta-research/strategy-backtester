@@ -129,10 +129,10 @@ def calendar_sessions(exchange, lo, hi, provider="cr"):
     return cal.trading_day_epochs(lo, hi, clock_shift=CLOCK[provider])
 
 
-def fetch_sessions(provider, exchange, lo, hi):
+def fetch_sessions(provider, exchange, lo, hi, centered=True):
     """The provider's session epochs from lo to hi, in its clock. fmp stamps some cr days a few minutes before
     their midnight; they count on their own day. Drops dates the shared calendar marks closed when the
-    calendar covers that year."""
+    calendar covers that year. centered=False judges each day by the days before it alone."""
     if provider == "cr" and exchange in CRDataProvider.US_EXCHANGES:
         exchanges = ", ".join(f"'{e}'" for e in _us_profile_exchanges(exchange))
         sql = CR_US_CALENDAR_SQL.format(exchanges=exchanges, lo=lo - DAY, hi=hi + DAY)
@@ -143,12 +143,7 @@ def fetch_sessions(provider, exchange, lo, hi):
     if provider == "cr" and not counts.is_empty():
         counts = (counts.with_columns(midnight(pl.col("epoch")).alias("epoch"))
                         .group_by("epoch", maintain_order=True).agg(pl.col("n").sum()))
-    return [e for e in open_sessions(counts, exchange, provider) if lo <= e <= hi]
-
-
-def open_sessions(counts, exchange, provider, centered=True):
-    """sessions(counts) without the days the calendar marks closed, in the years its holidays cover."""
-    found = sessions(counts, centered)
+    found = [e for e in sessions(counts, centered) if lo <= e <= hi]
     cal = try_get_calendar(exchange)
     if cal is None:
         return found
