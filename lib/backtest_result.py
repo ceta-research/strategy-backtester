@@ -532,6 +532,7 @@ class SweepResult:
             "slippage_bps": slippage_bps,
         }
         self.configs = []  # [(params_dict, BacktestResult)]
+        self.no_result_kind = "NoResultError"
         self.no_result_reason = None  # set when the pipeline stops before any config runs
         self.provenance = None  # a lib.provenance.Run, written as "provenance" when set
         self.param_values = {}  # config_id -> each sweep section's values, written beside params

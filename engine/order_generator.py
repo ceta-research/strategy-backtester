@@ -16,6 +16,7 @@ from engine.constants import SECONDS_IN_ONE_DAY
 from engine.exits import (
     ExitTracker, anomalous_drop, end_of_data, trailing_stop, below_min_hold,
 )
+from lib.provenance import warn
 
 
 class OrderGenerationUtil:
@@ -243,13 +244,25 @@ class OrderGenerationUtil:
                 (instrument, self.order_config_mapping[instrument], group_df, context, drop_threshold)
             )
 
+        # Workers replace each processed entry with its exits, possibly none.
+        entry_counts = {
+            (inst, epoch): attrs["entry_config_ids"].count(",") + 1
+            for inst, entries in self.order_config_mapping.items() for epoch, attrs in entries.items()
+        }
         max_workers_cap = context.get("multiprocessing_workers", 4)
         max_workers = min(cpu_count() - 1, max_workers_cap) if cpu_count() > 1 else 1
         with Pool(processes=max_workers) as pool:
             results = pool.starmap(generate_exit_attributes_for_instrument, instrument_tasks)
 
-        for instrument, instrument_order_config in results:
-            self.order_config_mapping[instrument] = instrument_order_config
+        dropped = 0
+        for instrument, entries in results:
+            self.order_config_mapping[instrument] = entries
+            for epoch, exits in entries.items():
+                if "entry_config_ids" in exits:  # no entry-day close, so the worker skipped the entry
+                    continue
+                recorded = sum(attrs["exit_config_ids"].count(",") + 1 for attrs in exits.values())
+                dropped += entry_counts[instrument, epoch] * (context["total_exit_configs"] - recorded)
+        warn("position_dropped", dropped)
 
 
 def generate_exit_attributes_for_instrument(instrument, instrument_order_config, df_instrument_tick_data, context,

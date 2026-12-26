@@ -34,7 +34,7 @@ from engine import scanner, order_generator
 from engine.config_loader import get_entry_config_iterator, get_exit_config_iterator
 from engine.constants import SECONDS_IN_ONE_DAY
 from engine.internal_regime import compute_internal_regime_epochs
-from engine.signals.base import register_strategy, build_regime_filter
+from engine.signals.base import register_strategy, build_regime_filter, combine_regimes
 
 
 def _entry_has_regime(entry_config: dict) -> bool:
@@ -99,15 +99,13 @@ class EodTechnicalSignalGenerator:
                 ir_thr = ec.get("internal_regime_threshold", 0.5)
 
                 # External regime (NIFTYBEES etc.)
-                use_external = bool(ri) and rp > 0
-                if use_external:
+                if ri and rp > 0:
                     cache_key = ("ext", ri, rp)
                     if cache_key not in bull_cache:
                         bull_cache[cache_key] = build_regime_filter(
-                            df_tick_data, ri, rp
+                            df_tick_data, ri, rp, start_epoch=context.get("start_epoch")
                         )
                     bull_epochs = bull_cache[cache_key]
-                    use_external = bool(bull_epochs)
                 else:
                     bull_epochs = set()
 
@@ -126,16 +124,8 @@ class EodTechnicalSignalGenerator:
                         bull_cache[cache_key] = compute_internal_regime_epochs(
                             df_scanned, sma_period=ir_sma, threshold=ir_thr
                         )
-                    internal_bull = bull_cache[cache_key]
-                    # If both external and internal are active, intersect.
-                    # If only internal, use it alone.
-                    if use_external:
-                        bull_epochs = bull_epochs & internal_bull
-                    else:
-                        bull_epochs = internal_bull
-                    use_regime = bool(bull_epochs)
-                else:
-                    use_regime = use_external
+                    bull_epochs = combine_regimes(bull_epochs, bull_cache[cache_key])
+                use_regime = bool(bull_epochs)
 
                 # Apply regime entry gate by nullifying scanner_config_ids on
                 # off-regime signal days. add_entry_signal_inplace's

@@ -36,6 +36,8 @@ EOD_ENGINE_FILES = [
     "engine/charges.py",
     "engine/constants.py",
     "engine/data_provider.py",
+    "engine/errors.py",
+    "engine/run_checks.py",
     "engine/charting_repairs.py",
     "engine/hosted.py",
     "engine/benchmark.py",

@@ -19,6 +19,7 @@ Based on:
 """
 
 import io
+from functools import wraps
 import time
 from datetime import datetime, timezone
 
@@ -28,10 +29,12 @@ from engine.config_loader import (
     get_entry_config_iterator,
     get_exit_config_iterator,
 )
+from engine.errors import DataFetchError, reading
 from engine.signals.base import (
-    DataFetchError, exit_fill_param, fill_opens, fundamentals_lag, hold_to_rebalance, register_strategy, run_scanner,
+    exit_fill_param, fill_opens, fundamentals_lag, hold_to_rebalance, register_strategy, run_scanner,
 )
 from lib.cr_client import CetaResearch
+from lib.provenance import warn
 
 SECONDS_PER_DAY = 86400
 
@@ -103,28 +106,49 @@ def published_by(df_fund: pl.DataFrame, instruments, rebalance_epoch: int, lag_d
     return df_fund.filter(pl.col("instrument").is_in(list(instruments)) & (pl.col("period_epoch") <= cutoff))
 
 
-def query_fundamentals(sql: str) -> pl.DataFrame:
-    """Run a fundamentals query; an empty frame when it returns no rows.
+class Coverage:
+    """Did any screen have a published period for any eligible instrument?"""
 
-    Raises DataFetchError when the query fails, so a failure doesn't read as a screen that
-    found nothing.
-    """
-    client = CetaResearch()
-    try:
+    def __init__(self):
+        self.screened = False
+        self.covered = False
+
+    def add(self, df_fund, eligible, epoch, lag_days):
+        if eligible and not self.covered:
+            self.screened = True
+            self.covered = not published_by(df_fund, eligible, epoch, lag_days).is_empty()
+
+    def warn(self):
+        if self.screened and not self.covered:
+            warn("fundamentals_uncovered")
+
+
+def with_fundamentals_client(fetch):
+    """Build the client before reading so configuration errors pass through."""
+    @wraps(fetch)
+    def configured(exchanges):
+        return fetch(exchanges, CetaResearch())
+    return configured
+
+
+def query_fundamentals(sql: str, client=None) -> pl.DataFrame:
+    """Fetch the fiscal periods for a screen. An empty response cannot support a run."""
+    if client is None:
+        client = CetaResearch()
+    with reading("the fundamentals query"):
         data = client.query(
             sql, timeout=600, limit=5000000, format="parquet",
             verbose=True, memory_mb=16384, threads=6,
         )
-        if not data:
-            print("  WARNING: No fundamental data returned")
-            return pl.DataFrame()
-        return pl.read_parquet(io.BytesIO(data))
-    except Exception as e:
-        first_line = (str(e).splitlines() or [""])[0][:120]
-        raise DataFetchError(f"the fundamentals query failed ({type(e).__name__}: {first_line})") from e
+        df = pl.read_parquet(io.BytesIO(data)) if data else pl.DataFrame()
+        if df.is_empty():
+            raise DataFetchError("the fundamentals query returned no rows")
+        return df
 
 
-def fetch_fundamentals(exchanges: list[str]) -> pl.DataFrame:
+@with_fundamentals_client
+@reading("the fundamentals query")
+def fetch_fundamentals(exchanges: list[str], client) -> pl.DataFrame:
     """Fetch FMP fundamental data for factor scoring.
 
     Returns DataFrame with columns:
@@ -171,12 +195,9 @@ def fetch_fundamentals(exchanges: list[str]) -> pl.DataFrame:
     """
 
     print("  Fetching fundamental data...")
-    df = query_fundamentals(sql)
+    df = query_fundamentals(sql, client)
 
     # Map FMP symbols to instrument format
-    if df.is_empty():
-        return df
-
     instruments = [_fmp_symbol_to_instrument(s) for s in df["symbol"].to_list()]
     df = df.with_columns(pl.Series("instrument", instruments, dtype=pl.Utf8))
 
@@ -437,6 +458,8 @@ class FactorCompositeSignalGenerator:
         # Phase 5: Generate orders per entry x exit config
         t2 = time.time()
         all_order_rows = []
+        coverage = Coverage()
+        lag_days = fundamentals_lag(context)
 
         for entry_config in get_entry_config_iterator(context):
             lookback_days = entry_config["momentum_lookback_days"]
@@ -505,8 +528,8 @@ class FactorCompositeSignalGenerator:
                         continue
 
                     # Compute fundamental scores
-                    fund = compute_fundamental_scores(df_fund, reb_epoch, eligible,
-                                                      lag_days=fundamentals_lag(context))
+                    coverage.add(df_fund, eligible, reb_epoch, lag_days)
+                    fund = compute_fundamental_scores(df_fund, reb_epoch, eligible, lag_days=lag_days)
 
                     # Combine into composite
                     composite = compute_composite_scores(mom, fund, weights)
@@ -584,6 +607,7 @@ class FactorCompositeSignalGenerator:
                             "exit_at_close": exit_at_close,
                         })
 
+        coverage.warn()
         elapsed = round(time.time() - t2, 2)
 
         if not all_order_rows:

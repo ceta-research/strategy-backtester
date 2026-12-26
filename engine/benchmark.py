@@ -33,6 +33,7 @@ from engine.config_loader import benchmark_ref
 from engine.constants import SECONDS_IN_ONE_DAY as DAY
 from engine.data_provider import CRDataProvider, _epoch_to_date_str, midnight
 from lib.cr_client import CetaResearch
+from lib.provenance import warn
 
 MAX_GAP = 5            # sessions in a row a series may miss before the run gets no benchmark
 LOOKBACK_DAYS = 15     # how far before the backtest's start its base close is looked for
@@ -246,6 +247,14 @@ class Benchmark:
     def __init__(self, info, bars=(), session_epochs=(), clock=0, reason=None):
         self.info, self.bars, self.sessions = info, list(bars), list(session_epochs)
         self.clock, self.reason = clock, reason
+        self._warned = False
+        if reason in (FETCH_FAILED, NO_DATA, UNKNOWN_CURRENCY) or (reason is None and not self.bars):
+            self._warn_unreadable()
+
+    def _warn_unreadable(self):
+        if not self._warned:
+            warn("benchmark_unreadable")
+            self._warned = True
 
     @classmethod
     def fetch(cls, ref, provider, data_provider, df_tick_data, exchanges, start_epoch, end_epoch):
@@ -292,9 +301,11 @@ class Benchmark:
                 if not bars:
                     return cls(info, reason=NO_DATA)
                 session_epochs = fetch_sessions(provider, exchange, lo, end_epoch)
-        except Exception as e:  # noqa: BLE001 - a run never fails for its benchmark
+        except (Exception, pl.exceptions.PanicException) as e:  # a run never fails for its benchmark
             print(f"  Benchmark {ref}: its data could not be read ({type(e).__name__})")
             return cls(info, reason=FETCH_FAILED)
+        if not session_epochs:
+            warn("benchmark_sessions_empty")
         print(f"  Benchmark {ref}: {len(bars)} bars, {len(session_epochs)} sessions")
         return cls(info, bars, session_epochs, clock=CLOCK[provider])
 
@@ -304,6 +315,8 @@ class Benchmark:
         if self.reason:
             return None, meta
         got = read(points, self.bars, self.sessions, capital, self.clock)
+        if got.reason:
+            self._warn_unreadable()
         meta["base_date"] = None if got.base_epoch is None else _epoch_to_date_str(got.base_epoch - self.clock)
         meta["filled_sessions"], meta["reason"] = got.filled, got.reason
         return got.values, meta

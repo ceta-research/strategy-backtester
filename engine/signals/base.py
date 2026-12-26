@@ -10,6 +10,9 @@ from typing import Protocol
 import polars as pl
 
 from engine.config_loader import NEXT_OPEN, get_scanner_config_iterator
+from engine.errors import DataFetchError as DataFetchError
+from engine.run_checks import sessions_of
+from lib.provenance import warn
 
 
 # ---------------------------------------------------------------------------
@@ -35,10 +38,6 @@ class SignalGenerator(Protocol):
 # ---------------------------------------------------------------------------
 
 _STRATEGY_REGISTRY: dict[str, type] = {}
-
-
-class DataFetchError(RuntimeError):
-    """A query the run needs failed, so it has no result to give; the message says which."""
 
 
 def register_strategy(name: str, cls: type):
@@ -563,42 +562,40 @@ def compute_rsi(series: pl.Expr, period: int) -> pl.Expr:
     return 100.0 - (100.0 / (1.0 + rs))
 
 
-def build_regime_filter(df_tick_data, regime_instrument, regime_sma_period):
-    """Build set of epochs where the regime instrument is above its SMA.
-
-    Returns set of date_epochs where regime is bullish (close > SMA).
-    Empty set means all epochs are allowed (no filter).
-    """
-    if not regime_instrument or regime_sma_period <= 0:
+def build_regime_filter(df, instrument, period, *, start_epoch=None, exit_only=False):
+    """Epochs where the regime instrument is above its SMA. An empty set allows all entries."""
+    if not instrument or period <= 0:
         return set()
 
-    df_regime = df_tick_data.filter(
-        pl.col("instrument") == regime_instrument
-    ).sort("date_epoch")
-
-    if df_regime.is_empty():
-        print(f"  Warning: regime instrument {regime_instrument} not found in data")
+    regime = df.filter(pl.col("instrument") == instrument).sort("date_epoch")
+    if regime.is_empty():
+        print(f"  Warning: regime instrument {instrument} not found in data")
+        warn("regime_instrument_missing")
         return set()
 
-    df_regime = df_regime.with_columns(
-        pl.col("close")
-        .rolling_mean(window_size=regime_sma_period, min_samples=regime_sma_period)
-        .alias("regime_sma")
-    )
+    average = pl.col("close").rolling_mean(window_size=period, min_samples=period)
+    ready = regime.with_columns(average.alias("regime_sma")).drop_nulls("regime_sma")
+    bullish = set(ready.filter(pl.col("close") > pl.col("regime_sma"))["date_epoch"])
+    if not bullish:
+        if not exit_only:
+            warn("regime_filter_dropped")
+    elif start_epoch is not None:
+        missing = sessions_of(df) - set(ready["date_epoch"])
+        warn("regime_sessions_missing", sum(epoch >= start_epoch for epoch in missing))
 
-    bull_epochs = set(
-        df_regime.filter(
-            (pl.col("close") > pl.col("regime_sma"))
-            & (pl.col("regime_sma").is_not_null())
-        )["date_epoch"].to_list()
-    )
+    total = ready.height
+    pct = len(bullish) / total * 100 if total > 0 else 0
+    print(f"  Regime filter: {instrument} > SMA({period}), "
+          f"{len(bullish)}/{total} days bullish ({pct:.0f}%)")
+    return bullish
 
-    total = df_regime.filter(pl.col("regime_sma").is_not_null()).height
-    pct = len(bull_epochs) / total * 100 if total > 0 else 0
-    print(f"  Regime filter: {regime_instrument} > SMA({regime_sma_period}), "
-          f"{len(bull_epochs)}/{total} days bullish ({pct:.0f}%)")
 
-    return bull_epochs
+def combine_regimes(external, internal):
+    """Require both regimes when an external filter is active."""
+    bullish = external & internal if external else internal
+    if not bullish:
+        warn("regime_filter_dropped")
+    return bullish
 
 
 # ---------------------------------------------------------------------------

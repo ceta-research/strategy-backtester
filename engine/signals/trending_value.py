@@ -21,11 +21,12 @@ from engine.config_loader import (
     get_entry_config_iterator,
     get_exit_config_iterator,
 )
+from engine.errors import reading
 from engine.signals.base import (
     exit_fill_param, fill_at_with_close_flag, fill_opens, fundamentals_lag, register_strategy, run_scanner,
 )
 from engine.signals.factor_composite import (
-    fetch_fundamentals,
+    Coverage,
     _fmp_symbol_to_instrument,
     _epoch_to_ym,
     EXCHANGE_SUFFIX,
@@ -35,14 +36,18 @@ from engine.signals.factor_composite import (
     _build_exchange_filter,
     published_by,
     query_fundamentals,
+    with_fundamentals_client,
 )
+from lib.provenance import warn
 
 
 # -----------------------------------------------------------------------
 # Fundamental data: quality + growth
 # -----------------------------------------------------------------------
 
-def fetch_quality_growth_data(exchanges: list[str]) -> pl.DataFrame:
+@with_fundamentals_client
+@reading("the fundamentals query")
+def fetch_quality_growth_data(exchanges: list[str], client) -> pl.DataFrame:
     """Fetch FMP data for quality screening and growth ranking.
 
     Returns DataFrame with columns:
@@ -81,10 +86,7 @@ def fetch_quality_growth_data(exchanges: list[str]) -> pl.DataFrame:
     """
 
     print("  Fetching quality + growth data...")
-    df = query_fundamentals(sql)
-
-    if df.is_empty():
-        return df
+    df = query_fundamentals(sql, client)
 
     instruments = [_fmp_symbol_to_instrument(s) for s in df["symbol"].to_list()]
     df = df.with_columns(pl.Series("instrument", instruments, dtype=pl.Utf8))
@@ -298,6 +300,7 @@ class TrendingValueSignalGenerator:
         # Phase 4: Generate orders per config
         t2 = time.time()
         all_order_rows = []
+        coverage = Coverage()
 
         for entry_config in get_entry_config_iterator(context):
             max_dta = entry_config["max_debt_to_assets"]
@@ -342,6 +345,7 @@ class TrendingValueSignalGenerator:
                         continue
 
                     # --- Quality screen ---
+                    coverage.add(df_fund, eligible, reb_epoch, lag_days)
                     qualified = quality_screen(
                         df_fund, reb_epoch, eligible, max_dta, min_roe, lag_days=lag_days
                     )
@@ -413,6 +417,7 @@ class TrendingValueSignalGenerator:
                         # Exit at close on rebalance day
                         exit_px = _get_close(inst_daily, inst, reb_epoch)
                         if exit_px is None:
+                            warn("position_dropped")
                             continue
                         scanner_ids = uid_to_signals.get(f"{inst}:{pos['reb_epoch']}") or "0"
                         orders_this_config.append({
@@ -514,6 +519,7 @@ class TrendingValueSignalGenerator:
                 n_orders = len(orders_this_config)
                 print(f"    Config {entry_config['id']}_{exit_config['id']}: {n_orders} orders")
 
+        coverage.warn()
         elapsed = round(time.time() - t2, 2)
 
         if not all_order_rows:
