@@ -467,13 +467,18 @@ def test_a_hosted_result_records_its_image_provider_and_fetch(tmp_path, monkeypa
                                  "last_date": "2020-02-29", "truncated": None, "task_id": "task-1"}]
 
 
+def printed_raw(df, symbol, ex, ratio):
+    """df with symbol's bars before ex as they traded: ratio times the price, 1/ratio of the volume."""
+    before = (pl.col("symbol") == symbol) & (pl.col("date_epoch") < ex)
+    return df.with_columns(
+        [pl.when(before).then(pl.col(c) * ratio).otherwise(pl.col(c)).alias(c) for c in charting_repairs.PRICE_COLS]
+        + [pl.when(before).then(pl.col("volume") / ratio).otherwise(pl.col("volume")).alias("volume")])
+
+
 def raw_split_on_sym1(stub):
     """SYM1 printed raw across a 2:1 split on day 30, which the calendar lists."""
     ex = int(stub.frame["date_epoch"].min()) + 30 * SECONDS_IN_ONE_DAY
-    after = (pl.col("symbol") == "SYM1") & (pl.col("date_epoch") >= ex)
-    stub.frame = stub.frame.with_columns(
-        [pl.when(after).then(pl.col(c) / 2).otherwise(pl.col(c)).alias(c) for c in charting_repairs.PRICE_COLS]
-        + [pl.when(after).then(pl.col("volume") * 2).otherwise(pl.col("volume")).alias("volume")])
+    stub.frame = printed_raw(stub.frame, "SYM1", ex, 2.0)
     stub.splits = pl.DataFrame({"symbol": ["SYM1"], "ex_epoch": [ex], "ex_date": ["2020-01-31"],
                                 "num": [2.0], "den": [1.0]})
 

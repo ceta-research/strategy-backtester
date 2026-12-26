@@ -2,8 +2,8 @@
 # Identical to config_ir_hyst_best.yaml EXCEPT end_epoch is pushed past the
 # latest available data so the sim runs through the most recent close. The
 # positions still OPEN at sim end (exit_reason=='end_of_data') ARE the
-# strategy's current book / fresh buy shortlist. nse_charting = split-adjusted,
-# current to the last trading day. NO orders are placed by anything that reads this.
+# strategy's current book / fresh buy shortlist. nse_charting is current
+# to the last trading day but leaves some splits raw. NO orders are placed by anything that reads this.
 
 static:
   strategy_type: eod_breakout
