@@ -13,7 +13,8 @@ import pytest
 import requests
 
 from engine import errors
-from engine.data_provider import CRDataProvider, NseChartingDataProvider
+from engine.data_provider import (BhavcopyDataProvider, CRDataProvider, NseChartingDataProvider,
+                                  NseChartingRepairedProvider)
 from engine.signals import base, factor_composite
 from lib import cr_client, provenance
 from lib.cr_client import CetaResearch, CetaResearchError
@@ -81,7 +82,7 @@ def test_every_code_is_raised_somewhere_and_listed_in_the_audit():
     codes = set(provenance.WARNING_CODES)
     assert len(codes) == len(provenance.WARNING_CODES)
     assert {c for c in codes if re.search(rf"warn\(\s*[\"']{c}[\"']", source)} == codes
-    assert codes <= audited
+    assert codes == audited
 
 
 # --- fetches -------------------------------------------------------------------------------------
@@ -219,6 +220,13 @@ def test_a_poll_raises_after_five_failures_in_a_row(serve):
     assert len(server.calls) == 5
 
 
+@pytest.mark.parametrize("answer", [Reply(200, {"status": "running"}), Reply(429)])
+def test_an_answered_poll_starts_the_count_of_failures_again(answer, serve):
+    client, server, _ = serve(*[TIMED_OUT] * 4, answer, *[TIMED_OUT] * 4, DONE)
+    assert client._poll("t1", timeout=3000)["status"] == "completed"
+    assert len(server.calls) == 10
+
+
 @pytest.mark.parametrize("reply", [Reply(429, headers={"Retry-After": "100"}), TIMED_OUT, Reply(200, {"status": "running"})])
 def test_a_poll_never_runs_past_its_deadline(reply, serve):
     client, _, clock = serve(reply)
@@ -302,7 +310,8 @@ def test_there_is_one_fetch_error():
     assert base.DataFetchError is errors.DataFetchError is factor_composite.DataFetchError
 
 
-@pytest.mark.parametrize("provider", [CRDataProvider, NseChartingDataProvider])
+@pytest.mark.parametrize("provider", [CRDataProvider, BhavcopyDataProvider, NseChartingDataProvider,
+                                      NseChartingRepairedProvider])
 @pytest.mark.parametrize("answer", [CetaResearchError("Submit failed (403): forbidden"), TIMED_OUT, b"garbage",
                                     parquet_bytes(pl.DataFrame({"other": [1]}))],
                          ids=["client", "timeout", "garbage", "columns"])
@@ -315,6 +324,16 @@ def test_a_provider_that_cant_read_prices_raises_a_fetch_error(provider, answer,
     source = provider(format="parquet") if provider is CRDataProvider else provider()
     with pytest.raises(errors.DataFetchError, match=r"^the price query failed \("):
         source.fetch_ohlcv(["NSE"], None, 1577836800, 1582934400, 0)
+
+
+def test_a_split_calendar_that_cant_be_read_is_named_apart_from_the_prices(monkeypatch):
+    def answers(sql, format):
+        if "splits_calendar" in sql:
+            raise CetaResearchError("Submit failed (403): forbidden")
+        return parquet_bytes(pl.DataFrame({"symbol": ["A"]}))
+    stub_queries(monkeypatch, answers)
+    with pytest.raises(errors.DataFetchError, match=r"^the split calendar query failed \("):
+        NseChartingRepairedProvider().fetch_ohlcv(["NSE"], None, 1577836800, 1582934400, 0)
 
 
 @pytest.mark.parametrize("fetch", FUNDAMENTALS_FETCHES)

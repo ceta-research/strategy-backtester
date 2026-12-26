@@ -229,11 +229,12 @@ def test_trending_value_counts_a_holding_it_sells_on_a_day_with_no_close(monkeyp
 
 # --- the simulation and the benchmark ------------------------------------------------------------
 
-def pipeline_warnings(tmp_path, monkeypatch, simulate=None, bars=None, **static):
+def pipeline_warnings(tmp_path, monkeypatch, simulate=None, bars=None, symbols=(), **static):
     """The warnings in the result of eod_breakout on the synthetic bars, two simulation configs."""
     cfg = synth.default_config("eod_breakout")
     cfg["static"].update({"data_provider": "nse_charting", **static})
     cfg["simulation"]["max_positions"] = [3, 5]
+    cfg["scanner"]["instruments"] = [[{"exchange": "NSE", "symbols": list(symbols)}]]
     path = tmp_path / "config.json"
     path.write_text(json.dumps(cfg))
     if simulate:
@@ -246,6 +247,11 @@ def pipeline_warnings(tmp_path, monkeypatch, simulate=None, bars=None, **static)
 def test_a_run_checks_the_prices_it_got(tmp_path, monkeypatch):
     holed = synth.bars().filter(~pl.col("date_epoch").is_between(day(600), day(629)))
     assert "prices_have_gaps" in pipeline_warnings(tmp_path, monkeypatch, bars=holed)
+
+
+def test_a_run_counts_the_listed_symbols_it_got_no_prices_for(tmp_path, monkeypatch):
+    listed = [*synth.SYMBOLS, "NOPE", "GONE"]
+    assert pipeline_warnings(tmp_path, monkeypatch, symbols=listed) == {"symbols_missing": 2}
 
 
 def test_orders_placed_without_their_liquidity_cap_are_counted_over_the_sweep(tmp_path, monkeypatch):

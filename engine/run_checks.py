@@ -14,8 +14,6 @@ from lib.provenance import warn
 
 def complete_days(df):
     """Count rows with no nulls per date, including dates with zero complete rows."""
-    if df.is_empty():
-        return pl.DataFrame(schema={"epoch": pl.Int64, "n": pl.UInt32})
     return (df.select(pl.col("date_epoch").alias("epoch"), pl.all_horizontal(pl.all().is_not_null()).alias("complete"))
               .drop_nulls("epoch").group_by("epoch", maintain_order=True).agg(pl.col("complete").sum().alias("n")))
 
@@ -30,11 +28,6 @@ def _split_days(counts):
 def sessions_of(df):
     _, sessions, _ = _split_days(complete_days(df))
     return sessions
-
-
-def thin_days(df):
-    _, _, thin = _split_days(complete_days(df))
-    return thin
 
 
 def _expected(provider, exchanges, start, end):
@@ -67,11 +60,8 @@ def check_prices(df, provider, exchanges, symbols, start, end, now=None):
     """Report absent symbols, thin days and long gaps in the requested window."""
     start = max(start, 0)
     if symbols:
-        found = set()
-        if not df.is_empty():
-            window = df.select("date_epoch", "symbol").filter(pl.col("date_epoch").is_between(start, end))
-            found = set(window["symbol"].unique())
-        warn("symbols_missing", len(set(symbols) - found))
+        window = df.select("date_epoch", "symbol").filter(pl.col("date_epoch").is_between(start, end))
+        warn("symbols_missing", len(set(symbols) - set(window["symbol"].unique())))
 
     have, _, thin = _split_days(complete_days(df))
     warn("thin_session", sum(epoch >= start for epoch in thin))

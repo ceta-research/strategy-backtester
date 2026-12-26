@@ -99,10 +99,9 @@ def test_a_day_with_few_complete_bars_is_thin():
 @pytest.mark.parametrize("symbols", [SYMBOLS, ["S0"]])
 def test_a_stretch_with_no_close_at_all_is_thin_and_a_gap(symbols):
     df = without_close(bars(SESSIONS, symbols), SESSIONS[60:90])
-    assert run_checks.thin_days(df) == set(SESSIONS[60:90])
     assert found(df) == {"prices_have_gaps": 30, "thin_session": 30}
 
 
 def test_one_of_two_symbols_missing_is_not_thin():
     df = pl.concat([bars(SESSIONS, ["S0"]), bars(SESSIONS[::2], ["S1"])])
-    assert run_checks.thin_days(df) == set()
+    assert found(df) == {}
