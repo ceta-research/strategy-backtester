@@ -83,12 +83,13 @@ class BacktestResult:
 
     def add_trade(self, entry_epoch, exit_epoch, entry_price, exit_price,
                   quantity, side="LONG", charges=0.0, slippage=0.0,
-                  symbol="", exit_reason="", fills=None):
+                  symbol="", exit_reason="", fills=None, rule=None):
         """Record a completed trade.
 
         Args:
             symbol: Instrument symbol (e.g. "INFY", "TCS").
             fills: Optional per-leg execution details. Their costs are already in charges and slippage.
+            rule: The rebalance dates and allocation nodes behind each leg, when a rule made the trade.
             exit_reason: Why the trade was closed ("tsl", "max_hold", "end_of_sim",
                          "peak_recovery", etc.).
         """
@@ -124,6 +125,8 @@ class BacktestResult:
             trade["exit_reason"] = exit_reason
         if fills is not None:
             trade["fills"] = fills
+        if rule is not None:
+            trade["rule"] = rule
         self.trades.append(trade)
         self.costs["total_charges"] += charges
         self.costs["total_slippage"] += slippage

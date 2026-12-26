@@ -9,7 +9,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from engine import hosted
-from engine.config_loader import read_config
+from engine.config_loader import is_rule_request, read_config
 from engine.pipeline import run_pipeline
 
 
@@ -47,7 +47,7 @@ def list_strategies():
         print("No strategies found.")
 
 
-def main():
+def main(*, cli=False):
     parser = argparse.ArgumentParser(description="Strategy Backtester")
     parser.add_argument("--strategy", type=str, help="Strategy name (from strategies/ directory)")
     parser.add_argument("--config", type=str, help="Custom config YAML path (overrides strategy config)")
@@ -80,7 +80,7 @@ def main():
     raw_config = read_config(config_path)
 
     is_hosted = hosted.is_hosted()
-    if is_hosted:
+    if is_hosted or (cli and is_rule_request(raw_config)):
         try:
             hosted.check(raw_config)
         except hosted.ConfigError as e:
@@ -91,11 +91,14 @@ def main():
     if strategy_type == "intraday":
         from engine.intraday_pipeline import run_intraday_pipeline
         sweep = run_intraday_pipeline(config_path)
+    elif strategy_type == "strategy_rule":
+        from engine.rule_pipeline import run_rule_pipeline
+        sweep = run_rule_pipeline(config_path)
     else:
         sweep = run_pipeline(config_path)
 
     if not sweep.configs:
-        if is_hosted:
+        if is_hosted or strategy_type == "strategy_rule":
             fail("NoResultError", sweep.no_result_reason or "the run produced no result", 1)
     elif args.output:
         sweep.save(args.output, catalog=not is_hosted)
@@ -105,4 +108,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(cli=True)

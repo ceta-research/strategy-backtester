@@ -8,6 +8,7 @@ Supports per-strategy config schemas via strategy_type in static section.
 import json
 import math
 import re
+from decimal import Decimal
 
 import yaml
 
@@ -34,6 +35,7 @@ EXIT_FILLS = (NEXT_OPEN, "close")
 # A symbol and an exchange code as configs name them: no quote or semicolon, so either is safe inside SQL.
 SYMBOL = r"[A-Z0-9][A-Z0-9&+.-]{0,19}"
 EXCHANGE = r"[A-Z0-9]{1,10}"
+_PARAM_NAME = re.compile(r"[a-z_][a-z0-9_]{0,63}")
 
 # static.benchmark: "" for none, INDEX:<symbol> for an fmp index (engine/benchmark.py resolves it as ^<symbol> or
 # <symbol>), or <exchange>:<symbol> for a symbol the run's data provider holds.
@@ -48,6 +50,11 @@ class ConfigError(ValueError):
     def __init__(self, field, want):
         super().__init__(f"{field}: {want}" if field else want)
         self.field, self.want = field, want
+
+
+def param_name(key):
+    """A plain param name or a stand-in, so a refusal never repeats input."""
+    return key if isinstance(key, str) and _PARAM_NAME.fullmatch(key) else "<unknown key>"
 
 
 def is_number(value):
@@ -65,6 +72,19 @@ def benchmark_ref(value):
     return found.group(1), found.group(2)
 
 
+def is_rule_request(raw):
+    static = raw.get("static") if isinstance(raw, dict) else None
+    return isinstance(static, dict) and static.get("strategy_type") == "strategy_rule"
+
+
+def _rule_number(text):
+    """Keep JSON precision through rule validation. Invalid literals fail at their own field."""
+    exponent = text.lower().partition("e")[2]
+    if len(text) > 40 or (exponent and abs(int(exponent)) > 100):
+        return None
+    return Decimal(text) if "." in text or exponent else int(text)
+
+
 def read_config(path: str):
     """A config file's contents: JSON when it parses as JSON, else YAML.
 
@@ -74,9 +94,12 @@ def read_config(path: str):
     with open(path, "r") as f:
         text = f.read()
     try:
-        return json.loads(text)
+        raw = json.loads(text)
     except ValueError:
         return yaml.safe_load(text)
+    if is_rule_request(raw):
+        return json.loads(text, parse_int=_rule_number, parse_float=_rule_number)
+    return raw
 
 
 def load_config(yaml_path: str) -> dict:

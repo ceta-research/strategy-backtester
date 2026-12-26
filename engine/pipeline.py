@@ -68,6 +68,36 @@ def _no_result(sweep, reason):
     return sweep
 
 
+def resolve_provider(static, data_provider):
+    provider_type = static.get("data_provider", "cr")  # a provider passed in is the one this names
+    if data_provider is None:
+        if provider_type == "bhavcopy":
+            data_provider = BhavcopyDataProvider()
+        elif provider_type == "nse_charting":
+            data_provider = NseChartingDataProvider()
+        elif provider_type == "nse_charting_repaired":
+            data_provider = NseChartingRepairedProvider()
+        else:
+            provider_type = "cr"
+            data_provider = CRDataProvider(
+                format="parquet",
+                timeout=static.get("cr_api_timeout", 600),
+                memory_mb=static.get("cr_api_memory_mb", 16384),
+                threads=static.get("cr_api_threads", 6),
+                disk_mb=static.get("cr_api_disk_mb", 40960),
+                spike_threshold=static.get("price_oscillation_spike", 2.0),
+                mild_threshold=static.get("price_oscillation_mild", 1.3),
+                min_mild_count=static.get("price_oscillation_min_count", 5),
+            )
+    return provider_type, data_provider
+
+
+def record_profile(sweep, profile):
+    if profile.name:
+        sweep.meta["execution_profile"] = asdict(profile)
+        sweep.meta["slippage_bps"] = profile.slippage_rate * 10_000
+
+
 @provenance.finishes_run
 def run_pipeline(config_path, data_provider=None):
     """Run the full backtesting pipeline.
@@ -112,32 +142,11 @@ def run_pipeline(config_path, data_provider=None):
 
     context = build_context(config)
     if context["execution_profile"]:
-        profile = execution_profile(context["execution_profile"])
-        sweep.meta["execution_profile"] = asdict(profile)
-        sweep.meta["slippage_bps"] = profile.slippage_rate * 10_000
+        record_profile(sweep, execution_profile(context["execution_profile"]))
 
     # Fetch data
     print("\n--- Fetching Data ---")
-    provider_type = static.get("data_provider", "cr")  # a provider passed in is the one this names
-    if data_provider is None:
-        if provider_type == "bhavcopy":
-            data_provider = BhavcopyDataProvider()
-        elif provider_type == "nse_charting":
-            data_provider = NseChartingDataProvider()
-        elif provider_type == "nse_charting_repaired":
-            data_provider = NseChartingRepairedProvider()
-        else:
-            provider_type = "cr"
-            data_provider = CRDataProvider(
-                format="parquet",
-                timeout=static.get("cr_api_timeout", 600),
-                memory_mb=static.get("cr_api_memory_mb", 16384),
-                threads=static.get("cr_api_threads", 6),
-                disk_mb=static.get("cr_api_disk_mb", 40960),
-                spike_threshold=static.get("price_oscillation_spike", 2.0),
-                mild_threshold=static.get("price_oscillation_mild", 1.3),
-                min_mild_count=static.get("price_oscillation_min_count", 5),
-            )
+    provider_type, data_provider = resolve_provider(static, data_provider)
 
     sweep.provenance = provenance.Run(sections(config), type(data_provider).__name__)
 
@@ -253,11 +262,7 @@ def run_pipeline(config_path, data_provider=None):
                                             day["invested_value"] + day["margin_available"])
 
                     if benchmark is not None and br.equity_curve:
-                        points = [e for e, _ in br.equity_curve]
-                        values, meta = benchmark.read(points, start_margin)
-                        sweep.meta["benchmark"] = {**meta, "risk_free_rate": br.strategy["risk_free_rate"]}
-                        if values is not None:
-                            br.set_benchmark_values(points, values)
+                        benchmark.attach(sweep, br)
 
                     for t in trade_log:
                         total_charges = t.get("entry_charges", 0) + t.get("sell_charges", 0)
