@@ -72,15 +72,15 @@ def test_trade_pnl_adds_up_to_the_simulators_cash(run):
     assert net == pytest.approx(run.sim.cash - run.start, abs=0.005 * len(run.trades) + 0.01)
 
 
-def test_trade_pnl_is_the_curve_less_the_end_of_run_sell_costs(run):
-    """The curve's last point is the mark-to-market value before the end-of-run close, so it holds none of
-    that close's sell charges and sell slippage; the trades closed there do."""
+def test_the_final_value_is_the_start_plus_every_trades_pnl(run):
+    """The end-of-run close's sell charges and slippage are in the curve's last point, as in its trades."""
     end_sell_costs = sum(t["sell_charges"] + t["quantity"] * t["exit_price"] * run.sim.rate
                          for t in run.sim.trade_log if t["exit_reason"] == "end_of_sim")
-    assert end_sell_costs > 0
-    net = sum(t["net_pnl"] for t in run.trades)
+    assert end_sell_costs > 1
     final_value = run.result["summary"]["final_value"]
-    assert net == pytest.approx(final_value - run.start - end_sell_costs, abs=0.005 * len(run.trades) + 0.01)
+    assert final_value == run.result["equity_curve"][-1]["value"] == round(run.sim.cash, 2)
+    net = sum(t["net_pnl"] for t in run.trades)
+    assert net == pytest.approx(final_value - run.start, abs=0.005 * len(run.trades) + 0.01)
 
 
 def test_no_benchmark_is_written_without_a_benchmark_series(run, tmp_path):

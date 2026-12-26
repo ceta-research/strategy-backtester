@@ -131,6 +131,17 @@ def test_an_example_rule_gives_the_same_traced_result_twice(cfg, prices, market,
         assert t["rule"]["entry"]["rebalance_date"] <= t["entry_date"]
 
 
+@pytest.mark.parametrize("cfg,prices", [(NSE_RUN, nse_market), (US_RUN, us_market)], ids=["nse", "nyse"])
+def test_the_final_value_is_the_start_plus_every_trades_pnl(cfg, prices, market, run_rule):
+    market(prices())
+    got = detail(run_rule(cfg))
+    trades = got["trades"]
+    assert "end_of_sim" in {t["exit_reason"] for t in trades}
+    net = sum(t["net_pnl"] for t in trades)
+    assert got["summary"]["final_value"] == pytest.approx(
+        cfg["static"]["start_margin"] + net, abs=0.005 * len(trades) + 0.01)
+
+
 def test_the_momentum_example_switches_and_fills_at_the_next_open(market, run_rule):
     market(nse_market())
     result = run_rule(NSE_RUN)
