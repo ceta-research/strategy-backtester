@@ -25,12 +25,12 @@ One sweep with `disable_close_gt_ma: [false, true]`, so both arms share one pric
 
 ## Why the added orders never trade
 
-A close at its 5-day high is above its 3-day average unless the stock has no earlier bar or its last three closes are equal. The added orders are these two groups:
+A close at its 5-day high is above its 3-day average unless the stock has no earlier bar or its last three closes are equal. Each order buys at the open after its signal. The added orders are these two groups:
 
 | Added orders | Champion window | First run's window |
 |---|---:|---:|
-| On the stock's first bar in the data, such as a listing day | 96 | 110 |
-| After flat closes, nearly all in liquid ETFs such as LIQUIDBEES | 131 | 147 |
+| Signal on the stock's first bar in the data, such as a listing day | 96 | 110 |
+| Signal after flat closes, nearly all in liquid ETFs such as LIQUIDBEES | 131 | 147 |
 
 What the simulator did with each:
 
@@ -41,11 +41,11 @@ What the simulator did with each:
 | The cash left was under one order's size | 79 | 58 |
 | The stock was already held | 50 | 15 |
 
-This holds for the champion's 15 positions and its ranking, which puts a stock with too little history to rank last. Rank those first, as the engine did until 2026-10-09 (`ranking_nulls_last: [false]`), and 25 of the first-bar orders trade: CAGR goes from 22.18% to 22.64% and max drawdown from -26.93% to -27.69%.
+This holds for the champion's 15 positions and its ranking, which puts a stock with too little history to rank last. Rank those first, as the engine did until 2026-10-09 (`ranking_nulls_last: [false]`), and 25 of the orders from a first-bar signal trade: CAGR goes from 22.18% to 22.64% and max drawdown from -26.93% to -27.69%.
 
 ## Recommendation
 
-Keep the clause. Dropping it doesn't change this champion, and the clause is what stops a buy on a new listing's first bar when the ranking doesn't.
+Keep the clause. Dropping it doesn't change this champion, and when the ranking doesn't hold back a new listing, the clause is what stops its first bar from being a signal to buy at the next open.
 
 ## Reproduce
 
