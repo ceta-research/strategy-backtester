@@ -10,6 +10,9 @@ import json
 import os
 import sys
 import unittest
+from datetime import datetime
+
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -328,6 +331,18 @@ class TestNoBenchmark(unittest.TestCase):
         d = r.to_dict()
         self.assertIsNotNone(d["benchmark"]["cagr"])
         self.assertIsNotNone(d["comparison"]["tracking_error"])
+
+
+@pytest.mark.parametrize("opens_with_capital,first,months,years", [
+    (True, "2024-12-31", {"2025": {"1": 0.1}}, [2025]),
+    (True, "2025-01-01", {"2025": {"1": 0.1}}, [2025]),
+    (False, "2024-12-31", {"2024": {"12": 0.0}, "2025": {"1": 0.1}}, [2024, 2025])])
+def test_a_period_holding_only_the_opening_capital_is_left_out(opens_with_capital, first, months, years):
+    result = BacktestResult("test", {}, "PORTFOLIO", "NSE", 100, opens_with_capital=opens_with_capital)
+    for day, value in ((first, 100), ("2025-01-02", 105), ("2025-01-03", 110)):
+        result.add_equity_point(datetime.fromisoformat(day + "T00:00+00:00").timestamp(), value)
+    assert result._monthly_returns() == months
+    assert [y["year"] for y in result._yearly_returns()] == years
 
 
 def test_sweep_saves_the_same_json_to_new_folders_and_a_bare_filename(tmp_path, monkeypatch):

@@ -5,6 +5,7 @@ Guides for the engine and the research method, plus a record of past research. M
 ## Live: keep in step with the code
 - `ENGINE_STRATEGY_GUIDE.md` §2: adding a pipeline strategy (signal module, import line in `engine/signals/__init__.py`, YAML config).
 - `BACKTEST_GUIDE.md` covers standalone scripts, execution rules and the result schema. `tests/test_examples.py` checks command inputs across the guides and READMEs.
+- `STRATEGY_RULES.md`: how a `strategy_rule` document runs, how each signal is computed and what a trade's trace means.
 - `OPTIMIZATION_RUNBOOK.md`: the R0 to R4 round method.
 - `ENSEMBLE_GUIDE.md`: ensemble YAML schema, weighting and rebalancing math.
 - `LEADERBOARD.md`: the banner at the top holds the current figures, the 2026-10-09 re-run under the ranking fix, with its data in `leaderboard_rerun_2026-10-09.tsv`. Its 2026-10-10 and 10-11 notes add that rows 1 and 8 are one config (16 distinct, not 17) and the re-runs on repaired data in `studies/long_window/`. Before regenerating the file, read the `rebuild_leaderboard.py` gotcha in `scripts/CLAUDE.md`.

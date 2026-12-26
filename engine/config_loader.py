@@ -15,6 +15,7 @@ from engine.config_sweep import create_config_iterator
 from engine.execution import DEFAULT_SLIPPAGE_RATE, execution_profile
 
 SWEEP_SECTIONS = ("scanner", "entry", "exit", "simulation")
+DEFAULT_START_MARGIN = 1_000_000
 
 # Static keys a config may carry that no engine code reads, each with the value it holds: older configs and
 # the platform's form still send data_granularity. engine/hosted.py accepts them, and the champion test lets
@@ -34,6 +35,7 @@ EXIT_FILLS = (NEXT_OPEN, "close")
 # A symbol and an exchange code as configs name them: no quote or semicolon, so either is safe inside SQL.
 SYMBOL = r"[A-Z0-9][A-Z0-9&+.-]{0,19}"
 EXCHANGE = r"[A-Z0-9]{1,10}"
+_PARAM_NAME = re.compile(r"[a-z_][a-z0-9_]{0,63}")
 
 # static.benchmark: "" for none, INDEX:<symbol> for an fmp index (engine/benchmark.py resolves it as ^<symbol> or
 # <symbol>), or <exchange>:<symbol> for a symbol the run's data provider holds.
@@ -50,6 +52,11 @@ class ConfigError(ValueError):
         self.field, self.want = field, want
 
 
+def param_name(key):
+    """A plain param name or a stand-in, so a refusal never repeats input."""
+    return key if isinstance(key, str) and _PARAM_NAME.fullmatch(key) else "<unknown key>"
+
+
 def is_number(value):
     """A finite int or float, not a bool."""
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
@@ -63,6 +70,20 @@ def benchmark_ref(value):
     if not found:
         raise ConfigError("static.benchmark", BENCHMARK_WANT)
     return found.group(1), found.group(2)
+
+
+def static_profile(static):
+    """The execution profile a static section names, or a ConfigError."""
+    try:
+        return execution_profile(static.get("execution_profile", ""),
+                                 slippage_rate=static.get("slippage_rate", DEFAULT_SLIPPAGE_RATE))
+    except ValueError as exc:
+        raise ConfigError("static.execution_profile", str(exc)) from exc
+
+
+def check_window(start, end):
+    if start >= end:
+        raise ConfigError("static.start_epoch", "an epoch before static.end_epoch")
 
 
 def read_config(path: str):
@@ -277,14 +298,11 @@ def _build_simulation_config(sim: dict, exits_first: bool = False) -> dict:
 
 def _build_static_config(static: dict) -> dict:
     name = static.get("execution_profile", "")
-    try:
-        profile = execution_profile(name, slippage_rate=static.get("slippage_rate", DEFAULT_SLIPPAGE_RATE))
-    except ValueError as exc:
-        raise ConfigError("static.execution_profile", str(exc)) from exc
+    profile = static_profile(static)
     if name and "slippage_rate" in static and static["slippage_rate"] != profile.slippage_rate:
         raise ConfigError("static.slippage_rate", "omit this override when using a named execution profile")
     return {
-        "start_margin": static.get("start_margin", 1000000),
+        "start_margin": static.get("start_margin", DEFAULT_START_MARGIN),
         "start_epoch": static.get("start_epoch", 1577836800),
         "end_epoch": static.get("end_epoch", 1735689600),
         "prefetch_days": static.get("prefetch_days", 400),
@@ -321,8 +339,7 @@ def validate_config(config: dict) -> None:
             raise ValueError(f"Missing config section: {section}")
 
     static = config["static_config"]
-    if static["start_epoch"] >= static["end_epoch"]:
-        raise ConfigError("static.start_epoch", "an epoch before static.end_epoch")
+    check_window(static["start_epoch"], static["end_epoch"])
     lag = static.get("fundamentals_lag_days", FUNDAMENTALS_LAG_DAYS)
     if not is_number(lag) or lag < MIN_FUNDAMENTALS_LAG_DAYS:
         raise ConfigError("static.fundamentals_lag_days", f"a number of days, at least {MIN_FUNDAMENTALS_LAG_DAYS}")

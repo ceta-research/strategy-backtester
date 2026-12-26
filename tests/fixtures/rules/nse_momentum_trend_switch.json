@@ -1,0 +1,58 @@
+{
+  "format": "strategy_rule",
+  "schema_version": 1,
+  "name": "NSE momentum with a trend switch",
+  "description": "Holds the top momentum names while the 50-day average of NIFTYBEES is above its 200-day average, and gold plus cash otherwise.",
+  "parameters": {
+    "lookback_days": {"type": "integer", "default": 126, "minimum": 20, "maximum": 252, "description": "Momentum window in trading days."},
+    "top_n": {"type": "integer", "default": 10, "minimum": 1, "maximum": 30},
+    "min_turnover": {"type": "number", "default": 50000000, "minimum": 0, "maximum": 10000000000}
+  },
+  "universe": {
+    "exchange": "NSE",
+    "filters": [
+      {"compare": {"left": {"signal": "avg_turnover"}, "op": "gte", "right": {"param": "min_turnover"}}},
+      {"compare": {"left": {"signal": "price"}, "op": "gt", "right": {"value": 20}}}
+    ]
+  },
+  "signals": {
+    "price": {"indicator": "close"},
+    "avg_turnover": {"indicator": "average_turnover", "lookback": 63},
+    "momentum": {"indicator": "total_return", "lookback": {"param": "lookback_days"}},
+    "trend_fast": {"indicator": "sma", "lookback": 50},
+    "trend_slow": {"indicator": "sma", "lookback": 200}
+  },
+  "allocation": {
+    "if": {
+      "id": "market_trend",
+      "condition": {
+        "compare": {
+          "left": {"signal": "trend_fast", "symbol": "NIFTYBEES"},
+          "op": "gt",
+          "right": {"signal": "trend_slow", "symbol": "NIFTYBEES"}
+        }
+      },
+      "then": {
+        "select": {
+          "id": "top_momentum",
+          "rank_by": "momentum",
+          "order": "descending",
+          "count": {"param": "top_n"},
+          "weighting": "equal"
+        }
+      },
+      "else": {
+        "weight": {
+          "id": "defensive",
+          "method": "fixed",
+          "children": [
+            {"asset": {"id": "gold", "symbol": "GOLDBEES"}},
+            {"cash": {"id": "cash"}}
+          ],
+          "weights": [0.6, 0.4]
+        }
+      }
+    }
+  },
+  "rebalance": {"frequency": "monthly", "on": "last_trading_day", "execution": "next_open"}
+}

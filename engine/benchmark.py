@@ -100,11 +100,11 @@ def _query(sql):
     return _frame(raw)
 
 
-def sessions(counts):
+def sessions(counts, centered=True):
     """The sorted epochs of a provider's sessions, from its per-day row counts (columns epoch, n)."""
     if counts.is_empty():
         return []
-    usual = pl.col("n").cast(pl.Float64).rolling_median(SESSION_WINDOW, center=True, min_samples=1)
+    usual = pl.col("n").cast(pl.Float64).rolling_median(SESSION_WINDOW, center=centered, min_samples=1)
     return (counts.sort("epoch").with_columns(usual.alias("usual"))
                   .filter(pl.col("n") >= SESSION_SHARE * pl.col("usual"))["epoch"].to_list())
 
@@ -129,10 +129,10 @@ def calendar_sessions(exchange, lo, hi, provider="cr"):
     return cal.trading_day_epochs(lo, hi, clock_shift=CLOCK[provider])
 
 
-def fetch_sessions(provider, exchange, lo, hi):
+def fetch_sessions(provider, exchange, lo, hi, centered=True):
     """The provider's session epochs from lo to hi, in its clock. fmp stamps some cr days a few minutes before
     their midnight; they count on their own day. Drops dates the shared calendar marks closed when the
-    calendar covers that year."""
+    calendar covers that year. centered=False judges each day by the days before it alone."""
     if provider == "cr" and exchange in CRDataProvider.US_EXCHANGES:
         exchanges = ", ".join(f"'{e}'" for e in _us_profile_exchanges(exchange))
         sql = CR_US_CALENDAR_SQL.format(exchanges=exchanges, lo=lo - DAY, hi=hi + DAY)
@@ -143,7 +143,7 @@ def fetch_sessions(provider, exchange, lo, hi):
     if provider == "cr" and not counts.is_empty():
         counts = (counts.with_columns(midnight(pl.col("epoch")).alias("epoch"))
                         .group_by("epoch", maintain_order=True).agg(pl.col("n").sum()))
-    found = [e for e in sessions(counts) if lo <= e <= hi]
+    found = [e for e in sessions(counts, centered) if lo <= e <= hi]
     cal = try_get_calendar(exchange)
     if cal is None:
         return found
@@ -319,3 +319,11 @@ class Benchmark:
         meta["base_date"] = None if got.base_epoch is None else _epoch_to_date_str(got.base_epoch - self.clock)
         meta["filled_sessions"], meta["reason"] = got.filled, got.reason
         return got.values, meta
+
+    def attach(self, sweep, result):
+        """Read the benchmark at the result's points and record its coverage on the sweep."""
+        points = [e for e, _ in result.equity_curve]
+        values, meta = self.read(points, sweep.meta["capital"])
+        sweep.meta["benchmark"] = {**meta, "risk_free_rate": result.strategy["risk_free_rate"]}
+        if values is not None:
+            result.set_benchmark_values(points, values)
