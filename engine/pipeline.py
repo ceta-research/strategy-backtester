@@ -29,6 +29,7 @@ from engine.config_loader import (
     get_exit_config_iterator,
     get_simulation_config_iterator,
 )
+from engine.constants import SECONDS_IN_ONE_DAY
 from engine.data_provider import resolve_provider
 from engine import run_checks, simulator
 from engine.benchmark import Benchmark
@@ -123,6 +124,10 @@ def run_pipeline(config_path, data_provider=None):
         end_epoch=static["end_epoch"],
         prefetch_days=static["prefetch_days"],
     )
+    if not df_tick_data.is_empty():
+        start = static["start_epoch"] - static["prefetch_days"] * SECONDS_IN_ONE_DAY
+        df_tick_data = run_checks.keep_sessions(df_tick_data, provider_type, data_provider, symbols, start,
+                                                static["end_epoch"])
     if df_tick_data.is_empty():
         return sweep.stop("no price data for the config's instruments and dates")
 

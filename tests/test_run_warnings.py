@@ -540,6 +540,7 @@ def test_prices_without_a_column_are_a_fetch_error(provider, lost, monkeypatch):
     prices = pl.DataFrame({"symbol": ["A.NS" if provider is CRDataProvider else "A"] * 2, "date_epoch": [day, day + 86400],
                            **{c: [10.0, 10.0] for c in ("open", "high", "low", "close", "average_price", "volume")}})
     splits = pl.DataFrame({"symbol": ["B"], "ex_epoch": [1577836800], "ex_date": ["2020-01-01"], "num": [2.0], "den": [1.0]})
+    monkeypatch.setenv("CR_API_KEY", "test-only")
     source = provider(format="parquet") if provider is CRDataProvider else provider()
 
     def fetch(df):
