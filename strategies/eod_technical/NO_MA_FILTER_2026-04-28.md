@@ -41,11 +41,17 @@ What the simulator did with each:
 | The cash left was under one order's size | 79 | 58 |
 | The stock was already held | 50 | 15 |
 
-This holds for the champion's 15 positions and its ranking, which puts a stock with too little history to rank last. Rank those first, as the engine did until 2026-10-09 (`ranking_nulls_last: [false]`), and 25 of the orders from a first-bar signal trade: CAGR goes from 22.18% to 22.64% and max drawdown from -26.93% to -27.69%.
+This holds for the champion's 15 positions and its ranking, which puts a stock with too little history to rank last. Rank those first, as the engine did until 2026-10-09 (`ranking_nulls_last: [false]`), and some of the orders from a first-bar signal trade. The effect then changes sign between the windows:
+
+| With `ranking_nulls_last: [false]` | Champion window | First run's window |
+|---|---:|---:|
+| First-bar orders that trade, clause off | 25 | 28 |
+| CAGR, clause on, then off | 22.18%, 22.64% | 17.28%, 16.19% |
+| Max drawdown, clause on, then off | -26.93%, -27.69% | -26.43%, -27.12% |
 
 ## Recommendation
 
-Keep the clause. Dropping it doesn't change this champion, and when the ranking doesn't hold back a new listing, the clause is what stops its first bar from being a signal to buy at the next open.
+Keep the clause. Dropping it doesn't change this champion, and neither ranking shows a gain in both windows. When the ranking doesn't hold back a new listing, the clause is what stops its first bar from being a signal to buy at the next open.
 
 ## Reproduce
 
