@@ -48,11 +48,6 @@ def warn(code, count=1):
         warnings[code] = warnings.get(code, 0) + int(count)
 
 
-def current_warnings():
-    """Warnings to keep if a fetch fails before the pipeline can return its sweep."""
-    return _current.warning_list() if _current is not None else []
-
-
 def engine(root=ROOT):
     """The engine commit: HEAD when root is the top of a git checkout, else the image's ENGINE_SHA stamp."""
     try:
@@ -271,11 +266,15 @@ def outputs(result):
 
 
 def finishes_run(pipeline):
-    """Decorate a pipeline function: the run it started ends when it returns, stops early or raises."""
+    """Decorate a pipeline function: the run it started ends when it returns, stops early or raises.
+    An error it raises carries the run's warnings as run_warnings, since there is no sweep to hold them."""
     @functools.wraps(pipeline)
     def run(*args, **kwargs):
         try:
             return pipeline(*args, **kwargs)
+        except Exception as e:
+            e.run_warnings = _current.warning_list() if _current is not None else []
+            raise
         finally:
             if _current is not None:
                 _current.finish()

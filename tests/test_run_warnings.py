@@ -14,12 +14,13 @@ import requests
 
 from engine import errors
 from engine.data_provider import CRDataProvider, NseChartingDataProvider
-from engine.signals import base, factor_composite, low_pe, trending_value
+from engine.signals import base, factor_composite
 from lib import cr_client, provenance
 from lib.cr_client import CetaResearch, CetaResearchError
 from tests.api_stub import parquet_bytes, stub_queries
-from tests.test_hosted import (last_stderr_line, low_pe_on_synthetic_data, run_main, stub_data,  # noqa: F401
-                               stub_http, synthetic_config)
+from tests.test_cr_client_tier_clamp import FakeResponse as Reply
+from tests.test_hosted import (FUNDAMENTALS_FETCHES, fail_queries, last_stderr_line,  # noqa: F401
+                               low_pe_on_synthetic_data, run_main, stub_data, stub_http, synthetic_config)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -115,15 +116,6 @@ def test_a_failing_warning_hook_never_fails_the_query(monkeypatch, current):
 
 
 # --- the client ----------------------------------------------------------------------------------
-
-class Reply:
-    def __init__(self, status=200, body=None, headers=None):
-        self.status_code, self._body, self.headers = status, body or {}, headers or {}
-        self.text = json.dumps(self._body)
-
-    def json(self):
-        return self._body
-
 
 class Clock:
     """time as the client sees it: sleeps and slow requests move it, nothing waits."""
@@ -325,11 +317,7 @@ def test_a_provider_that_cant_read_prices_raises_a_fetch_error(provider, answer,
         source.fetch_ohlcv(["NSE"], None, 1577836800, 1582934400, 0)
 
 
-FUNDAMENTALS = [low_pe.fetch_pe_fundamentals, trending_value.fetch_quality_growth_data,
-                factor_composite.fetch_fundamentals]
-
-
-@pytest.mark.parametrize("fetch", FUNDAMENTALS)
+@pytest.mark.parametrize("fetch", FUNDAMENTALS_FETCHES)
 @pytest.mark.parametrize("data", [b"", parquet_bytes(pl.DataFrame(schema={"symbol": pl.Utf8}))], ids=["bytes", "rows"])
 def test_fundamentals_with_no_rows_are_a_fetch_error(fetch, data, monkeypatch):
     stub_queries(monkeypatch, lambda sql, format: data)
@@ -337,21 +325,15 @@ def test_fundamentals_with_no_rows_are_a_fetch_error(fetch, data, monkeypatch):
         fetch(["NSE"])
 
 
-@pytest.mark.parametrize("fetch", FUNDAMENTALS)
+@pytest.mark.parametrize("fetch", FUNDAMENTALS_FETCHES)
 def test_fundamentals_with_other_columns_are_a_fetch_error(fetch, monkeypatch):
     stub_queries(monkeypatch, lambda sql, format: parquet_bytes(pl.DataFrame({"other": [1]})))
     with pytest.raises(errors.DataFetchError, match=r"^the fundamentals query failed \("):
         fetch(["NSE"])
 
 
-def prices_fail(monkeypatch):
-    def answers(sql, format):
-        raise CetaResearchError("Submit failed (403): forbidden")
-    stub_queries(monkeypatch, answers)
-
-
 def test_a_hosted_run_that_cant_read_prices_ends_with_the_error_name(tmp_path, monkeypatch, capsys):
-    prices_fail(monkeypatch)
+    fail_queries(monkeypatch)
     code, out = run_main(tmp_path, monkeypatch, synthetic_config())
     assert code == 1 and not out.exists()
     assert last_stderr_line(capsys) == ("DataFetchError: the price query failed "
@@ -369,7 +351,7 @@ def test_a_failed_price_read_still_prints_the_runs_warnings(tmp_path, monkeypatc
 
 
 def test_a_local_run_that_cant_read_prices_still_raises(tmp_path, monkeypatch):
-    prices_fail(monkeypatch)
+    fail_queries(monkeypatch)
     with pytest.raises(errors.DataFetchError):
         run_main(tmp_path, monkeypatch, synthetic_config(), is_hosted=False)
 

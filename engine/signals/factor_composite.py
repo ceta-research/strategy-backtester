@@ -18,7 +18,6 @@ Based on:
 - Barroso & Santa-Clara "Momentum Has Its Moments" (vol scaling)
 """
 
-import io
 import time
 from datetime import datetime, timezone
 
@@ -28,6 +27,7 @@ from engine.config_loader import (
     get_entry_config_iterator,
     get_exit_config_iterator,
 )
+from engine.data_provider import _frame
 from engine.errors import DataFetchError, reading
 from engine.signals.base import (
     exit_fill_param, fill_opens, fundamentals_lag, hold_to_rebalance, register_strategy, run_scanner,
@@ -128,7 +128,7 @@ def query_fundamentals(sql: str) -> pl.DataFrame:
         sql, timeout=600, limit=5000000, format="parquet",
         verbose=True, memory_mb=16384, threads=6,
     )
-    df = pl.read_parquet(io.BytesIO(data)) if data else pl.DataFrame()
+    df = _frame(data)
     if df.is_empty():
         raise DataFetchError("the fundamentals query returned no rows")
     return df

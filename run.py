@@ -101,7 +101,7 @@ def main():
         except DataFetchError as e:
             if not is_hosted:
                 raise
-            fail("DataFetchError", e, 1, e.warnings)
+            fail("DataFetchError", e, 1, e.run_warnings)
 
     if not sweep.configs:
         if is_hosted:

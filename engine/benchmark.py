@@ -19,7 +19,6 @@ result reaches its user as is (lib/provenance.py), and a run never fails for its
 """
 
 import bisect
-import io
 import itertools
 import re
 from datetime import datetime, timezone
@@ -31,7 +30,7 @@ from engine import charting_repairs
 from engine.calendar import PROVIDER_CLOCK_SHIFT, default_registry, try_get_calendar
 from engine.config_loader import benchmark_ref
 from engine.constants import SECONDS_IN_ONE_DAY as DAY
-from engine.data_provider import CRDataProvider, _epoch_to_date_str, midnight
+from engine.data_provider import CRDataProvider, _epoch_to_date_str, _frame, midnight
 from lib.cr_client import CetaResearch
 from lib.provenance import warn
 
@@ -98,7 +97,7 @@ def _priced(df):
 def _query(sql):
     raw = CetaResearch().query(sql, timeout=300, limit=1_000_000, verbose=False, memory_mb=4096, threads=2,
                                format="parquet")
-    return pl.read_parquet(io.BytesIO(raw)) if raw else pl.DataFrame()
+    return _frame(raw)
 
 
 def sessions(counts):
@@ -248,7 +247,7 @@ class Benchmark:
         self.info, self.bars, self.sessions = info, list(bars), list(session_epochs)
         self.clock, self.reason = clock, reason
         self._warned = False
-        if reason in (FETCH_FAILED, NO_DATA, UNKNOWN_CURRENCY) or (reason is None and not self.bars):
+        if reason in (FETCH_FAILED, NO_DATA, UNKNOWN_CURRENCY):
             self._warn_unreadable()
 
     def _warn_unreadable(self):
