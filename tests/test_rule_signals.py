@@ -51,6 +51,12 @@ def test_average_turnover_is_the_mean_of_price_times_volume():
     assert column(bars, "average_turnover", 2) == approx([None, (1100 + 2100) / 2, (2100 + 310) / 2])
 
 
+@pytest.mark.parametrize("gap", [None, float("nan")])
+def test_average_turnover_is_unknown_while_a_volume_is_missing(gap):
+    bars = closes("AAA", SERIES).with_columns(pl.Series("volume", [100.0, gap, 100.0, 100.0, 100.0]))
+    assert column(bars, "average_turnover", 2) == approx([None, None, None, 990.0, 1095.0])
+
+
 def test_rsi_at_its_ends():
     assert column(closes("AAA", [1.0, 2.0, 3.0, 4.0]), "rsi", 2) == approx([None, None, 100.0, 100.0])
     assert column(closes("AAA", [4.0, 3.0, 2.0, 1.0]), "rsi", 2) == approx([None, None, 0.0, 0.0])

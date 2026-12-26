@@ -63,7 +63,7 @@ def _indicator(indicator, n):
     if indicator == "total_return":
         return close / close.shift(n) - 1
     if indicator == "average_turnover":
-        return (pl.col("average_price") * pl.col("volume")).rolling_mean(n)
+        return (pl.col("average_price") * pl.col("volume")).fill_nan(None).rolling_mean(n)
     if indicator == "drawdown":
         return close / close.rolling_max(n) - 1
     if indicator == "rsi":
