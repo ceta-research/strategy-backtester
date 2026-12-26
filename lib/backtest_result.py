@@ -562,10 +562,12 @@ class SweepResult:
         return self
 
     def record_profile(self, profile):
-        """Note a named engine.execution profile and its slippage; an unnamed one changes nothing."""
+        """Note a run's slippage, and its engine.execution profile when that has a name. The default rate stays 5, not 5.0."""
         if profile.name:
             self.meta["execution_profile"] = asdict(profile)
-            self.meta["slippage_bps"] = profile.slippage_rate * 10_000
+        bps = round(profile.slippage_rate * 10_000, 6)
+        if profile.name or bps != self.meta["slippage_bps"]:
+            self.meta["slippage_bps"] = bps
 
     def add_config(self, params, result, values=None):
         """Add a completed config. result.compute() is called if needed.

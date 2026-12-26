@@ -187,7 +187,8 @@ sell = profile.fill("NSE", "SELL_SIDE", 110, buy.quantity)
 ```
 
 Omitting the profile keeps full fills, delivery charges on the reference
-value and the configured `static.slippage_rate` (5 bps by default).
+value and the configured `static.slippage_rate` (5 bps by default). The result's
+`slippage_bps` states the rate used.
 
 ### Integer Quantities
 

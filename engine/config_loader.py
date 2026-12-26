@@ -337,6 +337,9 @@ def validate_config(config: dict) -> None:
 
     static = config["static_config"]
     check_window(static["start_epoch"], static["end_epoch"])
+    rate = static.get("slippage_rate", DEFAULT_SLIPPAGE_RATE)
+    if not is_number(rate) or abs(rate) >= 1:
+        raise ConfigError("static.slippage_rate", "a fraction of the price below 1, such as 0.0005 for 5 bps")
     lag = static.get("fundamentals_lag_days", FUNDAMENTALS_LAG_DAYS)
     if not is_number(lag) or lag < MIN_FUNDAMENTALS_LAG_DAYS:
         raise ConfigError("static.fundamentals_lag_days", f"a number of days, at least {MIN_FUNDAMENTALS_LAG_DAYS}")

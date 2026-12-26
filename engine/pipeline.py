@@ -107,7 +107,8 @@ def run_pipeline(config_path, data_provider=None):
                         description=f"EOD {strategy_type} sweep")
 
     context = build_context(config)
-    sweep.record_profile(execution_profile(context["execution_profile"]))
+    sweep.record_profile(execution_profile(context["execution_profile"],
+                                           slippage_rate=context["slippage_rate"]))
 
     # Fetch data
     print("\n--- Fetching Data ---")

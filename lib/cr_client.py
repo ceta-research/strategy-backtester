@@ -33,10 +33,17 @@ import math
 import os
 import time
 import json
+from collections import deque
+
 import requests
 
 DEFAULT_BASE_URL = "https://api.cetaresearch.com/api/v1"
 DEFAULT_POLL_INTERVAL = 5.0  # seconds
+# A query, and then its file, is first checked this many seconds after the first check, then every 5 s. A key's calls
+# to one route share a limit a minute, and passing it costs a 60 s wait. So a client that has made QUICK_BELOW checks
+# on the route in the last minute, or has had a 429, checks every 5 s from the start. A long query alone makes 12.
+QUICK_CHECKS = (0.5, 1, 2, 3, 4, 5, 7.5, 10)
+QUICK_BELOW = 13
 DEFAULT_TIMEOUT = 300  # seconds
 REQUEST_TIMEOUT = (10, 120)  # connect, read
 MAX_WAIT = 120
@@ -69,15 +76,15 @@ class _Session(requests.Session):
         return super().request(method, url, **kwargs)
 
 
-def _wait_seconds(value, default):
-    """A server's requested wait, within 1 to MAX_WAIT; default when it isn't a number."""
+def _wait_seconds(value, default, most=MAX_WAIT):
+    """A server's requested wait, within 1 to most; default when it isn't a number."""
     if isinstance(value, bool):
         return default
     try:
         seconds = float(value)
     except (TypeError, ValueError, OverflowError):
         return default
-    return min(MAX_WAIT, max(1, seconds)) if math.isfinite(seconds) else default
+    return min(most, max(1, seconds)) if math.isfinite(seconds) else default
 
 
 def _sleep_within(wait, deadline):
@@ -151,6 +158,8 @@ class CetaResearch:
             "Content-Type": "application/json",
         })
         self._limits_cache = _UNSET
+        self._checks = {route: deque(maxlen=QUICK_BELOW) for route in ("poll", "download")}  # when each was made
+        self._limited = False  # whether a check got a 429
 
     # ------------------------------------------------------------------ #
     # SQL / Data Explorer API
@@ -319,6 +328,31 @@ class CetaResearch:
             return None, resp.status_code
         return resp, None
 
+    def _check(self, route, url, remaining, retry=False):
+        """_get_within for a check of a query or its file, counted for _first_checks."""
+        self._checks[route].append(time.monotonic())
+        resp, error = self._get_within(url, remaining, retry)
+        self._limited |= resp is not None and resp.status_code == 429
+        return resp, error
+
+    def _first_checks(self, route, url, deadline, unfinished):
+        """The last answer of the quick checks, for the caller's loop to start from: the first that isn't an
+        unfinished body, or the one after 10 s. A client with no quick checks to spare makes one check."""
+        start = time.monotonic()
+        recent = self._checks[route]
+        spare = not self._limited and (len(recent) < QUICK_BELOW or start - recent[0] >= 60)
+        resp, error = self._check(route, url, deadline - start)
+        for after in QUICK_CHECKS if spare else ():
+            if error or resp.status_code != 200 or not unfinished(resp.json()):
+                break
+            wait = start + after - time.monotonic()
+            if wait > 0:
+                _sleep_within(wait, deadline)
+                if (remaining := deadline - time.monotonic()) <= 0:
+                    break
+                resp, error = self._check(route, url, remaining)
+        return resp, error
+
     def _poll(self, task_id, timeout=300, verbose=False):
         """Poll task status until completion or timeout."""
         deadline = time.monotonic() + timeout + 30  # extra buffer for poll overhead
@@ -326,8 +360,10 @@ class CetaResearch:
         backoff = DEFAULT_POLL_INTERVAL
         failures = 0
         retry = False
-        while (remaining := deadline - time.monotonic()) > 0:
-            resp, error = self._get_within(url, remaining, retry)
+        answer = self._first_checks("poll", url, deadline, lambda task: task.get("status") not in TERMINAL_STATUSES)
+        while answer or (remaining := deadline - time.monotonic()) > 0:
+            resp, error = answer or self._check("poll", url, remaining, retry)
+            answer = None
             if error:
                 failures += 1
                 if failures >= 5:
@@ -379,7 +415,7 @@ class CetaResearch:
         resp = self._fetch_with_retry(url, format)
         return self._parse_response(resp, format)
 
-    def _fetch_with_retry(self, url, format, max_retries=20, initial_wait=2):
+    def _fetch_with_retry(self, url, format, max_retries=21, initial_wait=2):
         """Get presigned URL from server, then download the file from R2.
 
         The server returns JSON with either:
@@ -389,12 +425,16 @@ class CetaResearch:
         deadline = time.monotonic() + DOWNLOAD_BUDGET
         wait_time = initial_wait
         retry = False
+        # The server asks for 5 s whatever is left to do. A longer wait it asks for is kept.
+        answer = self._first_checks("download", url, deadline, lambda body: body.get("available") is False
+                                    and _wait_seconds(body.get("retryAfter"), 0) <= DEFAULT_POLL_INTERVAL)
         for attempt in range(max_retries):
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            if not answer and remaining <= 0:
                 break
-            resp, error = self._get_within(url, remaining, retry)
-            retry = error is not None
+            resp, error = answer or self._check("download", url, remaining, retry)
+            answer = None
+            retry = error is not None or resp.status_code == 429
             if error:
                 if attempt == max_retries - 1:
                     raise CetaResearchError(f"Download failed ({error}) after {max_retries} attempts")
@@ -402,6 +442,14 @@ class CetaResearch:
                 print(f"  Download error {error}, retrying in {wait}s (attempt {attempt+1}/{max_retries})...")
                 _sleep_within(wait, deadline)
                 continue
+            if retry:
+                # At least 5 s, so short waits can't use up the attempts before a slow file is there. A wait too long
+                # to sit out, such as a daily cap's, raises what the server said, below.
+                wait = max(DEFAULT_POLL_INTERVAL, _wait_seconds(resp.headers.get("Retry-After"), 60, math.inf))
+                if attempt < max_retries - 1 and wait <= MAX_WAIT and wait < deadline - time.monotonic():
+                    print(f"  Rate limited on download, waiting {wait}s (attempt {attempt+1}/{max_retries})...")
+                    time.sleep(wait)
+                    continue
             if resp.status_code != 200:
                 raise CetaResearchError(f"Download failed ({resp.status_code}): {resp.text[:500]}")
 

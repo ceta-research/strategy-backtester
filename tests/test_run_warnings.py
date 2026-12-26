@@ -5,6 +5,7 @@ and the price checks' in test_run_checks.py.
 """
 
 import json
+import math
 import os
 import re
 
@@ -145,6 +146,8 @@ class Server:
     def request(self, session, method, url, **kwargs):
         self.calls.append((method.upper(), url, kwargs.get("timeout")))
         reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        if callable(reply):  # an answer that depends on the clock
+            reply = reply()
         if isinstance(reply, Exception):
             timeout = kwargs["timeout"]
             self.clock.now += sum(timeout) if isinstance(timeout, tuple) else timeout
@@ -227,12 +230,161 @@ def test_an_answered_poll_starts_the_count_of_failures_again(answer, serve):
     assert len(server.calls) == 10
 
 
-@pytest.mark.parametrize("reply", [Reply(429, headers={"Retry-After": "100"}), TIMED_OUT, Reply(200, {"status": "running"})])
-def test_a_poll_never_runs_past_its_deadline(reply, serve):
-    client, _, clock = serve(reply)
+@pytest.mark.parametrize("replies", [
+    [Reply(429, headers={"Retry-After": "100"})], [TIMED_OUT], [Reply(200, {"status": "running"})],
+    [Reply(200, {"status": "running"}), TIMED_OUT]])
+def test_a_poll_never_runs_past_its_deadline(replies, serve):
+    client, _, clock = serve(*replies)
     start = clock.now
     assert client._poll("t1", timeout=60)["status"] == "poll_timeout"
     assert clock.now - start <= 60 + 30 + 1e-6
+
+
+RUNNING = Reply(200, {"status": "running"})
+FAILED_WAIT = 2 * cr_client.DEFAULT_POLL_INTERVAL
+
+
+KEY_LIMIT = 60  # a key's calls to one route in a minute, by default
+
+
+def polled(client, clock, done_at, latency=0):
+    """The seconds after the submit at which each check of a query that finishes at done_at was answered."""
+    start, answered = clock.now, []
+
+    def answer():
+        clock.now += latency
+        answered.append(clock.now - start)
+        return DONE if answered[-1] >= done_at else RUNNING
+    client.session.get = lambda url, timeout: answer()
+    assert client._poll("t1", timeout=900)["status"] == "completed"
+    return answered
+
+
+@pytest.mark.parametrize("latency", [0, 0.1, 0.4])
+@pytest.mark.parametrize("done_at,within", [(0.3, 1), (0.9, 1), (1.9, 1), (2.5, 1), (4.4, 1), (4.9, 1), (7, 2.5)])
+def test_a_finished_query_is_collected_soon(done_at, within, latency, serve):
+    client, _, clock = serve(DONE)
+    assert polled(client, clock, done_at, latency)[-1] <= done_at + within + latency
+
+
+@pytest.mark.parametrize("done_at", [0.3, 1.9, 4.4, 5.5, 8, 15])
+def test_no_query_in_a_row_is_collected_later_than_a_check_every_5_seconds_would(done_at, serve):
+    client, _, clock = serve(DONE)
+    assert max(polled(client, clock, done_at)[-1] for _ in range(20)) <= math.ceil(done_at / 5) * 5
+
+
+def test_a_long_query_soon_polls_every_five_seconds(serve):
+    client, _, clock = serve(DONE)
+    checks = polled(client, clock, 600)
+    assert checks == [0, 0.5, 1, 2, 3, 4, 5, 7.5, *range(10, 601, 5)]
+    assert 3 * busiest_minute(checks) <= KEY_LIMIT
+
+
+def test_the_quick_checks_come_back_after_a_minute(serve):
+    client, _, clock = serve(DONE)
+    assert [polled(client, clock, 90)[1] for _ in range(4)] == [0.5] * 4
+
+
+def test_quick_checks_come_at_fixed_times_however_long_a_request_takes(serve):
+    client, _, clock = serve(DONE)
+    assert polled(client, clock, 4.3, latency=0.4) == pytest.approx([0.4, 0.9, 1.4, 2.4, 3.4, 4.4])
+    client, _, clock = serve(DONE)
+    assert polled(client, clock, 4.6, latency=0.7) == pytest.approx([0.7, 1.7, 2.7, 3.7, 4.7])  # the 0.5 s one is late
+
+
+def test_a_query_right_after_one_that_took_a_minute_gets_no_quick_checks(serve):
+    """Of the first one's 19 checks, 13 fall in its last 55 s."""
+    client, _, clock = serve(DONE)
+    assert len(polled(client, clock, 60)) == 19
+    assert polled(client, clock, 1) == [0, 5]
+
+
+def test_a_client_that_was_rate_limited_keeps_the_pace_of_a_wait_after_each_answer(serve):
+    """Three of them, running short queries in a row side by side on one key, stay under its limit."""
+    client, _, clock = serve(Reply(429), DONE)
+    client._poll("t1")
+    times = []
+    for _ in range(30):
+        start = clock.now
+        times += [start + t for t in polled(client, clock, 1.9, latency=0.4)]
+        clock.now += 0.5  # the submit and the file itself
+    assert times[1] - times[0] == pytest.approx(5.4) and 3 * busiest_minute(times) <= KEY_LIMIT
+
+
+def test_each_route_has_its_own_count_of_checks(serve, file_ok):
+    client, _, clock = serve(DONE)
+    for _ in range(cr_client.QUICK_BELOW):
+        client._poll("t1")
+    assert polled(client, clock, 1)[1] == 5
+    replies, clock.slept = iter([PREPARING, LINK]), []
+    client.session.get = lambda url, timeout: next(replies)
+    client._fetch_with_retry("https://example.invalid/x", "parquet")
+    assert clock.slept == [0.5]
+
+
+@pytest.mark.parametrize("route", ["poll", "download"])
+def test_a_client_that_was_rate_limited_makes_no_more_quick_checks_on_either_route(route, serve, file_ok):
+    client, _, clock = serve(Reply(429), DONE if route == "poll" else LINK)
+    client._poll("t1") if route == "poll" else client._fetch_with_retry("https://example.invalid/x", "parquet")
+    clock.now += 3600
+    assert polled(client, clock, 12) == [0, 5, 10, 15]
+    client.session.get = lambda url, timeout: next(replies)
+    replies, clock.slept = iter([PREPARING, LINK]), []
+    client._fetch_with_retry("https://example.invalid/x", "parquet")
+    assert clock.slept == [5]
+
+
+def busiest_minute(times):
+    return max(sum(start <= t < start + 60 for t in times) for start in times)
+
+
+@pytest.mark.parametrize("done_at,stored_after", [(0.1, 0), (0.1, 0.1), (0.9, 0), (0.9, 1.9), (1.9, 0), (4.4, 1.9), (0, 1.9)])
+def test_many_short_queries_in_a_row_stay_under_the_keys_limit(done_at, stored_after, serve, file_ok):
+    client, _, clock = serve(DONE)
+    calls = {"poll": [], "download": []}
+    for _ in range(60):
+        for route, ready_at, yes, no in (("poll", done_at, DONE, RUNNING), ("download", stored_after, LINK, PREPARING)):
+            start = clock.now
+
+            def answer(url, timeout):
+                calls[route].append(clock.now)
+                return yes if clock.now - start >= ready_at else no
+            client.session.get = answer
+            client._poll("t1") if route == "poll" else client._fetch_with_retry("https://example.invalid/x", "parquet")
+        clock.now += 0.5  # the submit and the file itself
+    assert max(map(busiest_minute, calls.values())) <= KEY_LIMIT
+
+
+def test_a_rate_limit_ends_the_quick_checks_and_slows_the_later_ones(serve):
+    client, _, clock = serve(RUNNING, Reply(429, headers={"Retry-After": "1"}), RUNNING, Reply(503), RUNNING, DONE)
+    assert client._poll("t1", timeout=600)["status"] == "completed"
+    assert clock.slept == [0.5, 1, 10, 20, 10]
+
+
+def test_repeated_rate_limits_slow_the_checks_to_30_seconds_at_most(serve):
+    limited = Reply(429, headers={"Retry-After": "1"})
+    client, _, clock = serve(limited, RUNNING, limited, RUNNING, limited, RUNNING, limited, RUNNING, DONE)
+    assert client._poll("t1", timeout=600)["status"] == "completed"
+    assert clock.slept == [1, 10, 1, 20, 1, 30, 1, 30]
+
+
+@pytest.mark.parametrize("failure", [Reply(503), TIMED_OUT, RESET])
+def test_a_failed_check_waits_as_long_as_ever(failure, serve):
+    client, _, clock = serve(RUNNING, failure, RUNNING, RUNNING, DONE)
+    assert client._poll("t1", timeout=900)["status"] == "completed"
+    assert clock.slept == [0.5, FAILED_WAIT, 5, 5]
+
+
+def test_five_failed_checks_take_as_long_as_ever_to_end_a_poll(serve, current):
+    client, server, clock = serve(Reply(503), TIMED_OUT, RESET, Reply(500))
+    with pytest.raises(CetaResearchError):
+        client._poll("t1", timeout=3000)
+    assert len(server.calls) == 5 and clock.slept == [FAILED_WAIT] * 4 and codes(current) == {"api_retried": 4}
+
+
+def test_a_query_done_at_the_first_check_never_sleeps(serve):
+    client, _, clock = serve(DONE)
+    assert client._poll("t1", timeout=600)["status"] == "completed" and clock.slept == []
 
 
 def test_an_answer_that_lands_as_the_time_runs_out_is_kept(serve, monkeypatch, file_ok):
@@ -269,16 +421,97 @@ def test_a_download_link_retries_and_counts_it(failure, serve, current, file_ok)
 def test_waiting_for_a_file_being_prepared_is_no_retry(serve, current, file_ok):
     client, _, clock = serve(PREPARING, Reply(200, {"available": False, "retryAfter": 99999}), LINK)
     assert client._fetch_with_retry("https://example.invalid/x", "json") is file_ok
-    assert clock.slept == [5, cr_client.MAX_WAIT] and codes(current) == {}
+    assert clock.slept == [0.5, cr_client.MAX_WAIT] and codes(current) == {}
 
 
-@pytest.mark.parametrize("reply", [PREPARING, TIMED_OUT, Reply(503)])
+def link_when(serve, ready_at):
+    """The seconds after a query's end at which its file, in storage ready_at seconds after it, was collected."""
+    client, _, clock = serve(lambda: LINK if clock.now - start >= ready_at else PREPARING)
+    start = clock.now
+    client._fetch_with_retry("https://example.invalid/x", "parquet")
+    return clock.now - start
+
+
+@pytest.mark.parametrize("ready_at,within", [(0, 0), (0.3, 1), (1.9, 1), (4.4, 1), (7, 2.5), (95, 5)])
+def test_a_file_is_collected_soon_after_it_is_stored(ready_at, within, serve, file_ok):
+    collected = link_when(serve, ready_at)
+    assert ready_at <= collected <= ready_at + within
+    assert collected <= math.ceil(ready_at / 5) * 5
+
+
+FAILED_LINK = [Reply(503), Reply(429, headers={"Retry-After": "2"})]
+
+
+@pytest.mark.parametrize("latency", [0, 0.2, 0.4])
+@pytest.mark.parametrize("replies", [
+    [], *([failure] for failure in FAILED_LINK), *([PREPARING, failure] for failure in FAILED_LINK),
+    [PREPARING, *[Reply(503)] * 3], [PREPARING, FAILED_LINK[1], *[Reply(503)] * 2], [PREPARING] * 6 + [Reply(503)],
+    FAILED_LINK, [PREPARING, *FAILED_LINK], [PREPARING, *FAILED_LINK * 3], [FAILED_LINK[1]] * 10])
+@pytest.mark.parametrize("quick", [True, False])
+def test_a_slow_file_gets_all_the_patience_it_had(quick, replies, latency, serve, file_ok):
+    """20 checks, each 5 s after the last answer: the old client's last one went out 19 waits after its first."""
+    def timed(reply):
+        answer = reply() if callable(reply) else reply  # as things stand when the request goes out
+        clock.now += latency
+        return answer
+    ready_at = 19 * (5 + latency)
+    client, _, clock = serve(*[lambda reply=reply: timed(reply) for reply in [
+        *replies, lambda: LINK if clock.now - start >= ready_at else PREPARING]])
+    client._limited, start = not quick, clock.now
+    assert client._fetch_with_retry("https://example.invalid/x", "parquet") is file_ok
+
+
+@pytest.mark.parametrize("route", ["poll", "download"])
+@pytest.mark.parametrize("left,overslept", [(0.25, 0), (30, 3600)])
+def test_no_quick_check_goes_out_after_the_deadline(left, overslept, route, serve, monkeypatch):
+    """The second case is a computer that slept through it."""
+    client, server, clock = serve(RUNNING if route == "poll" else PREPARING)
+    sleep = clock.sleep
+    monkeypatch.setattr(clock, "sleep", lambda seconds: sleep(seconds) or setattr(clock, "now", clock.now + overslept))
+    if route == "poll":
+        assert client._poll("t1", timeout=left - 30)["status"] == "poll_timeout"  # _poll adds 30 s
+    else:
+        monkeypatch.setattr(cr_client, "DOWNLOAD_BUDGET", left)
+        with pytest.raises(CetaResearchError, match="timed out"):
+            client._fetch_with_retry("https://example.invalid/x", "parquet")
+    assert len(server.calls) == 1 and clock.slept == [min(left, 0.5)]
+
+
+def test_a_file_that_is_never_stored_ends_the_download(serve):
+    client, server, clock = serve(PREPARING)
+    with pytest.raises(CetaResearchError, match="still preparing after 21 attempts"):
+        client._fetch_with_retry("https://example.invalid/x", "json")
+    assert clock.slept == [0.5, 0.5, 1, 1, 1, 1, 2.5, 2.5, *[5] * 20] and len(server.calls) == 29
+
+
+@pytest.mark.parametrize("headers,slept", [({}, 60), ({"Retry-After": "7"}, 7), ({"Retry-After": "2"}, 5)])
+def test_a_rate_limited_download_link_waits_and_counts_it(headers, slept, serve, current, file_ok):
+    client, server, clock = serve(Reply(429, headers=headers), LINK)
+    assert client._fetch_with_retry("https://example.invalid/x", "parquet") is file_ok
+    assert clock.slept == [slept] and len(server.calls) == 2 and codes(current) == {"api_retried": 1}
+
+
+@pytest.mark.parametrize("headers,waits", [
+    ({"Retry-After": "7"}, [7] * 20),  # to the last attempt
+    ({}, [60] * 9),  # to the end of the budget
+    ({"Retry-After": "36000"}, []),  # a daily cap: nothing to wait for
+    ({"Retry-After": "120"}, [120] * 4), ({"Retry-After": "121"}, [])])
+def test_a_link_that_stays_limited_raises_what_the_server_said(headers, waits, serve):
+    limited = Reply(429, {"code": "DAILY_DOWNLOAD_LIMIT"}, headers)
+    client, server, clock = serve(limited)
+    with pytest.raises(CetaResearchError) as raised:
+        client._fetch_with_retry("https://example.invalid/x", "json")
+    assert str(raised.value) == f"Download failed (429): {limited.text}" and "DAILY_DOWNLOAD_LIMIT" in limited.text
+    assert clock.slept == waits and len(server.calls) == len(waits) + 1
+
+
+@pytest.mark.parametrize("reply", [PREPARING, TIMED_OUT, Reply(503), Reply(429)])
 def test_a_download_gives_up_within_its_budget(reply, serve):
     client, server, clock = serve(reply)
     start = clock.now
     with pytest.raises(CetaResearchError):
         client._fetch_with_retry("https://example.invalid/x", "json")
-    assert len(server.calls) <= 20 and clock.now - start <= cr_client.DOWNLOAD_BUDGET + 1e-6
+    assert len(server.calls) <= 29 and clock.now - start <= cr_client.DOWNLOAD_BUDGET + 1e-6
 
 
 # --- DataFetchError ------------------------------------------------------------------------------
