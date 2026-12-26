@@ -283,6 +283,18 @@ def test_the_quick_checks_come_back_after_a_minute(serve):
     assert [polled(client, clock, 90)[1] for _ in range(4)] == [0.5] * 4
 
 
+def test_quick_checks_come_at_fixed_times_however_long_a_request_takes(serve):
+    client, _, clock = serve(DONE)
+    assert polled(client, clock, 4.3, latency=0.4) == pytest.approx([0.4, 0.9, 1.4, 2.4, 3.4, 4.4])
+
+
+def test_a_query_right_after_one_that_took_a_minute_gets_no_quick_checks(serve):
+    """Of the first one's 19 checks, 13 fall in its last 55 s."""
+    client, _, clock = serve(DONE)
+    assert len(polled(client, clock, 60)) == 19
+    assert polled(client, clock, 1) == [0, 5]
+
+
 def test_a_client_that_was_rate_limited_keeps_the_pace_of_a_wait_after_each_answer(serve):
     """Three of them, running short queries in a row side by side on one key, stay under its limit."""
     client, _, clock = serve(Reply(429), DONE)
