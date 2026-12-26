@@ -1,9 +1,10 @@
 """Repairs for nse.nse_charting_day.
 
 Pure functions over the full charting frame (columns symbol, date_epoch, open, high, low,
-close, average_price, volume) and the NSE split calendar (symbol, ex_epoch, ex_date, num, den
-from fmp.splits_calendar, '.NS' stripped). For early windows, NseChartingRepairedProvider
-also passes raw exchange prints (symbol, date_epoch, close, volume) to `repair()`.
+close, average_price, volume) and the splits SPLITS_SQL lists (symbol, ex_epoch, ex_date, num,
+den): fmp.splits_calendar's rows for the stock on NSE, on Bombay's exchange and under an old
+ticker. For early windows, NseChartingRepairedProvider also passes raw exchange prints (symbol,
+date_epoch, close, volume) to `repair()`.
 
   0. scale_breaks uses bhavcopy prints to put prices before 3 Jan 2000 on the later scale; volume has no break.
   1. detect_raw_events / back_adjust repair splits the feed left raw or adjusted twice.
@@ -14,7 +15,8 @@ also passes raw exchange prints (symbol, date_epoch, close, volume) to `repair()
      (TATASTEEL 2018-20 partly-paid shares at Rs 7 vs the stock at Rs 55), listing stubs on
      another scale (IDEAFORGE x551), and two quarantined stretches.
   3. split_stitches: an older company's history keyed to a recycled ticker (AWL, INDIGO,
-     RATEGAIN ...) is split at any >1-year gap into separate instruments ("AWL~0").
+     RATEGAIN ...) is split at any >1-year gap into separate instruments ("AWL~0"), and the splits
+     that came after an instrument's last bar are taken back off it.
 """
 import math
 
@@ -46,11 +48,29 @@ PRINTS_SQL = f"""SELECT SYMBOL AS symbol, date_epoch, CLOSE AS close, VOLUME AS 
                  WHERE SERIES = 'EQ' AND CLOSE > 0
                    AND date_epoch >= {PRINTS_FROM} AND date_epoch < {PRINTS_UNTIL}"""
 
-SPLITS_SQL = """SELECT replace(symbol, '.NS', '') AS symbol, dateEpoch AS ex_epoch, date AS ex_date,
-                       numerator AS num, denominator AS den
-                FROM fmp.splits_calendar
-                WHERE symbol LIKE '%.NS' AND numerator > 0 AND denominator > 0
-                  AND numerator <> denominator"""
+# A Bombay (.BO) row can be a split's only one, or hold the whole of a split and a bonus where the .NS row holds
+# a leg. Its small and inverted ratios matched ordinary days, hence the 3:2 floor. A listing counts for a ticker
+# when both are the same share by ISIN: a company's first nine characters, since a face-value split changes the
+# rest, or a fund's whole ISIN. That finds old tickers, and leaves out another company with the ticker in Bombay.
+# A ticker with no NSE profile is taken as the company its Bombay profile names.
+SPLITS_SQL = """WITH listed AS (
+    SELECT symbol AS listing, dateEpoch AS ex_epoch, date AS ex_date, numerator AS num, denominator AS den
+    FROM fmp.splits_calendar
+    WHERE numerator > 0 AND denominator > 0 AND numerator <> denominator
+      AND (symbol LIKE '%.NS' OR (symbol LIKE '%.BO' AND numerator >= 1.5 * denominator))),
+shares AS (
+    SELECT symbol AS listing, substr(symbol, 1, length(symbol) - 3) AS ticker,
+           CASE WHEN isin LIKE 'INE%' THEN substr(isin, 1, 9) ELSE isin END AS share
+    FROM fmp.profile
+    WHERE (symbol LIKE '%.NS' OR symbol LIKE '%.BO') AND length(isin) = 12),
+names AS (
+    SELECT listing, substr(listing, 1, length(listing) - 3) AS symbol FROM listed WHERE listing LIKE '%.NS'
+    UNION ALL
+    SELECT other.listing, own.ticker FROM shares other JOIN shares own ON own.share = other.share
+    WHERE own.listing LIKE '%.NS'
+       OR own.ticker || '.NS' NOT IN (SELECT symbol FROM fmp.profile WHERE symbol LIKE '%.NS'))
+SELECT DISTINCT names.symbol, ex_epoch, ex_date, num, den
+FROM listed JOIN names ON names.listing = listed.listing"""
 
 
 def _session_day(epoch: str) -> pl.Expr:
@@ -256,6 +276,14 @@ def split_stitches(df: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
     return df, splits
 
 
+def _later_splits_undone(events: pl.DataFrame, stitches: pl.DataFrame) -> pl.DataFrame:
+    """back_adjust's events for the older instruments: each split after an instrument's last bar, inverted."""
+    return (stitches.join(events.select("symbol", "jump_epoch", "raw_ratio"), on="symbol")
+                    .filter(pl.col("jump_epoch") > pl.col("to"))
+                    .select(pl.col("symbol") + "~" + pl.col("_seg").cast(pl.Utf8), "jump_epoch",
+                            pl.col("raw_ratio").pow(-1)))
+
+
 def repair(df: pl.DataFrame, splits: pl.DataFrame, prints: pl.DataFrame | None = None) -> tuple[pl.DataFrame, dict]:
     """Apply all repairs in order to the full frame and report the rows changed by each step."""
     info = {}
@@ -267,7 +295,7 @@ def repair(df: pl.DataFrame, splits: pl.DataFrame, prints: pl.DataFrame | None =
     df = back_adjust(df, info["events"])
     df, info["dropped"] = drop_interleaved(df)
     df, info["stitches"] = split_stitches(df)
-    return df, info
+    return back_adjust(df, _later_splits_undone(info["events"], info["stitches"])), info
 
 
 REPAIR_BATCHES = 16
