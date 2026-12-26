@@ -1,9 +1,8 @@
 """Tests for the Phase 8A bias-fix opt-in flags.
 
-Each of 3 strategies gained a new config flag that, when set to the
-"honest" value, bypasses a known bias. The default stays on the
-"legacy" value to preserve result parity with pre-audit runs. These
-tests prove:
+momentum_rebalance has a config flag that, when set to the "honest"
+value, bypasses a known bias. The default stays on the "legacy" value
+to preserve result parity with pre-audit runs. These tests prove:
 
   (a) the default behavior is unchanged (parity with pre-flag code), and
   (b) flipping the flag produces DIFFERENT output on a synthetic fixture
