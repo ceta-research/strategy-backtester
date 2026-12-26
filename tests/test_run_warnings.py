@@ -444,14 +444,17 @@ def test_a_failed_quick_check_takes_no_patience_from_a_slow_file(failure, serve,
     assert client._fetch_with_retry("https://example.invalid/x", "parquet") is file_ok
 
 
-def test_failures_from_a_quick_check_on_wait_longer_each_time(serve, file_ok):
-    def busy():
-        clock.now += 0.25
-        return Reply(503)
-    client, _, clock = serve(PREPARING, busy, busy, busy, lambda: LINK if clock.now - start >= 95 else PREPARING)
+@pytest.mark.parametrize("first,took,then", [
+    (Reply(503), 0.25, 4.75), (Reply(429, headers={"Retry-After": "2"}), 0, 5)])
+def test_failures_from_a_quick_check_on_wait_longer_each_time(first, took, then, serve, file_ok):
+    def failed(reply):
+        clock.now += took
+        return reply
+    client, _, clock = serve(PREPARING, lambda: failed(first), lambda: failed(Reply(503)), lambda: failed(Reply(503)),
+                             lambda: LINK if clock.now - start >= 95 else PREPARING)
     start = clock.now
     assert client._fetch_with_retry("https://example.invalid/x", "parquet") is file_ok
-    assert clock.slept[:5] == [0.5, 2, 4, 8, 4.75]
+    assert clock.slept[:5] == [0.5, 2, 4, 8, then]
 
 
 def test_a_file_that_is_never_stored_ends_the_download(serve):
