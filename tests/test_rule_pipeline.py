@@ -209,6 +209,11 @@ def test_the_result_says_what_ran(market, run_rule):
     assert curve[0]["value"] == 5_000_000 and curve[-1]["date"] == "2025-12-31"
 
 
+def test_a_lasting_fall_in_coverage_costs_a_rule_run_only_the_days_until_the_usual_count_follows():
+    counts = pl.DataFrame({"epoch": range(240), "n": [2000] * 40 + [900] * 200})
+    assert benchmark.sessions(counts, centered=False) == [*range(40), *range(50, 240)]
+
+
 def test_a_day_the_provider_mostly_missed_is_judged_by_the_days_before_it():
     """Later coverage can't turn an earlier day into a session, or back."""
     counts = pl.DataFrame({"epoch": range(21), "n": [100] * 10 + [40] + [40] * 10})
