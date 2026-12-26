@@ -409,7 +409,7 @@ def test_the_guides_example_request_is_accepted():
 
 @pytest.mark.parametrize("first", [True, False])
 def test_two_bars_for_one_day_end_the_run(first, market, tmp_path, monkeypatch, capsys):  # noqa: F811
-    """Either close could be the final one, so neither is picked."""
+    """Whichever comes first, neither is picked."""
     df = small_market()
     again = df.filter((pl.col("symbol") == "AAA") & (pl.col("date_epoch") == epoch("2025-03-04"))).with_columns(close=1.0)
     market(pl.concat([again, df] if first else [df, again]))

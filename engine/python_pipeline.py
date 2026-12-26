@@ -109,7 +109,7 @@ def _decision(code, entry_point, at, recent, closes):
 
 
 def _refuse_duplicates(bars):
-    """The NSE table holds its last day twice while it is updated, and nothing says which close is final."""
+    """The NSE table holds its last day twice while it is updated, and a signal must not get either by chance."""
     twice = bars.select("date_epoch", "instrument").filter(pl.struct("date_epoch", "instrument").is_duplicated())
     if not twice.is_empty():
         at, instrument = twice.row(0)
