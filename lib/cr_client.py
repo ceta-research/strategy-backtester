@@ -340,8 +340,7 @@ class CetaResearch:
         now = time.monotonic()
         mark = start + ((now - start) // DEFAULT_POLL_INTERVAL + 1) * DEFAULT_POLL_INTERVAL
         quick = next((start + c for c in QUICK_CHECKS if start + c > now), mark)
-        recent = sum(now - t < 60 for t in self._checks.get(route, ()))
-        if quick < mark and recent < QUICK_BELOW and route not in self._limited:
+        if quick < mark and len(self._checks[route]) < QUICK_BELOW and route not in self._limited:
             return quick - now, True
         return mark - now, False
 

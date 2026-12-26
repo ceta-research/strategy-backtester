@@ -283,6 +283,17 @@ def test_the_quick_checks_come_back_after_a_minute(serve):
     assert [polled(client, clock, 90)[1] for _ in range(4)] == [0.5] * 4
 
 
+def test_each_route_has_its_own_count_of_checks(serve, file_ok):
+    client, _, clock = serve(DONE)
+    for _ in range(cr_client.QUICK_BELOW):
+        client._poll("t1")
+    assert polled(client, clock, 1)[1] == 5
+    replies, clock.slept = iter([PREPARING, LINK]), []
+    client.session.get = lambda url, timeout: next(replies)
+    client._fetch_with_retry("https://example.invalid/x", "parquet")
+    assert clock.slept == [0.5]
+
+
 def test_a_client_that_was_rate_limited_makes_no_more_quick_checks_on_that_route(serve, file_ok):
     client, _, clock = serve(Reply(429), DONE)
     client._poll("t1")
