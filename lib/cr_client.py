@@ -310,8 +310,9 @@ class CetaResearch:
         if retry:
             _warn("api_retried")
         connect, read = REQUEST_TIMEOUT
+        connect = min(connect, remaining / 2)  # the two add up, so they share what is left
         try:
-            resp = self.session.get(url, timeout=(connect, min(read, remaining)))
+            resp = self.session.get(url, timeout=(connect, min(read, remaining - connect)))
         except (requests.Timeout, requests.ConnectionError) as e:
             return None, type(e).__name__
         if 500 <= resp.status_code < 600:

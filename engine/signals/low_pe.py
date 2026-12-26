@@ -246,9 +246,9 @@ class LowPeSignalGenerator:
                         if uid_to_signals.get(uid_str) is not None:
                             eligible.add(inst)
 
-                    coverage.add(df_fund, eligible, reb_epoch, lag_days)
                     if len(eligible) < min_stocks:
                         continue
+                    coverage.add(df_fund, eligible, reb_epoch, lag_days)
 
                     # Screen stocks
                     selected = screen_at_date(

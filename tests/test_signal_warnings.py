@@ -7,6 +7,7 @@ import pytest
 
 from engine import benchmark as B
 from engine import pipeline
+from engine.signals import factor_composite
 from engine.signals.base import build_regime_filter, combine_regimes
 from lib import provenance
 from tests import synth
@@ -158,6 +159,24 @@ def test_fundamentals_only_the_last_date_could_use_are_reported(strategy, monkey
     synth.serve_fundamentals(monkeypatch, synth.fundamentals([last - 120 * 86400]))
     synth.generate(synth.default_config(strategy), synth.bars())
     assert provenance._current.warnings == {"fundamentals_uncovered": 1}
+
+
+def test_fundamentals_of_a_stock_factor_composite_cant_rank_dont_count(monkeypatch):
+    """It ranks the stocks with a momentum score, so S6, with none, covers nobody."""
+    scores = factor_composite.compute_momentum_scores
+    monkeypatch.setattr(factor_composite, "compute_momentum_scores",
+                        lambda *a: {k: v for k, v in scores(*a).items() if k != "NSE:S6"})
+    synth.serve_fundamentals(monkeypatch, synth.fundamentals().filter(pl.col("symbol") == "S6.NS"))
+    assert synth.generate(synth.default_config("factor_composite"), synth.bars()).height > 0
+    assert provenance._current.warnings == {"fundamentals_uncovered": 1}
+
+
+def test_a_low_pe_rebalance_with_too_few_stocks_runs_no_screen(monkeypatch):
+    synth.serve_fundamentals(monkeypatch, synth.fundamentals([day(2 * N_DAYS)]))
+    cfg = synth.default_config("low_pe")
+    cfg["entry"]["min_stocks"] = [len(synth.SYMBOLS) + 1]
+    synth.generate(cfg, synth.bars())
+    assert provenance._current.warnings == {}
 
 
 @pytest.mark.parametrize("strategy", ["factor_composite", "low_pe", "trending_value"])

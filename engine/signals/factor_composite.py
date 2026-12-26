@@ -106,16 +106,16 @@ def published_by(df_fund: pl.DataFrame, instruments, rebalance_epoch: int, lag_d
 
 
 class Coverage:
-    """Did any screen have a published period for any eligible instrument?"""
+    """Did any screen have a published period for any instrument it could pick?"""
 
     def __init__(self):
         self.screened = False
         self.covered = False
 
-    def add(self, df_fund, eligible, epoch, lag_days):
-        if eligible and not self.covered:
+    def add(self, df_fund, instruments, epoch, lag_days):
+        if instruments and not self.covered:
             self.screened = True
-            self.covered = not published_by(df_fund, eligible, epoch, lag_days).is_empty()
+            self.covered = not published_by(df_fund, instruments, epoch, lag_days).is_empty()
 
     def warn(self):
         if self.screened and not self.covered:
@@ -515,7 +515,7 @@ class FactorCompositeSignalGenerator:
                         continue
 
                     # Compute fundamental scores
-                    coverage.add(df_fund, eligible, reb_epoch, lag_days)
+                    coverage.add(df_fund, mom, reb_epoch, lag_days)
                     fund = compute_fundamental_scores(df_fund, reb_epoch, eligible, lag_days=lag_days)
 
                     # Combine into composite

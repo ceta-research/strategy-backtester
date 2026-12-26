@@ -136,7 +136,7 @@ class Clock:
 
 class Server:
     """Answers each session call with the next scripted reply; an exception in the script is raised after
-    the request's own read timeout has passed."""
+    the request's own connect and read timeouts have passed."""
 
     def __init__(self, clock, replies):
         self.clock, self.replies, self.calls = clock, list(replies), []
@@ -146,7 +146,7 @@ class Server:
         reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
         if isinstance(reply, Exception):
             timeout = kwargs["timeout"]
-            self.clock.now += timeout[1] if isinstance(timeout, tuple) else timeout
+            self.clock.now += sum(timeout) if isinstance(timeout, tuple) else timeout
             raise reply
         return reply
 
@@ -224,7 +224,7 @@ def test_a_poll_never_runs_past_its_deadline(reply, serve):
     client, _, clock = serve(reply)
     start = clock.now
     assert client._poll("t1", timeout=60)["status"] == "poll_timeout"
-    assert clock.now - start <= 60 + 30 + 1
+    assert clock.now - start <= 60 + 30 + 1e-6
 
 
 def test_an_answer_that_lands_as_the_time_runs_out_is_kept(serve, monkeypatch, file_ok):
@@ -270,7 +270,7 @@ def test_a_download_gives_up_within_its_budget(reply, serve):
     start = clock.now
     with pytest.raises(CetaResearchError):
         client._fetch_with_retry("https://example.invalid/x", "json")
-    assert len(server.calls) <= 20 and clock.now - start <= cr_client.DOWNLOAD_BUDGET + 1
+    assert len(server.calls) <= 20 and clock.now - start <= cr_client.DOWNLOAD_BUDGET + 1e-6
 
 
 # --- DataFetchError ------------------------------------------------------------------------------
@@ -359,6 +359,7 @@ def test_a_local_run_that_cant_read_prices_still_raises(tmp_path, monkeypatch):
 def test_a_hosted_run_with_no_result_prints_its_warnings_before_the_reason(tmp_path, monkeypatch, capsys,
                                                                             stub_data):  # noqa: F811
     cfg = low_pe_on_synthetic_data(stub_data)
+    cfg["entry"]["min_stocks"] = [1]
     late = pl.DataFrame({"symbol": ["SYM0.NS"], "period_epoch": [4_000_000_000], "roe": [0.2], "market_cap": [2e10],
                          "pe_ratio": [5.0], "de_ratio": [0.5]})
     stub_queries(monkeypatch, lambda sql, format: parquet_bytes(late))
