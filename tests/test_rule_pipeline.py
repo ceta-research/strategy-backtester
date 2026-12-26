@@ -78,7 +78,7 @@ def market(monkeypatch):
             monkeypatch.setattr(cls, "fetch_ohlcv", fetch)
         # The exchange's bars per day, which benchmark.fetch_sessions reads.
         counts = df.group_by("date_epoch", maintain_order=True).len(name="n").rename({"date_epoch": "epoch"})
-        monkeypatch.setattr(benchmark, "_query", lambda sql: counts)
+        monkeypatch.setattr(benchmark, "_query", lambda sql, client: counts)
         return calls
     return serve
 
@@ -207,6 +207,11 @@ def test_the_result_says_what_ran(market, run_rule):
     assert set(detail(result)) >= {"summary", "equity_curve", "trades", "monthly_returns", "yearly_returns", "costs"}
     curve = detail(result)["equity_curve"]
     assert curve[0]["value"] == 5_000_000 and curve[-1]["date"] == "2025-12-31"
+
+
+def test_a_lasting_fall_in_coverage_costs_a_rule_run_only_the_days_until_the_usual_count_follows():
+    counts = pl.DataFrame({"epoch": range(240), "n": [2000] * 40 + [900] * 200})
+    assert benchmark.sessions(counts, centered=False) == [*range(40), *range(50, 240)]
 
 
 def test_a_day_the_provider_mostly_missed_is_judged_by_the_days_before_it():
@@ -527,7 +532,7 @@ def test_a_failed_fetch_ends_the_run_with_its_reason(market, tmp_path, monkeypat
 def test_a_failed_read_of_the_sessions_ends_the_run_with_its_reason(market, tmp_path, monkeypatch, capsys):
     market(nse_market())
 
-    def broken(sql):
+    def broken(sql, client):
         raise CetaResearchError("Submit failed (403): forbidden")
     monkeypatch.setattr(benchmark, "_query", broken)
     assert no_result(NSE_RUN, tmp_path, monkeypatch, capsys, "DataFetchError") == (
@@ -536,7 +541,7 @@ def test_a_failed_read_of_the_sessions_ends_the_run_with_its_reason(market, tmp_
 
 def test_a_session_read_with_no_rows_is_a_failed_read_and_not_missing_prices(market, tmp_path, monkeypatch, capsys):
     market(us_market())
-    monkeypatch.setattr(benchmark, "_query", lambda sql: pl.DataFrame())
+    monkeypatch.setattr(benchmark, "_query", lambda sql, client: pl.DataFrame())
     code, _ = run_main(tmp_path, monkeypatch, US_RUN)
     err = capsys.readouterr().err
     assert code == 1 and err.strip().splitlines()[-1] == "DataFetchError: the session query returned no sessions"
