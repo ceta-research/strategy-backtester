@@ -102,18 +102,21 @@ def scale_breaks(df: pl.DataFrame, prints: pl.DataFrame) -> pl.DataFrame:
     """Identify the traded name by the last raw bar, then measure the scale on the first adjusted day."""
     prices = (prints.filter(_has_price())
                     .select(pl.col("symbol").alias("name"), _session_day("date_epoch").alias("day"),
-                            pl.col("close").alias("raw_close"), pl.col("volume").cast(pl.Float64)))
+                            pl.col("close").alias("raw_close"), pl.col("volume").cast(pl.Float64))
+                    .unique()
+                    .filter(pl.len().over("name", "day") == 1))  # two different prints for a day say nothing
     names = (_break_anchors(df).join(prices, on=["day", "volume"])
              .filter((pl.col("close") - pl.col("raw_close")).abs() < 0.006)
              .filter((pl.col("name") == pl.col("symbol")) | (pl.col("name").n_unique().over("symbol") == 1))
              .select("symbol", "name", "from_epoch", "jump_epoch"))
-    after = (df.select("symbol", "date_epoch", "close").filter((pl.col("date_epoch") >= BREAK_EPOCH) & _has_price())
-               .sort(["symbol", "date_epoch"]).group_by("symbol", maintain_order=True).head(PERSIST)
+    after = (df.select("symbol", "date_epoch", "close")
+               .filter(pl.col("date_epoch").is_between(BREAK_EPOCH, PRINTS_UNTIL) & _has_price())
                .with_columns(_session_day("date_epoch").alias("day")))
     ratio = pl.col("close") / pl.col("raw_close")
-    # A stray first bar, or a repeated print that disagrees, shows as a ratio the next sessions don't share.
+    # A stray first bar shows as a ratio the next sessions don't share.
     return (names.join(after, on="symbol").join(prices, on=["name", "day"])
                  .sort(["symbol", "date_epoch"])
+                 .group_by("symbol", maintain_order=True).head(PERSIST)
                  .group_by(["symbol", "from_epoch", "jump_epoch"], maintain_order=True)
                  .agg(pl.col("date_epoch").first(), ratio.first().alias("raw_ratio"),
                       (ratio.max() / ratio.min()).alias("spread"))
@@ -153,7 +156,7 @@ def _match_jumps(events: pl.DataFrame, bars: pl.DataFrame) -> pl.DataFrame:
     size = pl.col("raw_ratio").log().abs()
     # Half the split's size keeps an ordinary down day from matching a small bonus.
     tight = (offset >= -window) & (pl.col("err") < pl.min_horizontal(MATCH_TOL, size * 0.5))
-    # A stray run goes back near the old price, and a fall over a halt can be the stock's own.
+    # A stray run goes back to near the old price or above it, and a fall over a halt can be the stock's own.
     stays = (pl.col("next_high") < math.exp(-WIDE_MATCH_TOL)).fill_null(True)
     one_session = pl.col("gap") <= WIDE_LEAD_DAYS * SECONDS_IN_ONE_DAY
     wide = ((pl.col("kind") == "raw") & (size >= math.log(2) - 1e-12) & (pl.col("err") < WIDE_MATCH_TOL)

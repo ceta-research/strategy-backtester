@@ -116,6 +116,18 @@ class TestScaleBreak:
         got, info = R.repair(bars("AAA", START, charted), NO_SPLITS, prints("AAA", START, [100.0] * 30))
         assert info["rebased"].is_empty() and closes(got, "AAA") == [100.0] * 25
 
+    def test_ten_sessions_with_a_print_are_compared(self):
+        """Nine stray bars and a session with no print: the tenth print shows the stray scale."""
+        charted = [100.0] * 10 + [50.0] * 10 + [100.0] * 10
+        old = prints("AAA", START, [100.0] * 30).filter(pl.col("date_epoch") != BREAK + DAY - IST_LAG)
+        assert R.scale_breaks(bars("AAA", START, charted), old).is_empty()
+
+    @pytest.mark.parametrize("second,found", [(108.0, 1), (108.8, 0)])
+    def test_a_repeated_print_counts_once_and_a_conflicting_one_gives_no_factor(self, second, found):
+        old = pl.concat([prints("AAA", START, RAW), prints("AAA", "2000-01-03", [second])])
+        for order in (old, old.reverse()):
+            assert R.scale_breaks(bars("AAA", START, CHARTED), order).height == found
+
     def test_a_move_the_prints_made_too_is_no_stray(self):
         """A thin stock can double within days of the break; the ratio to its print stays the same."""
         move = [1.0, 1.7, 2.6] + [2.2] * 7
@@ -229,6 +241,10 @@ class TestWiderMatch:
         """A 3:1 whose next bars trade 65% above the split's own level, still nearer it than the old price."""
         df = bars("AAA", "2015-01-01", [100.0] * 20 + [38.0] + [58.0] * 20)
         assert events(df, splits(("AAA", "2015-01-21", 3, 1))) == [("AAA", "raw", 1 / 3)]
+
+    def test_a_fall_that_goes_back_above_the_old_price_is_a_stray_price(self):
+        df = bars("AAA", "2015-01-01", [100.0] * 20 + [60.0] * 4 + [135.0] * 20)
+        assert events(df, splits(("AAA", "2015-01-21", 2, 1))) == []
 
     def test_a_split_on_the_last_bar_is_matched(self):
         assert events(jump(0.41, after=1), splits(("AAA", "2015-01-21", 2, 1))) == [("AAA", "raw", 0.5)]
