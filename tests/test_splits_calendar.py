@@ -143,7 +143,7 @@ def test_a_split_leaves_an_older_company_with_the_ticker_as_it_was():
 
 
 def test_a_change_of_level_between_two_companies_is_no_split():
-    older = falling_to(1.0).with_columns(pl.col("date_epoch") - 400 * DAY)
+    older = pl.concat([falling_to(1.0).with_columns(pl.col("date_epoch") - n * DAY) for n in (440, 420, 400)])
     newer = falling_to(1.0).filter(pl.col("date_epoch") >= EX).with_columns(pl.lit(10.0).alias("close"))
     df, info = R.repair(pl.concat([older, newer]), run_sql(R.SPLITS_SQL, [("AAA.NS", 10.0, 1.0)]))
-    assert info["events"].is_empty() and df["volume"].to_list() == [1000.0] * 30
+    assert info["events"].is_empty() and df["volume"].to_list() == [1000.0] * 70

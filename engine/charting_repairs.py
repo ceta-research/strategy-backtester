@@ -1,16 +1,16 @@
 """Repairs for nse.nse_charting_day.
 
 Pure functions over the full charting frame (columns symbol, date_epoch, open, high, low,
-close, average_price, volume) and the split calendar (symbol, ex_epoch, ex_date, num, den).
-From fmp.splits_calendar we read .NS rows and .BO ratios of at least 3:2, using fmp.profile
-to match Bombay listings and old tickers. For early windows, NseChartingRepairedProvider
-also passes raw exchange prints (symbol, date_epoch, close, volume) to `repair()`.
+close, average_price, volume) and the splits SPLITS_SQL lists (symbol, ex_epoch, ex_date, num,
+den): fmp.splits_calendar's rows for the stock on NSE, on Bombay's exchange and under an old
+ticker. For early windows, NseChartingRepairedProvider also passes raw exchange prints (symbol,
+date_epoch, close, volume) to `repair()`.
 
   0. scale_breaks uses bhavcopy prints to put prices before 3 Jan 2000 on the later scale; volume has no break.
   1. detect_raw_events / back_adjust repair splits the feed left raw or adjusted twice.
-     Each split adjusts only its own instrument. If no jump matches within five days of
-     the ex-date, raw splits of 2:1 or larger get a wider match, up to seven days early with
-     log error under 0.25, if the fall came in one session and the next bars stay down.
+     If no jump matches within five days of the ex-date, raw splits of 2:1 or larger
+     get a wider match, up to seven days early with log error under 0.25, if the fall came in one
+     session and the next bars stay down. A split leaves bars from before a >1-year gap alone.
   2. drop_interleaved: a second thin price series interleaved into a symbol's history
      (TATASTEEL 2018-20 partly-paid shares at Rs 7 vs the stock at Rs 55), listing stubs on
      another scale (IDEAFORGE x551), and two quarantined stretches.
@@ -47,10 +47,11 @@ PRINTS_SQL = f"""SELECT SYMBOL AS symbol, date_epoch, CLOSE AS close, VOLUME AS 
                  WHERE SERIES = 'EQ' AND CLOSE > 0
                    AND date_epoch >= {PRINTS_FROM} AND date_epoch < {PRINTS_UNTIL}"""
 
-# Bombay (.BO) can have the only row or the full ratio of a split and bonus. Small or inverted ratios
-# matched ordinary days, hence the 3:2 floor. Find old tickers by share, using the first nine characters
-# of a company's ISIN (a face-value split changes the rest) or a fund's whole ISIN.
-# A Bombay ticker needs its own profile. With no NSE profile to compare, assume it's the same company.
+# A Bombay (.BO) row can be a split's only one, or hold the whole of a split and a bonus where the .NS row holds
+# a leg. Its small and inverted ratios matched ordinary days, hence the 3:2 floor. A listing counts for a ticker
+# when both are the same share by ISIN: a company's first nine characters, since a face-value split changes the
+# rest, or a fund's whole ISIN. That finds old tickers, and leaves out another company with the ticker in Bombay.
+# With no NSE profile to compare, the Bombay ticker is taken as the same company.
 SPLITS_SQL = """WITH listed AS (
     SELECT symbol AS listing, dateEpoch AS ex_epoch, date AS ex_date, numerator AS num, denominator AS den
     FROM fmp.splits_calendar
@@ -214,9 +215,9 @@ def back_adjust(df: pl.DataFrame, events: pl.DataFrame, volume: bool = True) -> 
 def drop_interleaved(df: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Drop bars from a second series interleaved into a symbol's history, and listing stubs.
 
-    Walk each instrument of a symbol with any >JUMP bar: keep a bar within JUMP of the last kept close; an
+    Walk each symbol that has any >JUMP bar: keep a bar within JUMP of the last kept close; an
     off-level run is dropped unless it lasts PERSIST bars (a real level change). Bars before the
-    last >3x jump in an instrument's first 60 are listing stubs (IDEAFORGE x551, AWL x153).
+    last >3x jump in a symbol's first 60 are listing stubs (IDEAFORGE x551, AWL x153).
     """
     df = df.sort(["symbol", "date_epoch"])
     q = pl.lit(False)
@@ -226,10 +227,9 @@ def drop_interleaved(df: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
     df = df.filter(~q)
     r = pl.col("close") / pl.col("close").shift(1).over("symbol")
     hit = df.filter((r > JUMP) | (r < 1 / JUMP))["symbol"].unique(maintain_order=True)
-    check = pl.col("symbol").is_in(hit.implode())
-    keep_parts, dropped_parts = [df.filter(~check)], []
-    instrument = _after_gap().fill_null(True).cum_sum()
-    for _, s in df.filter(check).group_by(instrument, maintain_order=True):
+    keep_parts, dropped_parts = [df.filter(~pl.col("symbol").is_in(hit))], []
+    for sym in hit:
+        s = df.filter(pl.col("symbol") == sym)
         c = s["close"].to_numpy()
         keep = [True] * len(c)
         start = 0
