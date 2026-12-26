@@ -2,7 +2,6 @@
 
 import json
 import math
-from pathlib import Path
 
 import polars as pl
 import pytest
@@ -15,7 +14,8 @@ from lib import backtest_result, provenance
 from lib.backtest_result import BacktestResult
 from lib.cr_client import CetaResearchError
 from tests.api_stub import stub_queries
-from tests.rule_bars import DAY, DELETE, cash_rule, edited, epoch, frame, momentum, request, rotation
+from tests.rule_bars import (DAY, DELETE, cash_rule, edited, epoch, frame, guide_request, momentum, request, rotation,
+                             tripled_after)
 from tests.test_hosted import last_stderr_line, run_main
 
 HASH = "sha256:" + "a" * 64
@@ -131,6 +131,17 @@ def test_an_example_rule_gives_the_same_traced_result_twice(cfg, prices, market,
         assert t["rule"]["entry"]["rebalance_date"] <= t["entry_date"]
 
 
+@pytest.mark.parametrize("cfg,prices", [(NSE_RUN, nse_market), (US_RUN, us_market)], ids=["nse", "nyse"])
+def test_the_final_value_is_the_start_plus_every_trades_pnl(cfg, prices, market, run_rule):
+    market(prices())
+    got = detail(run_rule(cfg))
+    trades = got["trades"]
+    assert "end_of_sim" in {t["exit_reason"] for t in trades}
+    net = sum(t["net_pnl"] for t in trades)
+    assert got["summary"]["final_value"] == pytest.approx(
+        cfg["static"]["start_margin"] + net, abs=0.005 * len(trades) + 0.01)
+
+
 def test_the_momentum_example_switches_and_fills_at_the_next_open(market, run_rule):
     market(nse_market())
     result = run_rule(NSE_RUN)
@@ -169,10 +180,8 @@ def test_the_rotation_example_decides_and_fills_at_the_same_close(market, run_ru
 def test_later_prices_change_nothing_decided_before_them(cfg, prices, market, run_rule):
     """Every bar after the cut is tripled. What was bought up to it, and the account's value, must not move."""
     df, cut = prices(), epoch("2025-02-28")
-    late = pl.when(pl.col("date_epoch") > cut).then(3.0).otherwise(1.0)
-    shocked = df.with_columns([(pl.col(c) * late).alias(c) for c in ("open", "high", "low", "close", "average_price")])
     seen = []
-    for name, data in (("calm", df), ("shocked", shocked)):
+    for name, data in (("calm", df), ("shocked", tripled_after(df, cut))):
         market(data)
         got = detail(run_rule(cfg, name))
         lots = [(t["symbol"], t["entry_epoch"], t["entry_price"], t["rule"]["entry"]) for t in got["trades"]
@@ -636,8 +645,7 @@ def test_a_missing_part_is_refused(path, field):
 
 
 def test_the_guides_example_request_is_accepted():
-    guide = (Path(__file__).resolve().parents[1] / "docs" / "STRATEGY_RULES.md").read_text()
-    hosted.check(json.loads(guide.split("```json\n")[1].split("```")[0]))
+    hosted.check(guide_request("STRATEGY_RULES.md"))
 
 
 def test_an_nse_provider_needs_an_nse_rule():

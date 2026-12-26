@@ -93,6 +93,7 @@ def test_cold_then_replay_then_summary(offline, tmp_path):
         assert meta(env, name)["gate"]["trades_equal"] and meta(env, name)["keys_ok"]
     assert meta(env, "mc_AE")["engine_defaults"] == meta(env, "mc_NOW")["engine_defaults"] == TRADEABLE
     assert meta(env, "lp_B")["engine_defaults"] == TRADEABLE
+    assert meta(env, "lp_B")["curve_settled"] is True
     assert all(meta(env, n)["keys_ok"] for n in ("mc_W", "mc_P", "mc_AE", "mc_NOW", "mc_PLM"))
 
     md, js = tmp_path / "R.md", tmp_path / "R.json"
