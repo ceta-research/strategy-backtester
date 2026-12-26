@@ -31,10 +31,8 @@ def sessions_of(df):
     return sessions
 
 
-def _exchange_days(df, symbols):
-    """One row per exchange and date, with counts when the run fetched the whole exchange."""
-    if symbols:
-        return df.select("exchange", "date_epoch").unique(maintain_order=True)
+def _exchange_days(df):
+    """Each exchange's dates, with the number of bars that have a price (n)."""
     priced = pl.col("close").is_finite() & (pl.col("close") > 0)
     return (df.select("exchange", "date_epoch", priced.alias("priced"))
               .group_by("exchange", "date_epoch", maintain_order=True).agg(pl.col("priced").sum().alias("n")))
@@ -54,24 +52,22 @@ def keep_sessions(df, provider, data_provider, symbols, start, end):
     if df.is_empty() or (symbols and not api):
         return df
 
-    days = _exchange_days(df, symbols)
-    filters = []
+    days, on_session = _exchange_days(df), []
     for (exchange,), counts in days.group_by("exchange", maintain_order=True):
         if symbols:
             sessions = _query_sessions(provider, exchange, start, end)
         else:
-            _, sessions, _ = _split_days(counts.drop_nulls("date_epoch").rename({"date_epoch": "epoch"}))
-            sessions = sorted(sessions)
+            sessions = sorted(_split_days(counts.rename({"date_epoch": "epoch"}))[1])
             if api:
                 sessions = benchmark.open_days(sessions, provider, exchange)
-        filters.append((pl.col("exchange") == exchange) & pl.col("date_epoch").is_in(sessions))
+        on_session.append((pl.col("exchange") == exchange) & pl.col("date_epoch").is_in(sessions))
 
-    keep = pl.any_horizontal(filters)
-    kept_days = days.filter(keep)
-    if kept_days.height == days.height:
+    keep = pl.any_horizontal(on_session)
+    thin = days.height - days.filter(keep).height
+    if not thin:
         return df
     kept = df.filter(keep)
-    print(f"  Trading days: left out {days.height - kept_days.height} thin days ({df.height - kept.height} bars)")
+    print(f"  Trading days: left out {thin} thin days ({df.height - kept.height} bars)")
     return kept
 
 

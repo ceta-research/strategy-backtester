@@ -261,3 +261,12 @@ def test_a_symbol_benchmark_leaves_its_own_stray_bars_out(held, monkeypatch):
                                     keep(stacked(df, bars(WEEKS))) if held else bars(WEEKS), ["NSE"], SUNDAY, WEEKS[-1])
     assert got.reason is None and [e for e, _ in got.bars] == WEEKS
     assert SUNDAY not in dict(got.bars) and {c for _, c in got.bars} == {1.0}
+
+
+def test_a_symbol_benchmark_keeps_its_bars_when_no_session_is_read(monkeypatch):
+    stub_queries(monkeypatch, lambda sql, fmt: b"")
+    provenance.Run({}, "P")
+    df = bars(WEEKS, ["ETF"])
+    got = benchmark.Benchmark.fetch("NSE:ETF", "nse_charting", None, df, ["NSE"], WEEKS[0], WEEKS[-1])
+    assert [e for e, _ in got.bars] == WEEKS
+    assert provenance._current.warnings == {"benchmark_sessions_empty": 1}
