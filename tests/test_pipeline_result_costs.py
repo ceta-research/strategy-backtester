@@ -15,19 +15,24 @@ import yaml
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from engine import pipeline, simulator  # noqa: E402
+from engine.config_loader import ConfigError  # noqa: E402
+from lib import backtest_result  # noqa: E402
 from tests.test_pipeline import MINIMAL_CONFIG, FakeProvider  # noqa: E402
 
 DAY = 86400
 
 
-@pytest.fixture(scope="module")
-def run(tmp_path_factory):
-    """One pipeline run: its sweep and result, with the simulator's own trade log, final cash and rate."""
+def config_file(folder, **static):
     cfg = yaml.safe_load(MINIMAL_CONFIG)
-    cfg["static"].update(strategy_type="eod_technical", end_epoch=cfg["static"]["start_epoch"] + 50 * DAY)
-    path = tmp_path_factory.mktemp("costs") / "config.yaml"
+    cfg["static"].update(strategy_type="eod_technical", end_epoch=cfg["static"]["start_epoch"] + 50 * DAY, **static)
+    path = folder / "config.yaml"
     path.write_text(yaml.safe_dump(cfg))
+    return str(path), cfg["static"]["start_margin"]
 
+
+def run_with(folder, **static):
+    """One pipeline run: its sweep and result, with the simulator's own trade log, final cash and rate."""
+    path, start = config_file(folder, **static)
     sim = SimpleNamespace()
     process = simulator.process
 
@@ -38,11 +43,15 @@ def run(tmp_path_factory):
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(simulator, "process", recording)
-        sweep = pipeline.run_pipeline(str(path), data_provider=FakeProvider())
+        sweep = pipeline.run_pipeline(path, data_provider=FakeProvider())
     assert len(sweep.configs) == 1
     result = sweep.configs[0][1].to_dict()
-    return SimpleNamespace(sweep=sweep, result=result, trades=result["trades"], sim=sim,
-                           start=cfg["static"]["start_margin"])
+    return SimpleNamespace(sweep=sweep, result=result, trades=result["trades"], sim=sim, start=start)
+
+
+@pytest.fixture(scope="module")
+def run(tmp_path_factory):
+    return run_with(tmp_path_factory.mktemp("costs"))
 
 
 def test_the_run_has_natural_exits_and_end_of_run_closes(run):
@@ -89,3 +98,46 @@ def test_no_benchmark_is_written_without_a_benchmark_series(run, tmp_path):
     run.sweep.save(str(out), catalog=False)
     for detail in json.loads(out.read_text())["detailed"]:
         assert detail["benchmark"] is None and detail["comparison"] is None
+
+
+# --- the slippage a result reports ---------------------------------------------------------------
+
+def reported(run):
+    """slippage_bps as the sweep's meta and the result's strategy block write it."""
+    return [json.dumps(block["slippage_bps"]) for block in (run.sweep._to_dict()["meta"], run.result["strategy"])]
+
+
+def test_an_overridden_rate_is_reported_everywhere_and_is_what_the_simulator_charged(tmp_path, monkeypatch):
+    catalog, out = tmp_path / "catalog.jsonl", tmp_path / "result.json"
+    monkeypatch.setattr(backtest_result, "CATALOG_PATH", str(catalog))
+    run = run_with(tmp_path, slippage_rate=0.001)
+    run.sweep.save(str(out))
+    line, = catalog.read_text().splitlines()
+    bps = json.loads(out.read_text())["meta"]["slippage_bps"]
+    assert bps == run.result["strategy"]["slippage_bps"] == json.loads(line)["slippage_bps"] == 10
+    assert run.sim.trade_log
+    for t in run.sim.trade_log:
+        assert t["slippage"] == pytest.approx(t["quantity"] * (t["entry_price"] + t["exit_price"]) * bps / 10_000)
+
+
+@pytest.mark.parametrize("static,text", [
+    ({}, "5"), ({"slippage_rate": 0.0005}, "5"),
+    ({"execution_profile": "delivery_v1"}, "5.0"), ({"execution_profile": "stress_v1"}, "10.0")])
+def test_runs_that_reported_the_right_rate_keep_their_bytes(static, text, tmp_path):
+    run = run_with(tmp_path, **static)
+    assert reported(run) == [text, text]
+    for block in (run.sweep.meta, run.result["strategy"]):
+        assert block.get("execution_profile", {}).get("name") == static.get("execution_profile")
+
+
+@pytest.mark.parametrize("rate,bps", [(0, 0), (0.0003, 3), (0.000125, 1.25), (-0.0001, -1)])
+def test_the_reported_rate_is_the_configs_without_float_noise(rate, bps, tmp_path):
+    run = run_with(tmp_path, slippage_rate=rate)
+    assert run.sweep.meta["slippage_bps"] == run.result["strategy"]["slippage_bps"] == bps
+
+
+@pytest.mark.parametrize("text", ["5e-05", "null", "true", ".nan", ".inf", "[0.001]"])
+def test_a_rate_that_is_no_number_is_refused_before_the_fetch(text, tmp_path):
+    path, _ = config_file(tmp_path, slippage_rate=yaml.safe_load(text))
+    with pytest.raises(ConfigError, match=r"^static\.slippage_rate: "):
+        pipeline.run_pipeline(path, data_provider=None)

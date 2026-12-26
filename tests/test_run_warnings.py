@@ -5,8 +5,10 @@ and the price checks' in test_run_checks.py.
 """
 
 import json
+import math
 import os
 import re
+from itertools import accumulate
 
 import polars as pl
 import pytest
@@ -145,6 +147,8 @@ class Server:
     def request(self, session, method, url, **kwargs):
         self.calls.append((method.upper(), url, kwargs.get("timeout")))
         reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        if callable(reply):  # an answer that depends on the clock
+            reply = reply()
         if isinstance(reply, Exception):
             timeout = kwargs["timeout"]
             self.clock.now += sum(timeout) if isinstance(timeout, tuple) else timeout
@@ -233,6 +237,70 @@ def test_a_poll_never_runs_past_its_deadline(reply, serve):
     start = clock.now
     assert client._poll("t1", timeout=60)["status"] == "poll_timeout"
     assert clock.now - start <= 60 + 30 + 1e-6
+
+
+RUNNING = Reply(200, {"status": "running"})
+FAILED_WAIT = 2 * cr_client.DEFAULT_POLL_INTERVAL
+
+
+def checks_of_a_query_done_at(serve, done_at, timeout=900):
+    """The seconds after the submit at which a query that finishes at done_at was checked."""
+    client, _, clock = serve(lambda: DONE if clock.now - start >= done_at else RUNNING)
+    start = clock.now
+    assert client._poll("t1", timeout=timeout)["status"] == "completed"
+    return [0, *accumulate(clock.slept)]
+
+
+@pytest.mark.parametrize("done_at,within", [(0.3, 1), (0.9, 1), (1.9, 1), (2.5, 1), (4.4, 1), (7, 2.5)])
+def test_a_finished_query_is_collected_soon_and_never_later_than_a_5_second_poll_would(done_at, within, serve):
+    collected = checks_of_a_query_done_at(serve, done_at)[-1]
+    assert collected <= done_at + within
+    assert collected <= math.ceil(done_at / 5) * 5
+
+
+def test_a_long_query_soon_polls_every_five_seconds(serve):
+    checks = checks_of_a_query_done_at(serve, 600)
+    assert checks == [0, 0.5, 1, 2, 3, 4, 5, 7.5, *range(10, 601, 5)]
+    busiest = max(sum(start <= c < start + 60 for c in checks) for start in checks)
+    assert 3 * busiest <= 60  # a key's checks share one limit a minute, 60 by default
+
+
+def test_a_rate_limit_ends_the_quick_checks_and_slows_the_later_ones(serve):
+    client, _, clock = serve(RUNNING, Reply(429, headers={"Retry-After": "1"}), RUNNING, Reply(503), RUNNING, DONE)
+    assert client._poll("t1", timeout=600)["status"] == "completed"
+    assert clock.slept == [0.5, 1, 10, 20, 10]
+
+
+def test_repeated_rate_limits_slow_the_checks_to_30_seconds_at_most(serve):
+    limited = Reply(429, headers={"Retry-After": "1"})
+    client, _, clock = serve(limited, RUNNING, limited, RUNNING, limited, RUNNING, limited, RUNNING, DONE)
+    assert client._poll("t1", timeout=600)["status"] == "completed"
+    assert clock.slept == [1, 10, 1, 20, 1, 30, 1, 30]
+
+
+@pytest.mark.parametrize("failure", [Reply(503), TIMED_OUT, RESET])
+def test_a_failed_check_waits_longer_and_uses_up_no_quick_check(failure, serve):
+    client, _, clock = serve(RUNNING, failure, RUNNING, RUNNING, DONE)
+    assert client._poll("t1", timeout=900)["status"] == "completed"
+    assert clock.slept == [0.5, FAILED_WAIT, 0.5, 1]
+
+
+def test_five_failed_checks_take_as_long_as_ever_to_end_a_poll(serve, current):
+    client, server, clock = serve(Reply(503), TIMED_OUT, RESET, Reply(500))
+    with pytest.raises(CetaResearchError):
+        client._poll("t1", timeout=3000)
+    assert len(server.calls) == 5 and clock.slept == [FAILED_WAIT] * 4 and codes(current) == {"api_retried": 4}
+
+
+def test_a_query_done_at_the_first_check_never_sleeps(serve):
+    client, _, clock = serve(DONE)
+    assert client._poll("t1", timeout=600)["status"] == "completed" and clock.slept == []
+
+
+def test_a_quick_wait_stops_at_the_deadline(serve):
+    client, server, clock = serve(RUNNING)
+    assert client._poll("t1", timeout=-29.75)["status"] == "poll_timeout"  # _poll adds 30 s: 0.25 s are left
+    assert len(server.calls) == 1 and clock.slept == [0.25]
 
 
 def test_an_answer_that_lands_as_the_time_runs_out_is_kept(serve, monkeypatch, file_ok):
