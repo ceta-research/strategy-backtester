@@ -411,6 +411,38 @@ The engine runs the whole grid on each training window. The highest total return
 
 Read `meta.walk_forward.folds` in date order. Each fold gives the inclusive `train_start_epoch` and `train_end_epoch`, `test_start_epoch` and `test_end_epoch`, the winning `config_id` and `param_values`, and `train_return` and `test_return` as fractions of starting capital. When requested, benchmark coverage is recorded per fold. Match `fold` to `params.fold` in the usual sweep rows to inspect a holdout's results. The same configuration can win several folds.
 
+### Estimate implementation shortfall
+
+Use a saved single result, one detailed sweep rank (default 1) or a JSON array of completed trades. The command prints a JSON report and leaves the run untouched. Change one assumption at a time to compare scenarios.
+
+```bash
+python scripts/implementation_shortfall.py result.json --volumes volumes.json --participation-pct 10 --slippage-bps 5
+python scripts/implementation_shortfall.py result.json --volumes volumes.json --participation-pct 25 --slippage-bps 5
+```
+
+Saved trades don't include market volume. Supply a JSON array with one record per bar, matching the trade's `symbol` (including any exchange prefix) and its `entry_epoch` or `exit_epoch`. Use shares on the same split basis as the trade quantity. Here's an offline example using the same inputs in Python.
+
+```python
+from lib.implementation_shortfall import estimate_shortfall
+
+trades = [{"symbol": "NSE:A", "entry_epoch": 1, "exit_epoch": 2, "side": "LONG",
+           "entry_price": 100, "exit_price": 110, "quantity": 100, "charges": 8}]
+volumes = [{"symbol": "NSE:A", "epoch": 1, "volume": 1000},
+           {"symbol": "NSE:A", "epoch": 2, "volume": 400}]
+for cap, bps in [(10, 5), (25, 5), (25, 10)]:
+    report = estimate_shortfall(trades, volumes=volumes, participation_pct=cap, slippage_bps=bps)
+    print(cap, bps, report["summary"])
+```
+
+At 10% participation the exit allows 40 shares. Fees are 3.20 and slippage is 4.20 on 8,400 of turnover. The remaining 60 shares would have earned 600, so shortfall is 607.40. At 25% all 100 shares fit. Shortfall falls to 18.50 at 5 bps and rises to 29 at 10 bps.
+
+- Each symbol and epoch gets a whole-share allowance rounded down from its volume. Trades use it in list order. Both legs must fit, so a round trip on the same bar spends two shares of allowance per share filled.
+- Zero volume allows no fill. An absent bar, null volume or missing symbol leaves that leg uncapped. The report lists those legs in `missing_volume`. The trade's `liquidity_limited` is null unless the other leg proves a limit. The two counts can overlap. Without `--volumes`, all trades have unknown liquidity.
+- The estimate prorates recorded `charges` by filled quantity. It won't recalculate brokerage caps. Use `--fee-bps` to replace those charges or supply a rate when they're absent. Each basis point costs 0.0001 of filled entry plus exit value. The assumed slippage replaces recorded slippage.
+- `shortfall` adds estimated fees, slippage and the signed gross profit forgone on unfilled shares. Missing a loss reduces shortfall. Costs use the trade's currency and round to two decimals per trade. Compare trades in one currency.
+
+This retrospective estimate uses both recorded prices. It doesn't replay cash balances or forecast available volume. Use `--rank 2` for the second detailed run. A compacted result lacks the trades the estimate needs.
+
 ### Drawdown scenarios
 
 To see how changes in the sequence of returns affect maximum drawdown, resample a completed run offline. This example reads the top detailed sweep row and writes a separate report.
