@@ -66,6 +66,8 @@ See the [engine strategy guide](docs/ENGINE_STRATEGY_GUIDE.md) to add a signal g
 
 The [standalone runners](prod_runner/CLAUDE.md) read from `data/` in the working directory. Set `BACKTEST_DATA_DIR` to use another directory. They don't need an API key.
 
+The [multi-day pairs backtest](docs/BACKTEST_GUIDE.md#model-borrow-in-a-multi-day-pair) accepts daily borrow rates and share limits for the short leg.
+
 ## License
 
 MIT

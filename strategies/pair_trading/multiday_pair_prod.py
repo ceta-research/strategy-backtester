@@ -11,16 +11,15 @@ Strategy:
   - Walk-forward β refit quarterly using prior 252 daily closes
   - At end of each trading day: compute daily z-score
   - Position management:
-      • If no position in pair P and |z| > entry_threshold → enter at NEXT day's OPEN
-      • If holding pair P and |z| < exit_target → exit at NEXT day's OPEN
-      • If holding pair P and |z| > exit_stop  → exit at NEXT day's OPEN (stop)
-      • If holding pair P > max_hold_days       → exit at NEXT day's OPEN (time)
+      • At the close, exit on target, stop or time limit before ranking new entries.
+      • Open where |z| > entry_threshold and the short leg can be borrowed.
   - Position sizing: V_pair = capital/max_pairs split β-weighted across legs
   - Cost model: nse_intraday_charges on each leg per round-trip
     (approximation; CNC delivery is slightly cheaper but in same ballpark)
 
-NOT intraday — overnight holds incur margin lock (CNC) on both legs.
+Pass --borrow-json with daily short rates and share limits (docs/BACKTEST_GUIDE.md).
 """
+import argparse
 from pathlib import Path
 import sys, json, time
 from datetime import datetime, timezone, timedelta
@@ -29,10 +28,10 @@ import statistics
 
 import numpy as np
 import polars as pl
-import statsmodels.api as sm
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "prod_runner"))
-from intraday_breakout_prod import (
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from strategies.pair_trading.borrow import BorrowBook, Loan, index_quotes
+from prod_runner.intraday_breakout_prod import (
     load_minute_data, nse_intraday_charges, SECONDS_IN_ONE_DAY,
 )
 
@@ -85,6 +84,8 @@ def build_daily_ohlc(df_minute: pl.DataFrame) -> pl.DataFrame:
 
 
 def refit_beta(daily_y: np.ndarray, daily_x: np.ndarray) -> tuple[float, float]:
+    import statsmodels.api as sm
+
     log_x = np.log(daily_x)
     log_y = np.log(daily_y)
     X = sm.add_constant(log_x)
@@ -107,20 +108,28 @@ class PairState:
         self.entry_z = None
         self.notional_y = 0.0
         self.notional_x = 0.0
+        self.loan = None
         self.exit_pending = None        # set at EOD signal; executed next-day open
 
 
 def open_position(pair: PairState, side: str, y_price: float, x_price: float,
-                  per_pair_capital: float, slip: float, dk: int, z: float):
+                  per_pair_capital: float, slip: float, dk: int, z: float,
+                  *, borrow=None, active=()) -> bool:
     beta = abs(pair.beta) if pair.beta != 0 else 1.0
     v_y = per_pair_capital / (1.0 + beta)
     v_x = beta * v_y
     if side == "long_y":
         entry_y = y_price * (1 + slip / 10000)
         entry_x = x_price * (1 - slip / 10000)
+        loan = Loan(pair.x_sym, v_x / entry_x)
     else:
         entry_y = y_price * (1 - slip / 10000)
         entry_x = x_price * (1 + slip / 10000)
+        loan = Loan(pair.y_sym, v_y / entry_y)
+    if borrow is not None and not borrow.allows(loan, pair.label, dk, active):
+        return False
+
+    pair.loan = loan
     pair.in_position = True
     pair.position_side = side
     pair.entry_y_price = entry_y
@@ -130,6 +139,7 @@ def open_position(pair: PairState, side: str, y_price: float, x_price: float,
     pair.notional_y = v_y
     pair.notional_x = v_x
     pair.exit_pending = None
+    return True
 
 
 def close_position(pair: PairState, y_price: float, x_price: float,
@@ -149,7 +159,7 @@ def close_position(pair: PairState, y_price: float, x_price: float,
     pnl_gross = ret_y * v_y + ret_x * v_x
     cost_y = nse_intraday_charges(v_y)
     cost_x = nse_intraday_charges(v_x)
-    pnl = pnl_gross - cost_y - cost_x
+    pnl = pnl_gross - cost_y - cost_x - pair.loan.cost
     rec = {
         "pair": pair.label, "side": side,
         "entry_z": round(pair.entry_z, 3),
@@ -163,9 +173,13 @@ def close_position(pair: PairState, y_price: float, x_price: float,
         "v_x": round(v_x, 0),
         "pnl_gross": round(pnl_gross, 2),
         "costs": round(cost_y + cost_x, 2),
+        "short_symbol": pair.loan.symbol, "short_quantity": pair.loan.quantity,
+        "borrow_cost": pair.loan.cost,
+        "missing_borrow_rate_dates": pair.loan.missing_rate_dates,
         "pnl": round(pnl, 2),
         "exit_type": exit_type,
     }
+    pair.loan = None
     pair.in_position = False
     pair.position_side = None
     pair.exit_pending = None
@@ -173,7 +187,20 @@ def close_position(pair: PairState, y_price: float, x_price: float,
 
 
 def run_sim(daily_ohlc: dict, top_pairs: list[dict], config: dict) -> tuple[list, list]:
+    """Keep the original two-list interface for callers that only need trades and equity."""
+    result = run_backtest(daily_ohlc, top_pairs, config)
+    return result["trades"], result["equity"]
+
+
+def run_backtest(daily_ohlc: dict, top_pairs: list[dict], config: dict) -> dict:
+    """Return trades, equity and a borrow report. Supply daily quotes in config["borrow"]."""
+    quotes = index_quotes(config["borrow"]) if "borrow" in config else None
+    return _simulate(daily_ohlc, top_pairs, config, quotes)
+
+
+def _simulate(daily_ohlc, top_pairs, config, quotes):
     """daily_ohlc[symbol][date_key] = {'open': float, 'close': float}."""
+    borrow = BorrowBook(quotes)
     slip = config["slippage_bps"]
     z_window = config["z_window_days"]
     beta_window = config["beta_refit_window_days"]
@@ -216,8 +243,9 @@ def run_sim(daily_ohlc: dict, top_pairs: list[dict], config: dict) -> tuple[list
             s = float(np.log(y_dc[dk]["close"]) - ps.beta * np.log(x_dc[dk]["close"]))
             spread_history[pi].append((dk, s))
     pop_lens = [len(h) for h in spread_history]
-    print(f"  Pre-populated spread_history: min={min(pop_lens)}, max={max(pop_lens)}, "
-          f"median={int(np.median(pop_lens))} per pair")
+    if pop_lens:
+        print(f"  Pre-populated spread_history: min={min(pop_lens)}, max={max(pop_lens)}, "
+              f"median={int(np.median(pop_lens))} per pair")
 
     margin = float(config["initial_capital"])
     equity = [(start_ep, margin)]
@@ -227,7 +255,14 @@ def run_sim(daily_ohlc: dict, top_pairs: list[dict], config: dict) -> tuple[list
     for di, date_key in enumerate(sim_date_keys):
         day_epoch = date_key * SECONDS_IN_ONE_DAY
 
-        # ── 1. EXECUTE pending exits at TODAY's OPEN ─────────────────
+        if di and quotes is not None:
+            previous = sim_date_keys[di - 1]
+            for ps in pair_states:
+                if ps.in_position:
+                    mark = daily_ohlc[ps.loan.symbol][previous]["close"]
+                    borrow.accrue(ps.loan, previous, date_key, mark)
+
+        # Execute any pending exits at today's open.
         for ps in pair_states:
             if ps.in_position and ps.exit_pending:
                 y_open = daily_ohlc[ps.y_sym][date_key]["open"]
@@ -241,14 +276,7 @@ def run_sim(daily_ohlc: dict, top_pairs: list[dict], config: dict) -> tuple[list
                 margin += pnl
                 trades.append(rec)
 
-        # ── 2. EXECUTE pending entries at TODAY's OPEN ───────────────
-        # (Filled by the EOD logic on the PRIOR sim day; carried via
-        #  ps.exit_pending = None and a separate pending_entry list.
-        #  For simplicity, we record entries directly in step 4 below
-        #  and execute "at open" by using TODAY's close — equivalent
-        #  to "next-bar entry" which avoids the same-bar look-ahead.)
-
-        # ── 3. β refit ───────────────────────────────────────────────
+        # Refit beta on prior closes.
         if days_since_refit >= refit_every:
             days_since_refit = 0
             for ps in pair_states:
@@ -263,15 +291,13 @@ def run_sim(daily_ohlc: dict, top_pairs: list[dict], config: dict) -> tuple[list
                     try:
                         a, b = refit_beta(y_arr, x_arr)
                         ps.alpha, ps.beta = a, b
+                    except ImportError:
+                        raise
                     except Exception:
                         pass
         days_since_refit += 1
 
-        # ── 4. Compute today's z and signals — execute at TODAY's CLOSE ─
-        # Decision at EOD using today's close; entries/exits happen at this
-        # close. Same-day entry/exit using close avoids look-ahead bias.
-
-        # Collect signals + execute exits, then entries
+        # Compute signals at today's close and execute exits before entries.
         pair_decisions = []  # list of (pi, action, z, y_close, x_close)
         for pi, ps in enumerate(pair_states):
             y_dc = daily_ohlc.get(ps.y_sym, {})
@@ -322,20 +348,24 @@ def run_sim(daily_ohlc: dict, top_pairs: list[dict], config: dict) -> tuple[list
                 trades.append(rec)
 
         # Execute entries (sorted by |z|, capped by max_pairs)
-        current_open = sum(1 for ps in pair_states if ps.in_position)
-        slots = max_pairs - current_open
+        active = [ps.loan for ps in pair_states if ps.in_position]
+        # Closed trades already include borrow in margin. Deduct only outstanding accruals.
+        capital = margin - sum(loan.cost for loan in active)
         entry_sigs = sorted(
             [(abs(z), pi, z, y_p, x_p) for (pi, a, z, y_p, x_p) in pair_decisions
              if a == "entry"],
             reverse=True,
-        )[:slots]
+        )
         for (_, pi, z, y_p, x_p) in entry_sigs:
+            if len(active) >= max_pairs or capital <= 0:
+                break
             ps = pair_states[pi]
             side = "short_y" if z > 0 else "long_y"
-            per_pair_cap = margin / max_pairs
-            open_position(ps, side, y_p, x_p, per_pair_cap, slip, date_key, z)
+            if open_position(ps, side, y_p, x_p, capital / max_pairs, slip, date_key, z,
+                             borrow=borrow, active=active):
+                active.append(ps.loan)
 
-        equity.append((day_epoch, margin))
+        equity.append((day_epoch, capital))
         if (di + 1) % 200 == 0:
             day_str = datetime.fromtimestamp(day_epoch, tz=timezone.utc).strftime("%Y-%m-%d")
             in_pos = sum(1 for ps in pair_states if ps.in_position)
@@ -345,7 +375,7 @@ def run_sim(daily_ohlc: dict, top_pairs: list[dict], config: dict) -> tuple[list
 
     # Force-close any open positions at end of sim using last close
     last_dk = sim_date_keys[-1] if sim_date_keys else None
-    if last_dk:
+    if last_dk is not None:
         for ps in pair_states:
             if ps.in_position:
                 y_p = daily_ohlc[ps.y_sym][last_dk]["close"]
@@ -357,7 +387,7 @@ def run_sim(daily_ohlc: dict, top_pairs: list[dict], config: dict) -> tuple[list
                 trades.append(rec)
         equity.append((last_dk * SECONDS_IN_ONE_DAY, margin))
 
-    return trades, equity
+    return {"trades": trades, "equity": equity, "borrow": borrow.report(trades)}
 
 
 def metrics(equity, trades, initial_capital):
@@ -395,6 +425,16 @@ def metrics(equity, trades, initial_capital):
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Run the multi-day pairs backtest")
+    parser.add_argument("--borrow-json", type=Path, help="JSON list of daily stock borrow quotes")
+    args = parser.parse_args()
+    quotes = None
+    if args.borrow_json:
+        try:
+            quotes = index_quotes(json.loads(args.borrow_json.read_text()))
+        except (OSError, ValueError) as exc:
+            parser.error(f"--borrow-json: {exc}")
+
     print("=" * 70)
     print("PAIR TRADING — Multi-Day Variant (cointegration-aligned holds)")
     print("=" * 70)
@@ -432,7 +472,8 @@ def main():
         print(f"{'=' * 70}")
         cfg = {**CONFIG, "slippage_bps": slip}
         t_run = time.time()
-        trades, equity = run_sim(daily_ohlc, top_pairs, cfg)
+        result = _simulate(daily_ohlc, top_pairs, cfg, quotes)
+        trades, equity = result["trades"], result["equity"]
         elapsed = time.time() - t_run
         m = metrics(equity, trades, CONFIG["initial_capital"])
 
@@ -486,6 +527,7 @@ def main():
         all_results[slip] = {
             "metrics": m, "metrics_oos": m_oos, "per_year": py,
             "exit_types": dict(exits), "per_pair": pp,
+            "borrow": result["borrow"], "trades": trades,
         }
 
         print(f"\n  RESULT slip={slip}bps (full 2022-2025, IS-biased):")
@@ -495,6 +537,9 @@ def main():
             print(f"  RESULT slip={slip}bps (OOS 2025 only):")
             print(f"    CAGR={m_oos['cagr']}% MDD={m_oos['mdd']}% Sharpe={m_oos['sharpe']} "
                   f"Calmar={m_oos['calmar']} Trades={m_oos['trades']} WR={m_oos['win_rate']}%")
+        report = result["borrow"]
+        print(f"    Borrow {report['status']}, cost={report['total_cost']:,.2f}, "
+              f"rejected openings={len(report['rejected_openings'])}")
         print(f"  (sim {elapsed:.0f}s)")
 
     out_path = "multiday_pair_v0.json"

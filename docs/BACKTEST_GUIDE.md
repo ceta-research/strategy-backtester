@@ -123,6 +123,35 @@ rows = CetaResearch().query("""
 """)
 ```
 
+## Model borrow in a multi-day pair
+
+The [multi-day pairs runner](../strategies/pair_trading/multiday_pair_prod.py) reads local NSE minute data and `pair_discovery_phase1.json`. Follow the [standalone setup](../prod_runner/CLAUDE.md) and run discovery first. Supply a JSON list with one row per symbol and session date. Rates are non-negative annual percentages and limits are whole shares. Use the same `.NS` symbols as the price data.
+
+```json
+[
+  {"symbol": "ABC.NS", "date": "2025-01-03", "annual_rate_pct": 3.65, "available_quantity": 100},
+  {"symbol": "ABC.NS", "date": "2025-01-06", "annual_rate_pct": 7.30, "available_quantity": 0}
+]
+```
+
+Save the list as `borrow.json` and run the simulation from the repository root.
+
+```bash
+python strategies/pair_trading/multiday_pair_prod.py --borrow-json borrow.json
+```
+
+`available_quantity` is the total number of shares the portfolio can borrow in that stock. Each pair needs its full short quantity, the short leg's notional divided by its entry price after slippage. Existing loans count against the limit. Covers release shares before new entries. If a pair won't fit, both legs stay flat and the next ranked pair can take the slot. A lower limit doesn't force a cover.
+
+The annual percentage applies to the short shares at each session's close for the calendar days until the next simulated session. For 100 shares at 200 on Friday, the weekend costs 6 (20,000 × 3.65% × 3/365). If Monday's close is 210, holding until Tuesday adds 4.20. A same-day cover costs nothing to borrow. Equity and position sizing reflect accrued fees. Each trade reports `borrow_cost` separately from trading `costs`, and `pnl` includes both.
+
+Each slippage run in `multiday_pair_v0.json` includes `trades` and a `borrow` report with `total_cost` and `rejected_openings`. Read `borrow.status` before comparing returns.
+
+* `complete` means every required quote was present. A zero rate is free borrow. Zero shares reject an opening.
+* `missing_data` means an opening lacked availability or a holding interval lacked a rate. Missing or null availability rejects the opening, including when the list is empty. A missing or null rate leaves the interval uncharged and records its start in the trade's `missing_borrow_rate_dates`. A later quote never fills a gap.
+* `not_supplied` means the run omitted borrow input. It keeps the original unrestricted openings and zero fees for borrowing.
+
+In Python, call `run_backtest(daily_ohlc, top_pairs, config)` with the list in `config["borrow"]` to get trades, equity and the report. The existing `run_sim` function still returns the trades and equity lists.
+
 ## Execution Rules (Non-Negotiable)
 
 These rules prevent the biases that inflated our early results by 15-20pp CAGR.
