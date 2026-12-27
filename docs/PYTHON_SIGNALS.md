@@ -75,3 +75,5 @@ SignalError: line 9: ZeroDivisionError: division by zero (deciding 2025-03-31)
 The result is the usual sweep of one configuration, and each trade carries the `rule` block [a rule's trades have](STRATEGY_RULES.md#what-the-result-adds), with the function's name as its only node.
 
 `meta.python_package` holds the entry point, the schema version, the environment, the three revision values you sent, and `rebalances`. The result never holds the source.
+
+For each decision date, `detailed[0].universe` uses the [same candidate list and result format as a rule](STRATEGY_RULES.md#inspect-the-universe-at-a-rebalance). Here `eligible` lists the instruments in `inputs.observations`, including any the function gave no weight. The `no_recent_close` group in `excluded` lists candidates with no usable close that session or in the five preceding sessions.

@@ -367,6 +367,8 @@ The engine's pipelines (`engine/pipeline.py`, `engine/intraday_pipeline.py` and 
   - `started_at`, `seconds`, `peak_rss_mb`, `peak_child_rss_mb`: when the run started, how long it took from the first fetch on, and the peak memory of the process and of its largest child, in MiB.
 - `param_values`, in each `all_configs` and `detailed` row of an EOD sweep, after `params`: the row's value of every scanner, entry, exit and simulation param, the values its `config_id` stands for (`scripts/decode_config_id.py` gives the same).
 
+A [rule](STRATEGY_RULES.md#inspect-the-universe-at-a-rebalance) or [Python signal](PYTHON_SIGNALS.md#what-the-result-adds) run records eligible instruments and reasons for exclusion by decision date in `detailed[0].universe`.
+
 An EOD run whose `static.benchmark` names one adds `meta.benchmark`: `ref` (the config's reference), `name` (an index's name from `fmp.index_list`, a symbol's own symbol), `kind` (`index` or `symbol`), `table` (where its prices came from), `currency`, `dividends` (how dividends stand on each side, and for a symbol how splits and demergers do), `base_date` (the trade date of the close every value is measured from), `filled_sessions` (run sessions the series missed, which take the last close; 0 when there is no benchmark), `risk_free_rate` (the annual rate alpha is measured over) and `reason`: `null`, or why the result carries no benchmark (`engine/benchmark.py`'s fixed texts).
 
 ### Walk-forward experiments

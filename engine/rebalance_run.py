@@ -28,6 +28,46 @@ REVISION_ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 
+class UniverseHistory:
+    """Record each known listing once per decision, sharing instrument ids across dates."""
+
+    def __init__(self, bars, universe, members):
+        if "symbols" in universe:
+            # Even a requested symbol that never prints a bar has an instrument id.
+            exchange = bars["exchange"][0]
+            self.listings = [(s, f"{exchange}:{s}", 0) for s in sorted(members)]
+        else:
+            # Use session bars before dropping unusable closes. A symbol fetched only for a named
+            # operand isn't part of the exchange, and a later listing mustn't appear in earlier exclusions.
+            first = (bars.group_by("symbol", maintain_order=True)
+                     .agg(pl.col("instrument").first(), pl.col("date_epoch").min()).sort("instrument"))
+            self.listings = [row for row in first.iter_rows() if row[0] in members]
+        self.dates = {}
+
+    def record(self, at, available, missing_reason, rejected=None):
+        """Group missing readings separately from available symbols that failed a rule filter."""
+        eligible, groups = [], {}
+        for symbol, instrument, first in self.listings:
+            if first > at:
+                continue
+            if symbol not in available:
+                key = (missing_reason, None)
+            elif rejected and symbol in rejected:
+                key = rejected[symbol]
+            else:
+                eligible.append(instrument)
+                continue
+            groups.setdefault(key, []).append(instrument)
+
+        excluded = []
+        for (reason, index), instruments in sorted(groups.items()):
+            group = {"reason": reason, "instruments": instruments}
+            if index is not None:
+                group["filter_index"] = index
+            excluded.append(group)
+        self.dates[session_date_str(at)] = {"eligible": eligible, "excluded": excluded}
+
+
 @dataclass
 class Strategy:
     """What differs between a rule and a Python signal. A named symbol with no prices ends the run."""
@@ -37,7 +77,8 @@ class Strategy:
     rebalance: dict
     named: set[str]
     history_days: int
-    decide: Callable[[pl.DataFrame, list[int], list[int], set[str]], list[tuple[int, Decision | None]]]
+    decide: Callable[[pl.DataFrame, list[int], list[int], set[str], UniverseHistory],
+                     list[tuple[int, Decision | None]]]
     meta_key: str
     meta: dict
     config: dict
@@ -149,13 +190,14 @@ def _prices(bars, start):
     return prices, instruments
 
 
-def _record(sweep, spec, account, instruments, decided, comparison):
+def _record(sweep, spec, account, instruments, decided, comparison, history):
     static = spec.config["static"]
     capital = static["start_margin"]
     row = {"config_id": "1_1_1_1"}
     result = BacktestResult(static["strategy_type"], row, "PORTFOLIO", spec.universe["exchange"], capital,
                             slippage_bps=sweep.meta["slippage_bps"], equity_curve_frequency=Frequency.DAILY_TRADING,
                             opens_with_capital=True)
+    result.universe = history.dates
     if "execution_profile" in sweep.meta:
         result.strategy["execution_profile"] = sweep.meta["execution_profile"]
     result.add_equity_point(min(static["start_epoch"], account.curve[0][0] - DAY), capital)
@@ -229,7 +271,8 @@ def run(spec, profile):
     if not due:
         return sweep.stop("no rebalance falls in the requested window")
     readable = bars.select("symbol", "instrument", "date_epoch", "close", "average_price", "volume")
-    decided = spec.decide(readable.filter(_priced("close")), sessions, due, members)
+    history = UniverseHistory(bars, spec.universe, members)
+    decided = spec.decide(readable.filter(_priced("close")), sessions, due, members, history)
     if all(d is None for _, d in decided):
         return sweep.stop("no rebalance could be decided without more price history")
 
@@ -240,4 +283,4 @@ def run(spec, profile):
                        capital=capital, profile=profile)
     comparison = benchmark.Benchmark.fetch(ref, provider, data_provider, remove_price_oscillations(compared),
                                            [exchange], start, end)
-    return _record(sweep, spec, account, instruments, decided, comparison)
+    return _record(sweep, spec, account, instruments, decided, comparison, history)

@@ -77,6 +77,7 @@ class BacktestResult:
         self._frequency = equity_curve_frequency
         self.equity_curve = []       # [(epoch, value)]
         self.trades = []             # [trade_dict]
+        self.universe = {}           # decision date -> eligible instruments and exclusions
         self.benchmark_values = []   # [(epoch, value)]
         self.costs = {"total_charges": 0.0, "total_slippage": 0.0}
         self._computed = None
@@ -188,6 +189,7 @@ class BacktestResult:
             "comparison": core["comparison"],
             "equity_curve": self._curve_points(bench_curve is not None),
             "trades": self.trades,
+            **({"universe": self.universe} if self.universe else {}),
             "monthly_returns": monthly,
             "yearly_returns": yearly,
             "costs": {
@@ -221,8 +223,8 @@ class BacktestResult:
 
         Strips everything except summary, strategy, benchmark, comparison,
         and costs from the cached result. After compact(), to_dict() still
-        returns a valid dict but equity_curve, trades, monthly/yearly
-        breakdowns will be empty. Sets `compacted=True` in the dict so
+        returns a valid dict with empty equity_curve, trades and monthly/yearly
+        breakdowns. It omits the universe history. Sets `compacted=True` so
         consumers can distinguish compaction from a genuinely empty run.
 
         Call after sweep.add_config() in loops with 1000+ configs.
@@ -232,11 +234,13 @@ class BacktestResult:
         # Clear raw data
         self.equity_curve = []
         self.trades = []
+        self.universe = {}
         self.benchmark_values = []
         # Strip heavy serialized data from cached dict
         if self._computed:
             self._computed["equity_curve"] = []
             self._computed["trades"] = []
+            self._computed.pop("universe", None)
             self._computed["monthly_returns"] = {}
             self._computed["yearly_returns"] = []
             self._computed["compacted"] = True
@@ -608,6 +612,7 @@ class SweepResult:
                 "comparison": d.get("comparison"),
                 "equity_curve": d.get("equity_curve", []),
                 "trades": d.get("trades", []),
+                **({"universe": d["universe"]} if "universe" in d else {}),
                 "monthly_returns": d.get("monthly_returns", {}),
                 "yearly_returns": d.get("yearly_returns", []),
                 "costs": d.get("costs", {}),
