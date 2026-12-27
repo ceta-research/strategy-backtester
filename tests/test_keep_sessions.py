@@ -214,7 +214,11 @@ def outcome(sweep):
 @pytest.mark.parametrize("strategy", STRATEGIES)
 def test_stray_weekend_bars_change_nothing_in_a_run(strategy, tmp_path, monkeypatch):
     synth.serve_fundamentals(monkeypatch)
-    whole = synth.bars({("S0", 650): 0.85, ("S3", 680): 0.8, ("S2", 500): 0.9})
+    # With weekends removed, the first 63-day screen with 504 prior sessions
+    # falls on day 748. Leave room for a dip after that screen.
+    n_days = 800 if strategy == "quality_dip_tiered" else synth.N_DAYS
+    whole = synth.bars({("S0", 650): 0.85, ("S3", 680): 0.8, ("S2", 500): 0.9, ("S4", 770): 0.85},
+                       n_days=n_days)
     clean = trading_weeks(whole)
     # Strays at prices of their own, so a run that reads one can't come out the same.
     strays = whole.filter(~pl.col("date_epoch").is_in(clean["date_epoch"].unique().to_list()),
@@ -222,6 +226,7 @@ def test_stray_weekend_bars_change_nothing_in_a_run(strategy, tmp_path, monkeypa
     strays = strays.with_columns(pl.col("open", "high", "low", "close", "average_price") * 1.4)
     cfg = synth.default_config(strategy)
     cfg["static"]["data_provider"] = "nse_charting"
+    cfg["static"]["end_epoch"] = synth.day(n_days - 1)
     want = run(tmp_path, cfg, clean)
     got = run(tmp_path, cfg, stacked(clean, strays.select(clean.columns)))
     assert want.configs and outcome(got) == outcome(want)

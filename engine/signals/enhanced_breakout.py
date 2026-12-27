@@ -32,9 +32,7 @@ from engine.config_loader import (
 )
 from engine.signals.base import (
     register_strategy,
-    add_next_day_values,
     rank_by_momentum,
-    run_scanner,
     walk_forward_exit,
     finalize_orders,
     exit_fill_param,
@@ -45,8 +43,7 @@ from engine.signals.base import (
     build_regime_filter,
     compute_direction_score,
 )
-
-TRADING_DAYS_PER_YEAR = 252
+from engine.signals.quality_dip_tiered import TRADING_DAYS_PER_YEAR, periodic_universe, prepare_screening
 
 
 class EnhancedBreakoutSignalGenerator:
@@ -114,15 +111,10 @@ class EnhancedBreakoutSignalGenerator:
                     df_tick_data, n_day_ma=ds_ma
                 )
 
-        # -- Phase 1: Scanner (per-day liquidity filter) --
-        shortlist_tracker, df_trimmed = run_scanner(context, df_tick_data)
+        df_ind, _ = prepare_screening(context, df_tick_data, start_epoch)
+        epochs = sorted(df_ind["date_epoch"].unique().to_list())
 
-        # -- Phase 2: Compute indicators --
-        df_ind = df_tick_data.clone()
-        df_ind = add_next_day_values(df_ind)
-        df_ind = df_ind.sort(["instrument", "date_epoch"])
-
-        # -- Phase 3: Generate orders per entry/exit config --
+        # Generate orders per entry/exit config.
         t1 = time.time()
         all_order_rows = []
 
@@ -238,86 +230,17 @@ class EnhancedBreakoutSignalGenerator:
                 ).alias("momentum_return")
             )
 
-            # Trim to sim range, merge scanner IDs
-            df_signals = df_signals.filter(
-                pl.col("date_epoch") >= start_epoch
-            )
-            df_signals = df_signals.with_columns(
-                (
-                    pl.col("instrument").cast(pl.Utf8)
-                    + pl.lit(":")
-                    + pl.col("date_epoch").cast(pl.Utf8)
-                ).alias("uid")
-            )
-            scanner_ids_df = df_trimmed.select(
-                ["uid", "scanner_config_ids"]
-            ).unique(subset=["uid"])
-            df_signals = df_signals.join(
-                scanner_ids_df, on="uid", how="left"
-            )
+            def momentum_members(day):
+                ranked = rank_by_momentum(day.drop_nulls("momentum_return"))
+                top_n = max(1, int(ranked.height * momentum_percentile))
+                return set(ranked["instrument"].head(top_n).to_list())
 
-            # Build quality universe (re-screen periodically)
-            epochs = sorted(
-                df_signals["date_epoch"].unique().to_list()
-            )
-            rescreen_interval = rescreen_days * 86400
-            rerank_interval = rerank_days * 86400
-
-            quality_universe = {}
-            last_screen_epoch = None
-            for epoch in epochs:
-                if (
-                    last_screen_epoch is not None
-                    and (epoch - last_screen_epoch) < rescreen_interval
-                ):
-                    quality_universe[epoch] = quality_universe[
-                        last_screen_epoch
-                    ]
-                    continue
-                day_data = df_signals.filter(
-                    (pl.col("date_epoch") == epoch)
-                    & (pl.col("scanner_config_ids").is_not_null())
-                    & (pl.col("is_quality") == True)  # noqa: E712
-                )
-                quality_universe[epoch] = set(
-                    day_data["instrument"].to_list()
-                )
-                last_screen_epoch = epoch
-
-            # Build momentum universe (top N% by trailing return)
-            momentum_universe = {}
-            last_rank_epoch = None
-            for epoch in epochs:
-                if (
-                    last_rank_epoch is not None
-                    and (epoch - last_rank_epoch) < rerank_interval
-                ):
-                    momentum_universe[epoch] = momentum_universe[
-                        last_rank_epoch
-                    ]
-                    continue
-                day_data = (
-                    df_signals.filter(
-                        (pl.col("date_epoch") == epoch)
-                        & (pl.col("scanner_config_ids").is_not_null())
-                        & (pl.col("momentum_return").is_not_null())
-                    ).pipe(rank_by_momentum)
-                )
-                total_stocks = day_data.height
-                top_n = max(1, int(total_stocks * momentum_percentile))
-                momentum_universe[epoch] = set(
-                    day_data["instrument"].head(top_n).to_list()
-                )
-                last_rank_epoch = epoch
-
-            # Intersect quality and momentum universes
-            combined_universe = {}
-            for epoch in epochs:
-                q = quality_universe.get(epoch, set())
-                m = momentum_universe.get(epoch, set())
-                intersection = q & m
-                if intersection:
-                    combined_universe[epoch] = intersection
+            quality_universe = periodic_universe(df_signals, epochs, start_epoch, rescreen_days)
+            momentum_universe = periodic_universe(df_signals, epochs, start_epoch, rerank_days, momentum_members)
+            combined_universe = {
+                epoch: quality & momentum_universe[epoch] for epoch, quality in quality_universe.items()
+            }
+            df_signals = df_signals.filter(pl.col("date_epoch") >= start_epoch)
 
             pool_sizes = [
                 len(v) for v in combined_universe.values() if v
