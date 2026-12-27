@@ -15,6 +15,7 @@ import traceback
 
 sys.path.insert(0, os.getcwd())
 
+from engine import hosted
 from engine.pipeline import run_pipeline
 from lib.backtest_result import BacktestResult, SweepResult
 
@@ -40,7 +41,7 @@ def main():
     try:
         if isinstance(result, SweepResult):
             print(f"\nSweep complete: {len(result.configs)} configs in {elapsed}s")
-            result.save("result.json")
+            result.save("result.json", max_bytes=hosted.MAX_RESULT_BYTES)
             print(f"Results written to result.json ({len(result.configs)} configs)")
             result.print_leaderboard(top_n=10)
         elif isinstance(result, BacktestResult):

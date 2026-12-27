@@ -28,7 +28,7 @@ def main():
     elapsed = round(time.time() - start, 1)
     print(f"\nSweep complete: {len(sweep.configs)} configs in {elapsed}s")
 
-    sweep.save("results.json")
+    sweep.save("results.json", top_n=0)  # The remote runner downloads only all_configs.
     print(f"Results written to results.json ({len(sweep.configs)} configs)")
 
     # Print compact summary to stdout for parsing when file download unavailable

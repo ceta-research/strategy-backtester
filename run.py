@@ -118,7 +118,7 @@ def main():
             warnings = sweep.provenance.warning_list() if sweep.provenance else []
             fail(sweep.no_result_kind, sweep.no_result_reason or "the run produced no result", 1, warnings)
     elif args.output:
-        sweep.save(args.output, catalog=not is_hosted)
+        sweep.save(args.output, catalog=not is_hosted, max_bytes=hosted.MAX_RESULT_BYTES if is_hosted else None)
         print(f"\nResults written to: {args.output}")
     else:
         sweep.print_leaderboard()

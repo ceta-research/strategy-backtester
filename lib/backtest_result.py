@@ -21,7 +21,7 @@ Config sweep:
         # ... run simulation, add equity points and trades ...
         r.set_benchmark_values(bm_epochs, bm_values)
         sweep.add_config(params, r)
-    sweep.save("result.json", top_n=20)
+    sweep.save("result.json")
 
 See docs/BACKTEST_GUIDE.md for full schema and usage.
 """
@@ -534,12 +534,34 @@ class BacktestResult:
 
 # ── Sweep Result ─────────────────────────────────────────────────────────
 
-class SweepResult:
-    """Collects results from a parameter sweep.
+_SWEEP_SEPARATORS = (",", ":")
 
-    All configs get summary metrics in the output. Only the top N
-    (by sort_by metric) get full detail: equity curve, trades,
-    monthly/yearly breakdowns.
+
+def _fit_sweep_detail(output, max_bytes):
+    """Keep the longest prefix of complete ranked details that fits alongside all summaries."""
+    # JSON escapes non-ASCII by default. Count one row at a time so we never buffer the whole file.
+    base = {**output, "top_n_detailed": 0, "detailed": []}
+    size = len(json.dumps(base, separators=_SWEEP_SEPARATORS))
+    if size > max_bytes:
+        raise ValueError(f"Sweep summaries alone exceed the {max_bytes} byte result limit")
+
+    details = output["detailed"]
+    for rank, row in enumerate(details, 1):
+        size += len(json.dumps(row, separators=_SWEEP_SEPARATORS))
+        if rank > 1:
+            size += 1  # comma between rows
+        # The base already includes one digit for top_n_detailed.
+        if size + len(str(rank)) - 1 > max_bytes:
+            del details[rank - 1:]
+            output["top_n_detailed"] = len(details)
+            break
+
+
+class SweepResult:
+    """Collects a parameter sweep. Summaries and details follow the same ranking.
+
+    By default every config keeps its equity curve, trades and return breakdowns.
+    An explicit detail limit leaves the remaining configs in the summary table.
     """
 
     def __init__(self, strategy_name, instrument, exchange, capital,
@@ -590,7 +612,7 @@ class SweepResult:
         values = self.param_values.get(params.get("config_id"))
         return {"params": params} if values is None else {"params": params, "param_values": values}
 
-    def _to_dict(self, top_n=20, sort_by="calmar_ratio"):
+    def _to_dict(self, top_n=None, sort_by="calmar_ratio"):
         """Build sweep output dict without writing to disk."""
         sorted_configs = self._sorted(sort_by)
 
@@ -600,7 +622,6 @@ class SweepResult:
             d = result.to_dict()
             all_summaries.append({**self._row(params), **d["summary"]})
 
-        # Top N: full detail
         detailed = []
         for i, (params, result) in enumerate(sorted_configs[:top_n]):
             d = result.to_dict()
@@ -626,27 +647,30 @@ class SweepResult:
             **provenance,
             "sort_by": sort_by,
             "total_configs": len(self.configs),
-            "top_n_detailed": min(top_n, len(self.configs)),
+            "top_n_detailed": len(detailed),
             "all_configs": all_summaries,
             "detailed": detailed,
         }
 
-    def save(self, path="result.json", top_n=20, sort_by="calmar_ratio", catalog=True):
+    def save(self, path="result.json", top_n=None, sort_by="calmar_ratio", catalog=True, *, max_bytes=None):
         """Save consolidated sweep result.
 
         Args:
             path: Output file path. Missing parent directories are created.
-            top_n: Number of configs to include full detail for.
+            top_n: Keep full detail for this many ranked configs (default: all).
             sort_by: Metric key to sort configs by (descending).
             catalog: Also append the top summaries to results/catalog.jsonl in the repo.
+            max_bytes: Limit file size by dropping the lowest ranked details first.
         """
         output = self._to_dict(top_n, sort_by)
+        if max_bytes is not None:
+            _fit_sweep_detail(output, max_bytes)
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         with open(path, "w") as f:
-            json.dump(output, f)  # no indent for sweeps (size)
+            json.dump(output, f, separators=_SWEEP_SEPARATORS)
         size_mb = os.path.getsize(path) / (1024 * 1024)
         print(f"  Saved {path} ({size_mb:.1f} MB, {len(self.configs)} configs, "
-              f"top {min(top_n, len(self.configs))} detailed)")
+              f"top {output['top_n_detailed']} detailed)")
 
         if catalog:
             try:
