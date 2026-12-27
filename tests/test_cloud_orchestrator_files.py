@@ -32,6 +32,10 @@ def _imported_modules(path):
 
 class TestDiscoverFiles(unittest.TestCase):
 
+    def test_standalone_scripts_can_import_factor_validation(self):
+        files = CloudOrchestrator(cr=None).discover_files("all")
+        self.assertIn("lib/factor_validation.py", files)
+
     def test_eod_upload_includes_the_rule_evaluator_and_its_contract(self):
         files = CloudOrchestrator.__new__(CloudOrchestrator).discover_files("eod")
         self.assertIn("engine/rule_evaluator.py", files)
