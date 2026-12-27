@@ -586,6 +586,50 @@ def test_a_hosted_run_writes_only_its_result(tmp_path, monkeypatch, stub_data, c
     assert not catalog_file.exists()
 
 
+def test_hosted_sweep_saves_the_detail_of_every_config(tmp_path, monkeypatch, stub_data):
+    cfg = synthetic_config()
+    cfg["simulation"]["max_order_value"] = [
+        {"type": "fixed", "value": 100_000 + i * 1_000} for i in range(24)
+    ]
+    expected = {}
+
+    def record_results(path):
+        sweep = pipeline.run_pipeline(path)
+        for params, result in sweep.configs:
+            expected[params["config_id"]] = result.to_dict()
+        return sweep
+
+    monkeypatch.setattr(run, "run_pipeline", record_results)
+    code, out = run_main(tmp_path, monkeypatch, cfg)
+    assert code == 0
+    result = json.loads(out.read_text())
+    assert result["total_configs"] == result["top_n_detailed"] == 24
+    rows = result["all_configs"]
+    assert len({row["final_value"] for row in rows}) == 24
+    for rank, (row, detail) in enumerate(zip(rows, result["detailed"], strict=True), 1):
+        assert detail["rank"] == rank
+        assert row == {"params": detail["params"], "param_values": detail["param_values"], **detail["summary"]}
+        source = expected[row["params"]["config_id"]]
+        for key in ("summary", "equity_curve", "trades", "monthly_returns", "yearly_returns", "costs"):
+            assert detail[key] == source[key]
+
+
+def test_only_hosted_runs_apply_the_archive_limit(tmp_path, monkeypatch, catalog_file):
+    sweep = backtest_result.SweepResult("test", "PORTFOLIO", "NSE", 1_000_000)
+    for i in range(2):
+        params = {"config_id": str(i)}
+        sweep.add_config(params, backtest_result.BacktestResult("test", params, "PORTFOLIO", "NSE", 1_000_000))
+    monkeypatch.setattr(run, "run_pipeline", lambda path: sweep)
+    reference = tmp_path / "limited.json"
+    sweep.save(reference, top_n=1, catalog=False)
+    monkeypatch.setattr(run, "MAX_RESULT_BYTES", reference.stat().st_size)
+
+    for is_hosted, expected in ((True, 1), (False, 2)):
+        code, out = run_main(tmp_path, monkeypatch, synthetic_config(), is_hosted=is_hosted)
+        assert code == 0
+        assert json.loads(out.read_text()) == sweep._to_dict(top_n=expected)
+
+
 def test_local_run_creates_output_folders_and_updates_the_catalog(tmp_path, monkeypatch, stub_data, catalog_file):
     code, out = run_main(tmp_path, monkeypatch, synthetic_config(), is_hosted=False)
     assert code == 0

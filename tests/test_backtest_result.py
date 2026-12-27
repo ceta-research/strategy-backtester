@@ -16,7 +16,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from lib.backtest_result import BacktestResult, SweepResult
+from lib.backtest_result import BacktestResult, SweepResult, select_result_row
 from lib.equity_curve import EquityCurve, Frequency
 
 DAY = 86400
@@ -361,6 +361,48 @@ def test_universe_only_appears_in_full_details_and_is_released_on_compaction():
     recorded.compact()
     assert not recorded.universe and "universe" not in recorded.to_dict()
     assert all("universe" not in row for row in sweep._to_dict()["detailed"])
+
+
+def test_default_detail_covers_the_whole_sweep_and_explicit_limits_still_work(tmp_path):
+    sweep = SweepResult("test", "NSE:TEST", "NSE", 1_000_000)
+    for i in range(100):
+        result = _fresh()
+        result.add_equity_point(1577836800, 1_000_000)
+        result.add_equity_point(1577836800 + DAY, 1_000_000 + i)
+        sweep.add_config({"id": i}, result)
+
+    full = sweep._to_dict(sort_by="final_value")
+    assert full["top_n_detailed"] == 100
+    assert [row["params"]["id"] for row in full["detailed"]] == list(reversed(range(100)))
+    assert select_result_row(full, path="full", rank=21)["equity_curve"][-1]["value"] == 1_000_079
+
+    path = tmp_path / "limited.json"
+    for limit in (0, 20, 101):
+        sweep.save(path, top_n=limit, sort_by="final_value", catalog=False)
+        limited = json.loads(path.read_text())
+        assert limited["all_configs"] == full["all_configs"]
+        assert limited["detailed"] == full["detailed"][:limit]
+        assert limited["top_n_detailed"] == len(limited["detailed"])
+        if limit == 20:
+            with pytest.raises(IndexError, match="rank 21 out of range"):
+                select_result_row(limited, path=str(path), rank=21)
+
+
+def test_sweep_byte_budget_keeps_whole_rows_and_counts_the_entire_file(tmp_path):
+    sweep = SweepResult("test", "NSE:TEST", "NSE", 1_000_000, description="Café")
+    for i in range(12):
+        sweep.add_config({"id": i}, _fresh())
+    path = tmp_path / "result.json"
+    sweep.save(path, top_n=10, catalog=False)
+    budget = path.stat().st_size
+    for limit, count in ((budget, 10), (budget - 1, 9)):
+        sweep.save(path, max_bytes=limit, catalog=False)
+        assert path.stat().st_size <= limit
+        assert json.loads(path.read_text()) == sweep._to_dict(top_n=count)
+
+    with pytest.raises(ValueError, match="summaries"):
+        sweep.save(path, max_bytes=1, catalog=False)
+    assert json.loads(path.read_text()) == sweep._to_dict(top_n=9)
 
 
 def test_sweep_saves_the_same_json_to_new_folders_and_a_bare_filename(tmp_path, monkeypatch):

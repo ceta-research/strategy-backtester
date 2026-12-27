@@ -376,7 +376,7 @@ Cross-exchange ratios must normalize to a common currency.
   },
   "sort_by": "calmar_ratio",
   "total_configs": 48,
-  "top_n_detailed": 20,
+  "top_n_detailed": 48,
   "all_configs": [
     {
       "params": {"lookback_days": 3, "trailing_sl_pct": 5, "buy_fraction": 0.95},
@@ -391,7 +391,7 @@ Cross-exchange ratios must normalize to a common currency.
   "detailed": [
     {
       "rank": 1,
-      "params": {"lookback_days": 3, "trailing_sl_pct": 5},
+      "params": {"lookback_days": 3, "trailing_sl_pct": 5, "buy_fraction": 0.95},
       "summary": {},
       "benchmark": null,
       "comparison": null,
@@ -404,6 +404,8 @@ Cross-exchange ratios must normalize to a common currency.
   ]
 }
 ```
+
+By default, each row in `all_configs` has a matching entry in `detailed`. The first row has rank 1. Match by the original rank even if you sort the table by another metric. Check `top_n_detailed` before reading a rank. Older files may hold detail for only the top 20.
 
 The engine's pipelines (`engine/pipeline.py`, `engine/intraday_pipeline.py` and `engine/intraday_breakout_pipeline.py`) also record the following information when available.
 
@@ -506,16 +508,11 @@ The runner syncs changed engine and library files, uploads the selected YAML and
 
 For a custom Python target, the runner uploads the script and uses the same shared modules. Have it save a `SweepResult` to `results.json` so the runner can download the summaries.
 
-## File Size Estimates
+## Sweep File Size
 
-| Scenario | Configs | result.json size |
-|----------|---------|-----------------|
-| Single config | 1 | ~500 KB |
-| Small sweep (top 20 detailed) | 48 | ~7 MB |
-| Medium sweep (top 20 detailed) | 500 | ~10 MB |
-| Large sweep (top 20 detailed) | 2000 | ~15 MB |
+File size grows with the number of equity points and trades across configs. In a synthetic EOD sweep with 5,460 points and 910 trades per config, `result.json` measured 14.54 MiB for 24 configs and 60.64 MiB for 100.
 
-Size stays manageable because only top 20 configs get full equity curves and trade lists. The rest get summary metrics only (~200 bytes per config).
+Hosted runs keep all summaries and as many complete details as fit in the 500 MiB archive limit, starting at rank 1. Local saves have no default size limit. To reduce a local file, pass `max_bytes` to `sweep.save()` or set an explicit count, for example `sweep.save("result.json", top_n=20)`.
 
 ## Checklist for New Strategies
 
@@ -528,7 +525,7 @@ Size stays manageable because only top 20 configs get full equity curves and tra
 - [ ] `result.set_benchmark_values()` with buy-and-hold baseline
 - [ ] `result.save("result.json")` at the end
 - [ ] stdout kept under 50 KB (use `print_summary()`, not huge tables)
-- [ ] For sweeps: use `SweepResult` with `top_n=20`
+- [ ] Use `SweepResult` to save a sweep
 
 ## Reference implementations
 

@@ -15,6 +15,9 @@ from engine.errors import DataFetchError
 from engine.pipeline import run_pipeline
 from engine.python_signal import SignalError
 
+# The hosted archive skips files larger than 500 MiB.
+MAX_RESULT_BYTES = 500 * 1024 * 1024
+
 
 def fail(kind, reason, code, warnings=()):
     """End a hosted run with a non-zero exit and its reason as the last stderr line."""
@@ -118,7 +121,7 @@ def main():
             warnings = sweep.provenance.warning_list() if sweep.provenance else []
             fail(sweep.no_result_kind, sweep.no_result_reason or "the run produced no result", 1, warnings)
     elif args.output:
-        sweep.save(args.output, catalog=not is_hosted)
+        sweep.save(args.output, catalog=not is_hosted, max_bytes=MAX_RESULT_BYTES if is_hosted else None)
         print(f"\nResults written to: {args.output}")
     else:
         sweep.print_leaderboard()

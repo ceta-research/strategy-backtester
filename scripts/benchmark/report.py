@@ -164,8 +164,7 @@ def header(records):
             "Peak = the larger of the process tree's summed PSS (sampled every 0.25-0.4 s) and ru_maxrss, "
             "with no memory limit. "
             "Credits = container time + data queries, low-high (high adds the queries' CPU-seconds term at its "
-            "ceiling); ~ = derived from that tier's size-1 run. result.json details at most the top configs, "
-            "so its size flattens with large sweeps.")
+            "ceiling); ~ = derived from that tier's size-1 run.")
 
 
 def engine_section(records, platform):

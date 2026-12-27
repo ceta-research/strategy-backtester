@@ -112,11 +112,11 @@ def test_warmup_and_a_one_bar_holdout_dont_add_scored_dates(tmp_path, monkeypatc
     assert fold["test_return"] == 0.0
 
 
-def test_every_fold_is_reported_past_the_sweep_detail_limit(tmp_path, monkeypatch, stub_data):
+def test_every_fold_has_detail_beyond_twenty_holdouts(tmp_path, monkeypatch, stub_data):
     result = submit(tmp_path, monkeypatch, experiment(train=1, holdout=2, days=43))
     folds = result["meta"]["walk_forward"]["folds"]
-    assert len(result["detailed"]) == 20
-    assert len(folds) == len(result["all_configs"]) == 21
+    assert len(folds) == len(result["all_configs"]) == len(result["detailed"]) == 21
+    assert [row["params"]["fold"] for row in result["detailed"]] == [fold["fold"] for fold in folds]
     for i, fold in enumerate(folds):
         assert fold["fold"] == i + 1
         assert fold["train_start_epoch"] == fold["train_end_epoch"] == START + 2 * i * DAY
