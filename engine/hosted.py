@@ -22,6 +22,7 @@ PROVIDERS = ("bhavcopy", "cr", "nse_charting", "nse_charting_repaired")
 STATIC = ("benchmark", "data_granularity", "data_provider", "end_epoch", "prefetch_days", "start_epoch",
           "start_margin", "strategy_type")
 MAX_COMBINATIONS = 100  # the platform catalog's default cap
+MAX_RESULT_BYTES = 500 * 1024 * 1024  # the archive skips files larger than 500 MiB
 SECTIONS = ("static", *SWEEP_SECTIONS, "walk_forward")
 
 _PLAIN = re.compile(r"[A-Za-z0-9_.:&+-]{0,64}")

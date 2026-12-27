@@ -506,13 +506,13 @@ If you've connected GitHub OAuth, `python run_remote.py --setup --repo https://g
 
 The runner syncs changed engine and library files, uploads the selected YAML and entry point, then submits the job. Use `--no-sync` only when the project already has up-to-date dependencies. The config and entry point still upload. The default timeout is 600 seconds and the default RAM request is 4096 MB.
 
-For a custom Python target, the runner uploads the script and uses the same shared modules. Have it save a `SweepResult` to `results.json` so the runner can download the summaries.
+The EOD and intraday entry points save only summaries to `results.json`. For a custom Python target, the runner uploads the script and uses the same shared modules. Call `sweep.save("results.json", top_n=0)` to provide the same summaries.
 
 ## Sweep File Size
 
 File size grows with the number of equity points and trades across configs. In a synthetic EOD sweep with 5,460 points and 910 trades per config, `result.json` measured 14.54 MiB for 24 configs and 60.64 MiB for 100.
 
-Hosted runs keep all summaries and as many complete details as fit in the 500 MiB archive limit, starting at rank 1. Local saves have no default size limit. To reduce a local file, pass `max_bytes` to `sweep.save()` or set an explicit count, for example `sweep.save("result.json", top_n=20)`.
+Every `SweepResult.save()` call uses compact JSON. Hosted runs and backtest uploads keep all summaries and as many complete details as fit in the 500 MiB archive limit, starting at rank 1. Local saves have no default size limit. To reduce a local file, pass `max_bytes` to `sweep.save()` or set an explicit count, for example `sweep.save("result.json", top_n=20)`.
 
 ## Checklist for New Strategies
 

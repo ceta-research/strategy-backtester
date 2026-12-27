@@ -622,7 +622,7 @@ def test_only_hosted_runs_apply_the_archive_limit(tmp_path, monkeypatch, catalog
     monkeypatch.setattr(run, "run_pipeline", lambda path: sweep)
     reference = tmp_path / "limited.json"
     sweep.save(reference, top_n=1, catalog=False)
-    monkeypatch.setattr(run, "MAX_RESULT_BYTES", reference.stat().st_size)
+    monkeypatch.setattr(hosted, "MAX_RESULT_BYTES", reference.stat().st_size)
 
     for is_hosted, expected in ((True, 1), (False, 2)):
         code, out = run_main(tmp_path, monkeypatch, synthetic_config(), is_hosted=is_hosted)
