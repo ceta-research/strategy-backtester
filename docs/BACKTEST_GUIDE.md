@@ -369,6 +369,24 @@ The engine's pipelines (`engine/pipeline.py`, `engine/intraday_pipeline.py` and 
 
 An EOD run whose `static.benchmark` names one adds `meta.benchmark`: `ref` (the config's reference), `name` (an index's name from `fmp.index_list`, a symbol's own symbol), `kind` (`index` or `symbol`), `table` (where its prices came from), `currency`, `dividends` (how dividends stand on each side, and for a symbol how splits and demergers do), `base_date` (the trade date of the close every value is measured from), `filled_sessions` (run sessions the series missed, which take the last close; 0 when there is no benchmark), `risk_free_rate` (the annual rate alpha is measured over) and `reason`: `null`, or why the result carries no benchmark (`engine/benchmark.py`'s fixed texts).
 
+### Walk-forward experiments
+
+Add this top-level section to a hosted or local EOD sweep to select parameters on the previous 252 sessions and test them on the next 63.
+
+```yaml
+walk_forward:
+  train_bars: 252
+  holdout_bars: 63
+```
+
+Both lengths are positive integers. A session counts once across symbols inside the requested date range. Each fold advances by `holdout_bars`. Training windows can reuse earlier holdouts once those sessions are in the past. Holdouts never overlap. The engine skips an incomplete tail and reports no result if it can't fit one full fold.
+
+The engine runs the whole grid on each training window. The highest total return after costs wins, with ties going to the first combination in sweep order. Only that combination runs on the holdout. Each simulation starts with `static.start_margin` in cash. A window without orders earns zero.
+
+`static.prefetch_days` supplies earlier history for indicators. Set it to zero to give each window only its own bars. The engine cuts the data at the window's end before filtering price spikes or generating orders. It judges session coverage using counts through that day. Provider adjustments still apply, including the full-history repairs on `nse_charting_repaired`.
+
+Read `meta.walk_forward.folds` in date order. Each fold gives the inclusive `train_start_epoch` and `train_end_epoch`, `test_start_epoch` and `test_end_epoch`, the winning `config_id` and `param_values`, and `train_return` and `test_return` as fractions of starting capital. When requested, benchmark coverage is recorded per fold. Match `fold` to `params.fold` in the usual sweep rows to inspect a holdout's results. The same configuration can win several folds.
+
 ## Running Remotely
 
 The first run finds or creates a cloud project. To upload the shared files for both pipelines ahead of time, run `python run_remote.py --setup`. Keep the local project ID and file hashes in the ignored `.remote_project.json` and `.remote_hashes.json` files.

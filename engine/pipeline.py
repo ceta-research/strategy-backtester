@@ -13,6 +13,7 @@ or when the user interprets results as "portfolio in mixed local currencies."
 import sys
 import os
 import time
+from functools import cache
 
 import polars as pl
 
@@ -23,6 +24,7 @@ from engine.config_loader import (
     load_config,
     row_values,
     sections,
+    static_profile,
     sweep_sizes,
     get_scanner_config_iterator,
     get_entry_config_iterator,
@@ -31,17 +33,17 @@ from engine.config_loader import (
 )
 from engine.constants import SECONDS_IN_ONE_DAY
 from engine.data_provider import resolve_provider
-from engine import run_checks, simulator
+from engine import run_checks, simulator, walk_forward
 from engine.benchmark import Benchmark
 from engine.errors import DataFetchError
-from engine.execution import DEFAULT_SLIPPAGE_RATE, execution_profile
+from engine.execution import DEFAULT_SLIPPAGE_RATE
 from engine.ranking import sort_orders
 from engine.utils import create_epoch_wise_instrument_stats, create_config_df_loc_lookup
 from lib import provenance
 from lib.backtest_result import BacktestResult, SweepResult
 
 import engine.signals  # noqa: F401 — registers all signal generators
-from engine.signals.base import get_signal_generator, sanitize_orders, validate_orders
+from engine.signals.base import empty_orders, get_signal_generator, sanitize_orders, validate_orders
 
 
 def build_context(config):
@@ -70,7 +72,7 @@ def run_pipeline(config_path, data_provider=None):
         data_provider: optional data provider instance (defaults to CRDataProvider)
 
     Returns:
-        SweepResult with BacktestResult per config
+        SweepResult with one BacktestResult per config or walk-forward holdout
     """
     pipeline_start = time.time()
     print(f"Loading config: {config_path}")
@@ -78,14 +80,11 @@ def run_pipeline(config_path, data_provider=None):
     static = config["static_config"]
 
     strategy_type = static.get("strategy_type", "eod_technical")
-    signal_gen = get_signal_generator(strategy_type)
     print(f"Strategy: {strategy_type}")
 
     sizes, total_configs = sweep_sizes(config), combinations(config)
     print(f"Config combinations: {sizes['scanner']} scanner x {sizes['entry']} entry x "
           f"{sizes['exit']} exit x {sizes['simulation']} sim = {total_configs} total")
-
-    start_margin = static["start_margin"]
 
     # Join unique exchanges with "+" so multi-exchange sweeps are tagged
     # correctly in SweepResult (e.g. "NSE+JPX").
@@ -103,12 +102,13 @@ def run_pipeline(config_path, data_provider=None):
     else:
         exchange = "+".join(sorted(exchange_set))
 
-    sweep = SweepResult(strategy_type, "PORTFOLIO", exchange, start_margin,
-                        description=f"EOD {strategy_type} sweep")
+    def new_sweep():
+        result = SweepResult(strategy_type, "PORTFOLIO", exchange, static["start_margin"],
+                             description=f"EOD {strategy_type} sweep")
+        result.record_profile(static_profile(static))
+        return result
 
-    context = build_context(config)
-    sweep.record_profile(execution_profile(context["execution_profile"],
-                                           slippage_rate=context["slippage_rate"]))
+    sweep = new_sweep()
 
     # Fetch data
     print("\n--- Fetching Data ---")
@@ -117,42 +117,84 @@ def run_pipeline(config_path, data_provider=None):
     sweep.provenance = provenance.Run(sections(config), type(data_provider).__name__)
 
     exchanges = list(exchange_set)
+    rolling = "walk_forward" in config
+    # This filter checks later closes. Defer it until the bars end at the window boundary.
+    filter_bars = getattr(data_provider, "filter_oscillations", None) if rolling else None
     df_tick_data = data_provider.fetch_ohlcv(
         exchanges=exchanges,
         symbols=list(symbols) if symbols else None,
         start_epoch=static["start_epoch"],
         end_epoch=static["end_epoch"],
         prefetch_days=static["prefetch_days"],
+        **({"drop_bad_bars": False} if filter_bars else {}),
     )
     if not df_tick_data.is_empty():
         start = static["start_epoch"] - static["prefetch_days"] * SECONDS_IN_ONE_DAY
         df_tick_data = run_checks.keep_sessions(df_tick_data, provider_type, data_provider, symbols, start,
-                                                static["end_epoch"])
+                                                static["end_epoch"], centered=not rolling)
     if df_tick_data.is_empty():
         return sweep.stop("no price data for the config's instruments and dates")
 
     run_checks.check_prices(df_tick_data, provider_type, exchanges, symbols, static["start_epoch"], static["end_epoch"])
 
-    # Signal generation (strategy-specific scanner + order gen)
+    @cache
+    def benchmark():
+        return Benchmark.fetch(static["benchmark"], provider_type, data_provider, df_tick_data, exchanges,
+                               static["start_epoch"], static["end_epoch"])
+
+    if rolling:
+        def evaluate(window, bars, *, test):
+            if filter_bars:
+                bars = filter_bars(bars)
+            part = new_sweep()
+            part.provenance = sweep.provenance
+            return _run_window(window, bars, part, benchmark if test else None)
+
+        sweep = walk_forward.run(config, df_tick_data, sweep, evaluate)
+    else:
+        sweep = _run_window(config, df_tick_data, sweep, benchmark)
+
+    if not sweep.configs:
+        return sweep
+
+    elapsed = round(time.time() - pipeline_start, 2)
+    print(f"\n--- Pipeline Complete: {elapsed}s ---")
+    if not rolling:
+        best_params, best_result = sweep._sorted("calmar_ratio")[0]
+        bs = best_result.to_dict()["summary"]
+        print(f"  Best config: {best_params.get('config_id', best_params)}")
+        print(f"  CAGR: {(bs.get('cagr') or 0) * 100:.2f}%")
+        print(f"  Max Drawdown: {(bs.get('max_drawdown') or 0) * 100:.2f}%")
+        print(f"  Calmar: {bs.get('calmar_ratio', 'N/A')}")
+
+    return sweep
+
+
+def _run_window(config, df_tick_data, sweep, get_benchmark):
+    """Generate orders and simulate one date range, starting each config in cash."""
+    context = build_context(config)
+    strategy_type = sweep.meta["strategy_name"]
+    exchange = sweep.meta["exchange"]
+    start_margin = context["start_margin"]
+    total_configs = combinations(config)
+    signal_gen = get_signal_generator(strategy_type)
     try:
         df_orders = signal_gen.generate_orders(context, df_tick_data)
     except DataFetchError as e:
         return sweep.stop(str(e), "DataFetchError")
 
-    if not df_orders.is_empty():
+    if df_orders.is_empty():
+        if "walk_forward" not in config:
+            return sweep.stop("the strategy generated no orders for this data and config")
+        # A window with no signals stays in cash. Dropping it would bias the list of holdouts.
+        df_orders = empty_orders()
+    else:
         validate_orders(df_orders, strategy_type)
+        df_orders = sanitize_orders(df_orders, max_return_mult=999.0)
+        if df_orders.is_empty():
+            return sweep.stop("every order had a zero or missing price")
 
-    if df_orders.is_empty():
-        return sweep.stop("the strategy generated no orders for this data and config")
-
-    # Sanitize orders: remove zero-price entries only (no return cap - matches ATO_Simulator)
-    df_orders = sanitize_orders(df_orders, max_return_mult=999.0)
-
-    if df_orders.is_empty():
-        return sweep.stop("every order had a zero or missing price")
-
-    benchmark = Benchmark.fetch(static["benchmark"], provider_type, data_provider, df_tick_data, exchanges,
-                                static["start_epoch"], static["end_epoch"])
+    benchmark = get_benchmark() if get_benchmark else None
 
     # Build epoch-wise instrument stats (used by simulator + ranking)
     print("\n--- Building Instrument Stats ---")
@@ -240,15 +282,5 @@ def run_pipeline(config_path, data_provider=None):
                         f"{len(df_config_orders)} orders, {len(day_wise_log)} days | "
                         f"CAGR={cagr_pct:.1f}% MaxDD={max_dd_pct:.1f}% | {sim_elapsed}s"
                     )
-
-    elapsed = round(time.time() - pipeline_start, 2)
-    print(f"\n--- Pipeline Complete: {elapsed}s ---")
-    if sweep.configs:
-        best_params, best_result = sweep._sorted("calmar_ratio")[0]
-        bs = best_result.to_dict()["summary"]
-        print(f"  Best config: {best_params.get('config_id', best_params)}")
-        print(f"  CAGR: {(bs.get('cagr') or 0) * 100:.2f}%")
-        print(f"  Max Drawdown: {(bs.get('max_drawdown') or 0) * 100:.2f}%")
-        print(f"  Calmar: {bs.get('calmar_ratio', 'N/A')}")
 
     return sweep

@@ -113,7 +113,10 @@ def load_config(yaml_path: str) -> dict:
 
 def sections(config: dict) -> dict:
     """A build_config result keyed by the config file's own section names."""
-    return {"static": config["static_config"], **{s: config[f"{s}_config_input"] for s in SWEEP_SECTIONS}}
+    result = {"static": config["static_config"], **{s: config[f"{s}_config_input"] for s in SWEEP_SECTIONS}}
+    if "walk_forward" in config:
+        result["walk_forward"] = config["walk_forward"]
+    return result
 
 
 def row_values(scanner: dict, entry: dict, exit: dict, simulation: dict) -> dict:
@@ -142,7 +145,7 @@ def build_config(raw: dict) -> dict:
 
     Returns dict with keys:
         scanner_config_input, entry_config_input, exit_config_input,
-        simulation_config_input, static_config
+        simulation_config_input, static_config and optionally walk_forward
     """
     # Lazy import to avoid circular dependency (base.py imports from config_loader).
     # Importing engine.signals triggers registration of all signal generators.
@@ -167,6 +170,9 @@ def build_config(raw: dict) -> dict:
         "static_config": static,
     }
 
+    if "walk_forward" in raw:
+        config["walk_forward"] = _build_walk_forward(raw["walk_forward"])
+
     known = sections(config)
     known["static"] = {**UNREAD_STATIC, **static}
     for section in sorted(raw, key=str):
@@ -177,6 +183,18 @@ def build_config(raw: dict) -> dict:
 
     validate_config(config)
     return config
+
+
+def _build_walk_forward(spec):
+    if not isinstance(spec, dict):
+        raise ConfigError("walk_forward", "an object with train_bars and holdout_bars")
+    lengths = {}
+    for key in ("train_bars", "holdout_bars"):
+        value = spec.get(key)
+        if type(value) is not int or value < 1:
+            raise ConfigError(f"walk_forward.{key}", "a positive integer")
+        lengths[key] = value
+    return lengths
 
 
 def _exits_first(cls, exit_config):
@@ -337,6 +355,11 @@ def validate_config(config: dict) -> None:
 
     static = config["static_config"]
     check_window(static["start_epoch"], static["end_epoch"])
+    if "walk_forward" in config:
+        if not is_number(static["start_margin"]) or static["start_margin"] <= 0:
+            raise ConfigError("static.start_margin", "a number above 0")
+        if not is_number(static["prefetch_days"]) or static["prefetch_days"] < 0:
+            raise ConfigError("static.prefetch_days", "a non-negative number of days")
     rate = static.get("slippage_rate", DEFAULT_SLIPPAGE_RATE)
     if not is_number(rate) or abs(rate) >= 1:
         raise ConfigError("static.slippage_rate", "a fraction of the price below 1, such as 0.0005 for 5 bps")
