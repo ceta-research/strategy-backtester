@@ -152,7 +152,7 @@ def screen_at_date(
     )
 
     # Sort by lowest P/E, take top N
-    df = df.sort("pe_ratio").head(max_stocks)
+    df = df.sort(["pe_ratio", "instrument"]).head(max_stocks)
     return df["instrument"].to_list()
 
 

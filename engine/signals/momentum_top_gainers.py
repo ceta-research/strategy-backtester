@@ -33,6 +33,7 @@ from engine.config_loader import (
 from engine.signals.base import (
     register_strategy,
     add_next_day_values,
+    rank_by_momentum,
     run_scanner,
     walk_forward_exit,
     finalize_orders,
@@ -220,7 +221,7 @@ class MomentumTopGainersSignalGenerator:
                         continue
 
                     # Rank by momentum (descending) and pick top N%
-                    day_data = day_data.sort("momentum_return", descending=True)
+                    day_data = rank_by_momentum(day_data)
                     total_stocks = day_data.height
                     top_n = max(1, int(total_stocks * top_n_pct))
                     top_gainers = day_data.head(top_n).to_dicts()

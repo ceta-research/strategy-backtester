@@ -44,7 +44,9 @@ from engine.config_loader import (
     get_entry_config_iterator,
     get_exit_config_iterator,
 )
-from engine.signals.base import register_strategy, run_scanner, finalize_orders, build_regime_filter
+from engine.signals.base import (
+    register_strategy, run_scanner, finalize_orders, build_regime_filter, rank_by_momentum,
+)
 
 
 class MomentumRebalanceSignalGenerator:
@@ -194,7 +196,7 @@ class MomentumRebalanceSignalGenerator:
                         & (pl.col("scanner_config_ids").is_not_null())
                         & (pl.col("momentum_return").is_not_null())
                         & (pl.col("close") > 0)
-                    ).sort("momentum_return", descending=True)
+                    ).pipe(rank_by_momentum)
 
                     if day_data.is_empty():
                         continue

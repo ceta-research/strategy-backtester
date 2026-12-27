@@ -1302,13 +1302,10 @@ class TestRvolRanking(unittest.TestCase):
         self.assertEqual(ranked[1]["symbol"], "A")
 
     def test_rvol_ranking_all_none(self):
-        """All rvol=None: no-op, order preserved by stable sort."""
-        entries = [
-            {"symbol": "A", "rvol": None},
-            {"symbol": "B", "rvol": None},
-        ]
+        """If every relative volume is missing, the symbol decides."""
+        entries = [{"symbol": "B", "rvol": None}, {"symbol": "A", "rvol": None}]
         ranked = _rank_entries(entries, "rvol", {})
-        self.assertEqual(len(ranked), 2)
+        self.assertEqual([e["symbol"] for e in ranked], ["A", "B"])
 
 
 # ============================================================

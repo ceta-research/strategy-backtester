@@ -33,6 +33,7 @@ from engine.config_loader import (
 from engine.signals.base import (
     register_strategy,
     add_next_day_values,
+    rank_by_momentum,
     run_scanner,
     walk_forward_exit,
     finalize_orders,
@@ -300,7 +301,7 @@ class EnhancedBreakoutSignalGenerator:
                         (pl.col("date_epoch") == epoch)
                         & (pl.col("scanner_config_ids").is_not_null())
                         & (pl.col("momentum_return").is_not_null())
-                    ).sort("momentum_return", descending=True)
+                    ).pipe(rank_by_momentum)
                 )
                 total_stocks = day_data.height
                 top_n = max(1, int(total_stocks * momentum_percentile))

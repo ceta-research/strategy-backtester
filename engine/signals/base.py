@@ -193,6 +193,16 @@ def sanitize_orders(df_orders: pl.DataFrame, min_entry_price: float = 0.10,
     return df_orders
 
 
+def rank_by_momentum(candidates: pl.DataFrame) -> pl.DataFrame:
+    """Highest trailing return first, with ties in instrument order."""
+    return candidates.sort(["momentum_return", "instrument"], descending=[True, False])
+
+
+def rank_by_score(scores: dict[str, float]) -> list[str]:
+    """Highest score first, with ties in instrument order."""
+    return sorted(scores, key=lambda inst: (-scores[inst], inst))
+
+
 def run_scanner(context: dict, df_tick_data: pl.DataFrame) -> tuple[dict[str, set], "pl.DataFrame"]:
     """Run the standard scanner phase: liquidity + price filter, return tagged df.
 
