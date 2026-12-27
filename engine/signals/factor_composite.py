@@ -375,6 +375,24 @@ def compute_composite_scores(
 # Signal generator
 # -----------------------------------------------------------------------
 
+def _ranked_entry(inst, inst_daily, entry_date):
+    """Keep a missing entry's rank until each exit has sized its portfolio."""
+    daily = inst_daily.get(inst)
+    if daily is None:
+        return None
+    try:
+        index = daily["epochs"].index(entry_date)
+    except ValueError:
+        return None
+
+    price = daily["opens"][index]
+    if price is None or price <= 0:
+        price = daily["closes"][index]
+    if price is None or price <= 0:
+        return None
+    return inst, index, price
+
+
 class FactorCompositeSignalGenerator:
     """Multi-factor composite with monthly rebalancing."""
 
@@ -387,13 +405,11 @@ class FactorCompositeSignalGenerator:
 
         # Phase 1: Scanner (liquidity filter)
         _, df_trimmed = run_scanner(context, df_tick_data)
-        uid_to_signals = dict(zip(df_trimmed["uid"].to_list(), df_trimmed["scanner_config_ids"].to_list()))
 
         # Phase 2: Identify rebalance dates (first trading day of each month)
         # Use two dates per month: exit_date (1st trading day) and entry_date (2nd trading day)
         # This ensures old positions exit BEFORE new ones enter (simulator processes chronologically)
         all_dates = sorted(df_trimmed["date_epoch"].unique().to_list())
-        all_dates_set = set(all_dates)
         rebalance_epochs = []
         seen_months = set()
         for epoch in all_dates:
@@ -448,6 +464,28 @@ class FactorCompositeSignalGenerator:
         coverage = Coverage()
         lag_days = fundamentals_lag(context)
 
+        # Precompute per-instrument daily price series for stop-loss walk
+        inst_daily = {}
+        for inst_tuple, group in df_tick_data.group_by("instrument", maintain_order=True):
+            inst_name = inst_tuple[0]
+            g = group.sort("date_epoch")
+            inst_daily[inst_name] = {
+                "epochs": g["date_epoch"].to_list(),
+                "opens": g["open"].to_list(),
+                "closes": g["close"].to_list(),
+            }
+
+        # Only the scanner tags on rebalance dates can appear in orders.
+        scanner_ids_by_epoch = {epoch: {} for epoch in rebalance_epochs}
+        passed = df_mkt.select("date_epoch", "instrument", "scanner_config_ids").filter(
+            pl.col("date_epoch").is_in(rebalance_epochs)
+        )
+        for epoch, inst, ids in passed.iter_rows():
+            scanner_ids_by_epoch[epoch][inst] = ids
+
+        first_epoch = df_tick_data["date_epoch"].min()
+        max_vol_scale = context.get("max_vol_scale", 1.5)
+
         for entry_config in get_entry_config_iterator(context):
             lookback_days = entry_config["momentum_lookback_days"]
             skip_days = entry_config["momentum_skip_days"]
@@ -455,75 +493,59 @@ class FactorCompositeSignalGenerator:
             sma_period = entry_config["regime_filter_sma"]
             top_n = entry_config["top_n_stocks"]
 
-            # Precompute per-instrument daily price series for stop-loss walk
-            inst_daily = {}
-            for inst_tuple, group in df_tick_data.group_by("instrument", maintain_order=True):
-                inst_name = inst_tuple[0]
-                g = group.sort("date_epoch")
-                inst_daily[inst_name] = {
-                    "epochs": g["date_epoch"].to_list(),
-                    "opens": g["open"].to_list(),
-                    "closes": g["close"].to_list(),
-                }
+            # Keep the original month index for volatility scaling even when a screen skips a month.
+            entries_by_month = {}
+            for i, reb_epoch in enumerate(rebalance_epochs[:-1]):
+                entry_date = next_trading_day.get(reb_epoch)
+                if entry_date is None or reb_epoch - lookback_days * SECONDS_PER_DAY < first_epoch:
+                    continue
 
-            max_vol_scale = context.get("max_vol_scale", 1.5)
+                # Regime filter: market index > SMA
+                if sma_period > 0:
+                    # Get market index values for SMA
+                    sma_epochs = [e for e in mkt_epochs if e <= reb_epoch]
+                    if len(sma_epochs) >= sma_period:
+                        recent_values = [mkt_lookup[e] for e in sma_epochs[-sma_period:]]
+                        sma_val = sum(recent_values) / len(recent_values)
+                        current_val = mkt_lookup.get(sma_epochs[-1], 0)
+                        if current_val < sma_val:
+                            continue  # skip: market below SMA, stay in cash
+
+                scanner_ids = scanner_ids_by_epoch[reb_epoch]
+                eligible = set(scanner_ids)
+                if len(eligible) < 5:
+                    continue
+
+                # Compute momentum scores
+                mom = compute_momentum_scores(
+                    df_tick_data, reb_epoch, lookback_days, skip_days, eligible
+                )
+                if len(mom) < 5:
+                    continue
+
+                # Compute fundamental scores
+                coverage.add(df_fund, mom, reb_epoch, lag_days)
+                fund = compute_fundamental_scores(df_fund, reb_epoch, eligible, lag_days=lag_days)
+
+                # Combine into composite
+                composite = compute_composite_scores(mom, fund, weights)
+
+                # Select top N
+                ranked = sorted(composite.items(), key=lambda x: x[1], reverse=True)
+                entries_by_month[i] = [
+                    _ranked_entry(inst, inst_daily, entry_date) for inst, _ in ranked[:top_n]
+                ]
+
+            # Emit in the original config order so tied trades sort as before.
             for exit_config in get_exit_config_iterator(context):
                 vol_target = exit_config["vol_target_annual"]
                 vol_lookback = exit_config["vol_lookback_days"]
                 stop_loss_pct = exit_config.get("stop_loss_pct", 0.15)
 
-                # Process each pair of consecutive rebalance dates
-                for i in range(len(rebalance_epochs) - 1):
+                for i, entries in entries_by_month.items():
                     reb_epoch = rebalance_epochs[i]
-                    next_reb_epoch = rebalance_epochs[i + 1]
-
-                    # Need enough history for momentum lookback
-                    if reb_epoch - lookback_days * SECONDS_PER_DAY < df_tick_data["date_epoch"].min():
-                        continue
-
-                    # Regime filter: market index > SMA
-                    if sma_period > 0:
-                        # Get market index values for SMA
-                        sma_epochs = [e for e in mkt_epochs if e <= reb_epoch]
-                        if len(sma_epochs) >= sma_period:
-                            recent_values = [mkt_lookup[e] for e in sma_epochs[-sma_period:]]
-                            sma_val = sum(recent_values) / len(recent_values)
-                            current_val = mkt_lookup.get(sma_epochs[-1], 0)
-                            if current_val < sma_val:
-                                continue  # skip: market below SMA, stay in cash
-
-                    # Get scanner-passed instruments for this date
-                    eligible = set()
-                    for uid_str in [
-                        f"{inst}:{reb_epoch}"
-                        for inst in df_trimmed.filter(
-                            pl.col("date_epoch") == reb_epoch
-                        )["instrument"].unique().to_list()
-                    ]:
-                        if uid_to_signals.get(uid_str) is not None:
-                            inst = uid_str.rsplit(":", 1)[0]
-                            eligible.add(inst)
-
-                    if len(eligible) < 5:
-                        continue
-
-                    # Compute momentum scores
-                    mom = compute_momentum_scores(
-                        df_tick_data, reb_epoch, lookback_days, skip_days, eligible
-                    )
-                    if len(mom) < 5:
-                        continue
-
-                    # Compute fundamental scores
-                    coverage.add(df_fund, mom, reb_epoch, lag_days)
-                    fund = compute_fundamental_scores(df_fund, reb_epoch, eligible, lag_days=lag_days)
-
-                    # Combine into composite
-                    composite = compute_composite_scores(mom, fund, weights)
-
-                    # Select top N
-                    ranked = sorted(composite.items(), key=lambda x: x[1], reverse=True)
-                    selected = [inst for inst, _ in ranked[:top_n]]
+                    entry_date = next_trading_day[reb_epoch]
+                    exit_date = rebalance_epochs[i + 1]
 
                     # Volatility scaling (optional): compute trailing portfolio vol
                     vol_scale = 1.0
@@ -539,46 +561,19 @@ class FactorCompositeSignalGenerator:
                                 if annual_vol > 0:
                                     vol_scale = min(vol_target / annual_vol, max_vol_scale)
 
-                    # Get prices for selected instruments
-                    n_positions = max(1, int(len(selected) * vol_scale))
-                    selected = selected[:n_positions]
-
-                    # Stagger: entry on day AFTER rebalance, exit ON rebalance
-                    # This ensures old positions exit before new ones enter
-                    entry_date = next_trading_day.get(reb_epoch)
-                    exit_date = next_reb_epoch  # old positions exit on rebalance day
-
-                    if entry_date is None:
-                        continue
-
-                    for inst in selected:
-                        if inst not in inst_daily:
+                    n_positions = max(1, int(len(entries) * vol_scale))
+                    for entry in entries[:n_positions]:
+                        if entry is None:
                             continue
-
+                        inst, entry_idx, entry_price = entry
                         daily = inst_daily[inst]
-                        epochs = daily["epochs"]
-                        closes = daily["closes"]
-
-                        # Find entry index
-                        try:
-                            entry_idx = epochs.index(entry_date)
-                        except ValueError:
-                            continue
-
-                        entry_price = daily["opens"][entry_idx]
-                        if entry_price is None or entry_price <= 0:
-                            entry_price = closes[entry_idx]  # fallback to close if open missing
-                        if entry_price is None or entry_price <= 0:
-                            continue
 
                         # The stop is checked from the entry bar's close on.
                         actual_exit_epoch, actual_exit_price, exit_at_close = hold_to_rebalance(
-                            epochs, closes, fill_opens(exit_config, daily["opens"]), entry_idx, exit_date,
-                            entry_price, stop_loss_pct, return_at_close=True)
+                            daily["epochs"], daily["closes"], fill_opens(exit_config, daily["opens"]),
+                            entry_idx, exit_date, entry_price, stop_loss_pct, return_at_close=True)
                         if actual_exit_price is None:
                             continue
-
-                        scanner_ids = uid_to_signals.get(f"{inst}:{reb_epoch}")
 
                         all_order_rows.append({
                             "instrument": inst,
@@ -588,7 +583,7 @@ class FactorCompositeSignalGenerator:
                             "exit_price": float(actual_exit_price),
                             "entry_volume": 0.0,
                             "exit_volume": 0.0,
-                            "scanner_config_ids": scanner_ids or "0",
+                            "scanner_config_ids": scanner_ids_by_epoch[reb_epoch][inst] or "0",
                             "entry_config_ids": str(entry_config["id"]),
                             "exit_config_ids": str(exit_config["id"]),
                             "exit_at_close": exit_at_close,
