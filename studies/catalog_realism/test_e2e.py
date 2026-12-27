@@ -6,8 +6,10 @@ import polars as pl
 import pytest
 
 import arms
+import cache
 import run_arm
 import summarize
+from engine.errors import DataFetchError
 from tests import synth
 from lib.cr_client import CetaResearch
 
@@ -130,10 +132,13 @@ def test_an_orders_reference_missing_its_meta_or_its_orders_fails_before_any_fet
 
 def test_a_replay_that_misses_fails_before_any_fetch(offline):
     env = offline
-    with pytest.raises(Exception, match="snapshot miss"):
+    with pytest.raises(DataFetchError, match="CacheMiss: snapshot miss") as exc:
         run(env, "mc_PL7", "momentum_cascade", "PL7")
+    assert isinstance(exc.value.__cause__, cache.CacheMiss)
     m = meta(env, "mc_PL7")
-    assert m["error"].startswith("CacheMiss") and len(m["cache"]["keys"]) == 1 and env["sent"] == []
+    assert m["error"] == f"DataFetchError: {exc.value}"
+    assert len(m["cache"]["keys"]) == 1
+    assert env["sent"] == []
 
 
 def test_champions_beside_the_catalog_default_they_share_a_type_with(offline, tmp_path):
