@@ -506,16 +506,14 @@ class CRDataProvider:
 
         df = one_bar_a_day(cast_ohlcv_dtypes(df))
         if drop_bad_bars:
-            df = remove_price_oscillations(
-                df, price_col="close",
-                spike_threshold=self._spike_threshold,
-                mild_threshold=self._mild_threshold,
-                min_mild_count=self._min_mild_count,
-                verbose=True,
-            )
+            df = self.filter_oscillations(df)
 
         print(f"  Fetched {df.height} rows, {df['instrument'].n_unique()} instruments")
         return df
+
+    def filter_oscillations(self, df):
+        return remove_price_oscillations(df, spike_threshold=self._spike_threshold,
+                                         mild_threshold=self._mild_threshold, min_mild_count=self._min_mild_count)
 
 
 class BhavcopyDataProvider:
@@ -731,12 +729,14 @@ class NseChartingDataProvider:
 
         # Apply oscillation filter (same as CRDataProvider)
         if drop_bad_bars:
-            df = remove_price_oscillations(df)
+            df = self.filter_oscillations(df)
 
         df = df.sort(["instrument", "date_epoch"])
 
         print(f"  Fetched {df.height} rows, {df['instrument'].n_unique()} instruments (nse_charting_day)")
         return df
+
+    filter_oscillations = staticmethod(remove_price_oscillations)
 
 
 class NseChartingRepairedProvider(NseChartingDataProvider):
@@ -803,7 +803,7 @@ class NseChartingRepairedProvider(NseChartingDataProvider):
             (pl.lit("NSE:") + pl.col("symbol")).alias("instrument"),
         ])
         if drop_bad_bars:
-            df = remove_price_oscillations(df)
+            df = self.filter_oscillations(df)
         df = df.sort(["instrument", "date_epoch"])
         print(f"  Fetched {df.height} rows, {df['instrument'].n_unique()} instruments (nse_charting_day, repaired)")
         return df
