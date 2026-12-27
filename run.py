@@ -4,6 +4,7 @@
 import argparse
 import os
 import sys
+from concurrent.futures.process import BrokenProcessPool
 
 # Ensure project root is on path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -107,7 +108,7 @@ def main():
             sweep = run_python_pipeline(config_path)
         else:
             sweep = run_pipeline(config_path)
-    except (DataFetchError, SignalError) as e:
+    except (BrokenProcessPool, DataFetchError, SignalError) as e:
         if not is_hosted:
             raise
         fail(type(e).__name__, e, 1, e.run_warnings)

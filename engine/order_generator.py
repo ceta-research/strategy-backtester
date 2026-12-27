@@ -7,7 +7,8 @@ Pseudo-future-epoch logic removed (not needed for in-memory pipeline).
 import copy
 import time
 from collections import defaultdict
-from multiprocessing import Pool, cpu_count
+from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import cpu_count, get_context
 
 import polars as pl
 
@@ -32,7 +33,7 @@ class OrderGenerationUtil:
         self.audit_collector = audit_collector if self.audit_mode else None
         # (instrument, entry_epoch, entry_config_id) -> at_entry_context dict.
         # Populated in update_config_order_map when audit_mode; consumed in
-        # the post-Pool join to build trade_log_audits.
+        # the post-pool join to build trade_log_audits.
         self._audit_at_entry: dict = {}
 
     @staticmethod
@@ -228,26 +229,22 @@ class OrderGenerationUtil:
 
     def generate_exit_attributes(self, context: dict):
         """Compute exit prices/epochs for all instruments using multiprocessing."""
-        instrument_tick_data_map = {}
         self.df_tick_data = self.df_tick_data.filter(
             pl.col("instrument").is_in(list(self.order_config_mapping.keys()))
         )
 
-        for instrument_tuple, group in self.df_tick_data.group_by("instrument", maintain_order=True):
-            instrument_name = instrument_tuple[0]
-            instrument_tick_data_map[instrument_name] = group.sort("date_epoch")
-
         drop_threshold = context.get("anomalous_drop_threshold_pct", 20)
-        instrument_tasks = []
-        for instrument, group_df in instrument_tick_data_map.items():
-            instrument_tasks.append(
-                (instrument, self.order_config_mapping[instrument], group_df, context, drop_threshold)
-            )
-
         max_workers_cap = context.get("multiprocessing_workers", 4)
         max_workers = min(cpu_count() - 1, max_workers_cap) if cpu_count() > 1 else 1
-        with Pool(processes=max_workers) as pool:
-            results = pool.starmap(generate_exit_attributes_for_instrument, instrument_tasks)
+        with ProcessPoolExecutor(max_workers=max_workers, mp_context=get_context("spawn")) as pool:
+            futures = []
+            for (instrument,), group in self.df_tick_data.group_by("instrument", maintain_order=True):
+                futures.append(pool.submit(
+                    generate_exit_attributes_for_instrument, instrument,
+                    self.order_config_mapping[instrument], group.sort("date_epoch"), context, drop_threshold,
+                ))
+            # A dead worker breaks all pending futures. Merge only after every instrument succeeds.
+            results = [future.result() for future in futures]
 
         dropped = 0
         for instrument, entries in results:
@@ -420,15 +417,8 @@ def process(context: dict, df_tick_data_original: pl.DataFrame) -> pl.DataFrame:
             entry_volume, exit_volume, scanner_config_ids, entry_config_ids,
             exit_config_ids, exit_reason
 
-    Non-determinism note (code review 2026-04-21):
-        `generate_exit_attributes` uses `multiprocessing.Pool.starmap` to
-        parallelize the per-instrument walk-forward exit computation.
-        Pool task completion order is not guaranteed across runs, so the
-        row order of the returned DataFrame can vary. A `.sort(...)` is
-        applied before return, but any per-instrument row-level comparison
-        across runs should be metric-level (summary stats), not
-        trade-level (exact trade ordering). Summary metrics are stable;
-        trade_log indices are not.
+    Exit results are collected in submission order and generate_order_df
+    sorts the rows by instrument, entry epoch, exit epoch and fill timing.
     """
     df_tick_data_original = df_tick_data_original.sort(["instrument", "date_epoch"])
 
@@ -463,7 +453,7 @@ def process(context: dict, df_tick_data_original: pl.DataFrame) -> pl.DataFrame:
     order_generation_util.generate_exit_attributes(context)
     print(f"  Exit attributes: {round(time.time() - _checkpoint, 2)}s")
 
-    # HOOK F: post-Pool join. Walk order_config_mapping (per-trade exit
+    # HOOK F: post-pool join. Walk order_config_mapping (per-trade exit
     # info) × _audit_at_entry (per-trade at-entry context) and emit
     # combined per-trade audit rows. Skipped when audit_mode=False.
     if audit_mode and audit_collector is not None:
