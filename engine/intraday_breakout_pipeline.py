@@ -231,7 +231,7 @@ def select_universe(df_daily: pl.DataFrame, month_epoch: int,
         df_window.group_by("instrument", maintain_order=True)
         .agg(pl.col("turnover").mean().alias("avg_turnover"))
         .filter(pl.col("avg_turnover") >= min_turnover)
-        .sort("avg_turnover", descending=True, maintain_order=True)
+        .sort(["avg_turnover", "instrument"], descending=[True, False])
         .head(top_n)
     )
 

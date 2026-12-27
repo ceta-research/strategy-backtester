@@ -300,10 +300,11 @@ def _compute_payout(payout_cfg: dict, margin: float) -> float:
 
 
 def _rank_entries(entries: list, ranking_type: str, symbol_scores: dict) -> list:
-    """Rank entry signals for position selection.
+    """Rank entry signals for position selection, breaking remaining ties by symbol.
 
     Modes:
         signal_strength: sort by signal_strength descending (default)
+        rvol: sort by relative volume descending
         top_performer: positive-P&L symbols first, then by trailing score desc,
                        tiebreak by signal_strength
     """
@@ -312,11 +313,10 @@ def _rank_entries(entries: list, ranking_type: str, symbol_scores: dict) -> list
             0 if symbol_scores.get(e.get("symbol"), 0) > 0 else 1,
             -symbol_scores.get(e.get("symbol"), 0),
             -(e.get("signal_strength") or 0),
+            e.get("symbol") or "",
         ))
-    if ranking_type == "rvol":
-        return sorted(entries, key=lambda e: -(e.get("rvol") or 0))
-    # Default: signal_strength
-    return sorted(entries, key=lambda e: -(e.get("signal_strength") or 0))
+    metric = "rvol" if ranking_type == "rvol" else "signal_strength"
+    return sorted(entries, key=lambda e: (-(e.get(metric) or 0), e.get("symbol") or ""))
 
 
 def _compute_symbol_scores(symbol_pnl_history: dict, current_date: str,

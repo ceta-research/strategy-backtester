@@ -30,7 +30,7 @@ from engine.config_loader import (
 from engine.data_provider import _frame
 from engine.errors import DataFetchError, reading
 from engine.signals.base import (
-    exit_fill_param, fill_opens, fundamentals_lag, hold_to_rebalance, register_strategy, run_scanner,
+    exit_fill_param, fill_opens, fundamentals_lag, hold_to_rebalance, rank_by_score, register_strategy, run_scanner,
 )
 from lib.cr_client import CetaResearch
 from lib.provenance import warn
@@ -320,14 +320,14 @@ def compute_composite_scores(
     w_gp = weights.get("gross_profitability", 0.3)
     w_val = weights.get("value", 0.3)
 
-    # All instruments that have at least momentum
-    all_instruments = set(mom_scores.keys())
+    # Sum every factor in the same order even when the momentum join returns rows out of order.
+    mom_scores = dict(sorted(mom_scores.items()))
 
     # Extract per-factor dicts
     gp_raw = {}
     ebitda_ev_raw = {}
     inv_pb_raw = {}
-    for inst in all_instruments:
+    for inst in mom_scores:
         fs = fund_scores.get(inst, {})
         gp_raw[inst] = fs.get("gp_ta")
         ebitda_ev_raw[inst] = fs.get("ebitda_ev")
@@ -341,7 +341,7 @@ def compute_composite_scores(
 
     # Value composite = average of z-scored sub-factors (not raw values)
     z_val = {}
-    for inst in all_instruments:
+    for inst in mom_scores:
         ev_z = z_ebitda_ev.get(inst, 0.0) if ebitda_ev_raw.get(inst) is not None else None
         pb_z = z_inv_pb.get(inst, 0.0) if inv_pb_raw.get(inst) is not None else None
         if ev_z is not None and pb_z is not None:
@@ -355,7 +355,7 @@ def compute_composite_scores(
 
     # Weighted composite (use None to distinguish missing from zero)
     composite = {}
-    for inst in all_instruments:
+    for inst in mom_scores:
         score = w_mom * z_mom.get(inst, 0.0)
         if gp_raw.get(inst) is not None:
             score += w_gp * z_gp.get(inst, 0.0)
@@ -531,12 +531,12 @@ class FactorCompositeSignalGenerator:
                 composite = compute_composite_scores(mom, fund, weights)
 
                 # Select top N
-                ranked = sorted(composite.items(), key=lambda x: x[1], reverse=True)
+                ranked = rank_by_score(composite)
                 entries_by_month[i] = [
-                    _ranked_entry(inst, inst_daily, entry_date) for inst, _ in ranked[:top_n]
+                    _ranked_entry(inst, inst_daily, entry_date) for inst in ranked[:top_n]
                 ]
 
-            # Emit in the original config order so tied trades sort as before.
+            # Reuse the monthly rankings across exit configs.
             for exit_config in get_exit_config_iterator(context):
                 vol_target = exit_config["vol_target_annual"]
                 vol_lookback = exit_config["vol_lookback_days"]

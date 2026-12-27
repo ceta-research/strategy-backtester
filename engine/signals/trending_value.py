@@ -23,7 +23,7 @@ from engine.config_loader import (
 )
 from engine.errors import reading
 from engine.signals.base import (
-    exit_fill_param, fill_at_with_close_flag, fill_opens, fundamentals_lag, register_strategy, run_scanner,
+    exit_fill_param, fill_at_with_close_flag, fill_opens, fundamentals_lag, rank_by_score, register_strategy, run_scanner,
 )
 from engine.signals.factor_composite import (
     Coverage,
@@ -204,9 +204,7 @@ def growth_rank(
 
         scores[inst] = w_rev * rev_cagr + w_earn * earn_cagr
 
-    # Sort descending by growth score
-    ranked = sorted(scores.items(), key=lambda x: x[1], reverse=True)
-    return [inst for inst, _ in ranked]
+    return rank_by_score(scores)
 
 
 # -----------------------------------------------------------------------

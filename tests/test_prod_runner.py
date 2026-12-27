@@ -62,10 +62,11 @@ def test_prior_month_universe_matches_engine():
         "date_epoch": [day, day, 2 * day, 3 * day, 0, 31 * day],
         "turnover": [9, 10, 11, 8, 100, 100],
     })
-    # B and A tie. The input order decides who gets the final slot.
+    # B and A tie on turnover. A gets the final slot in both implementations.
     for select in (runner.select_universe, intraday_breakout_pipeline.select_universe):
-        assert select(daily, 31 * day, min_turnover=10) == ["B", "A"]
-        assert select(daily, 31 * day, min_turnover=10, top_n=1) == ["B"]
+        for frame in (daily, daily.reverse()):
+            assert select(frame, 31 * day, min_turnover=10) == ["A", "B"]
+            assert select(frame, 31 * day, min_turnover=10, top_n=1) == ["A"]
 
 
 @pytest.mark.parametrize("override", [False, True])

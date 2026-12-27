@@ -16,7 +16,7 @@ import time
 import polars as pl
 
 from engine.config_loader import get_entry_config_iterator, get_exit_config_iterator
-from engine.signals.base import register_strategy, add_next_day_values, compute_rsi, run_scanner
+from engine.signals.base import register_strategy, add_next_day_values, compute_rsi, rank_by_momentum, run_scanner
 
 
 class MomentumDipSignalGenerator:
@@ -82,7 +82,7 @@ class MomentumDipSignalGenerator:
                     (pl.col("date_epoch") == epoch)
                     & (pl.col("scanner_config_ids").is_not_null())
                     & (pl.col("momentum_return").is_not_null())
-                ).sort("momentum_return", descending=True)
+                ).pipe(rank_by_momentum)
 
                 top_instruments = set(day_data["instrument"].head(top_n).to_list())
                 momentum_universe[epoch] = top_instruments

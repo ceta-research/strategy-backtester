@@ -29,7 +29,7 @@ from engine.config_loader import (
 from engine.signals.base import (
     register_strategy, add_next_day_values, run_scanner, walk_forward_exit, finalize_orders,
     build_regime_filter, fetch_fundamentals, fundamentals_lag, passes_fundamental_filter,
-    compute_direction_score,
+    compute_direction_score, rank_by_momentum,
 )
 
 TRADING_DAYS_PER_YEAR = 252
@@ -253,7 +253,7 @@ class MomentumDipQualitySignalGenerator:
                         & pl.col("scanner_config_ids").is_not_null()
                         & (pl.col("momentum_return").is_not_null())
                     )
-                    .sort("momentum_return", descending=True)
+                    .pipe(rank_by_momentum)
                 )
                 total_stocks = day_data.height
                 top_n = max(1, int(total_stocks * momentum_percentile))

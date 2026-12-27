@@ -65,9 +65,10 @@ Exposure differs per function, so do not generalise this to all four:
 
 Fixed 2026-10-09: `nulls_last` is now plumbed into ALL FOUR functions from a
 single sim_config setting and defaults to True (pandas-faithful) everywhere.
-The intermediate sort inside calculate_daywise_instrument_score is left as-is
-deliberately: its output is only ever consumed by a key-join, so its row order
-cannot affect results.
+
+When all ranking keys tie, including null ranks, the instrument decides who
+gets a position. A join can return tied orders in any order, so apply this
+rule after the join, including after top_performer compares previous_rank.
 """
 
 import polars as pl
@@ -124,6 +125,14 @@ def sort_orders(df_config_orders: pl.DataFrame, sim_config: dict, df_tick_data: 
     return df_config_orders
 
 
+def _sort_ranked_orders(orders: pl.DataFrame, nulls_last: bool, rank_keys=("rank",)) -> pl.DataFrame:
+    keys = ["entry_epoch", *rank_keys, "instrument"]
+    if "entry_config_ids" in orders.columns:
+        # Tiered entries can share both the instrument and the entry time.
+        keys.append("entry_config_ids")
+    return orders.sort(keys, nulls_last=nulls_last)
+
+
 def sort_orders_by_highest_avg_txn(df_orders: pl.DataFrame, df_tick_data: pl.DataFrame, order_ranking_window_days: int, nulls_last: bool = True) -> pl.DataFrame:
     """Rank orders by rolling average transaction volume.
 
@@ -164,8 +173,7 @@ def sort_orders_by_highest_avg_txn(df_orders: pl.DataFrame, df_tick_data: pl.Dat
     ])
 
     df_orders = df_orders.join(rank_df, on=["instrument", "entry_epoch"], how="inner")
-    df_orders = df_orders.sort(["entry_epoch", "rank"], nulls_last=nulls_last)
-    return df_orders
+    return _sort_ranked_orders(df_orders, nulls_last)
 
 
 def sort_orders_by_highest_gainer(df_orders: pl.DataFrame, df_tick_data: pl.DataFrame, order_ranking_window_days: int, nulls_last: bool = True) -> pl.DataFrame:
@@ -200,8 +208,7 @@ def sort_orders_by_highest_gainer(df_orders: pl.DataFrame, df_tick_data: pl.Data
     ])
 
     df_orders = df_orders.join(rank_df, on=["instrument", "entry_epoch"], how="inner")
-    df_orders = df_orders.sort(["entry_epoch", "rank"], nulls_last=nulls_last)
-    return df_orders
+    return _sort_ranked_orders(df_orders, nulls_last)
 
 
 def calculate_daywise_instrument_score(df_orders: pl.DataFrame, instrument_day_wise_close: dict, window_size: int) -> pl.DataFrame:
@@ -286,8 +293,7 @@ def calculate_daywise_instrument_score(df_orders: pl.DataFrame, instrument_day_w
     df_score = df_score.with_columns(
         pl.col("score").rank(descending=True).over("entry_epoch").alias("rank")
     )
-    df_score = df_score.sort(["entry_epoch", "rank"])
-    return df_score
+    return _sort_ranked_orders(df_score, nulls_last=True)
 
 
 def sort_orders_by_deepest_dip(df_orders: pl.DataFrame, df_tick_data: pl.DataFrame, order_ranking_window_days: int, nulls_last: bool = True) -> pl.DataFrame:
@@ -307,8 +313,7 @@ def sort_orders_by_deepest_dip(df_orders: pl.DataFrame, df_tick_data: pl.DataFra
         df_orders = df_orders.with_columns(
             pl.col("dip_pct").rank(descending=True).over("entry_epoch").alias("rank")
         )
-        df_orders = df_orders.sort(["entry_epoch", "rank"], nulls_last=nulls_last)
-        return df_orders
+        return _sort_ranked_orders(df_orders, nulls_last)
 
     # Fallback: compute dip from tick data
     df_tick_data = df_tick_data.with_columns(pl.col("instrument").cast(pl.Utf8))
@@ -337,8 +342,7 @@ def sort_orders_by_deepest_dip(df_orders: pl.DataFrame, df_tick_data: pl.DataFra
     ])
 
     df_orders = df_orders.join(rank_df, on=["instrument", "entry_epoch"], how="left")
-    df_orders = df_orders.sort(["entry_epoch", "rank"], nulls_last=nulls_last)
-    return df_orders
+    return _sort_ranked_orders(df_orders, nulls_last)
 
 
 def sort_orders_by_top_performer(df_orders: pl.DataFrame, instrument_day_wise_close: dict, order_ranking_window_days: int, nulls_last: bool = True) -> pl.DataFrame:
@@ -353,13 +357,12 @@ def sort_orders_by_top_performer(df_orders: pl.DataFrame, instrument_day_wise_cl
 
     df_orders = df_orders.join(df_rank, on=["instrument", "entry_epoch"], how="left")
 
-    # Keep +ve scores first, then nans, then -ve scores
+    # Positive scores first, then nonpositive scores, then orders without a score.
     df_orders = df_orders.with_columns(
         pl.when(pl.col("score") > 0).then(0)
         .when(pl.col("score") <= 0).then(1)
         .otherwise(2)
         .alias("score_priority")
     )
-    df_orders = df_orders.sort(["entry_epoch", "score_priority", "rank", "previous_rank"], nulls_last=nulls_last)
-    df_orders = df_orders.drop("score_priority")
-    return df_orders
+    ranked = _sort_ranked_orders(df_orders, nulls_last, ("score_priority", "rank", "previous_rank"))
+    return ranked.drop("score_priority")
