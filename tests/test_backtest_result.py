@@ -345,6 +345,24 @@ def test_a_period_holding_only_the_opening_capital_is_left_out(opens_with_capita
     assert [y["year"] for y in result._yearly_returns()] == years
 
 
+def test_universe_only_appears_in_full_details_and_is_released_on_compaction():
+    sweep = SweepResult("test", "NSE:TEST", "NSE", 1_000_000)
+    plain, recorded = _fresh(), _fresh()
+    history = {"2020-01-02": {"eligible": ["NSE:TEST"], "excluded": []}}
+    recorded.universe = history
+    for i, result in enumerate((plain, recorded)):
+        result.add_equity_point(1577836800, 1_000_000)
+        result.add_equity_point(1577836800 + DAY, 1_000_000)
+        sweep.add_config({"config_id": str(i)}, result)
+    saved = sweep._to_dict()
+    assert all("universe" not in row for row in saved["all_configs"])
+    assert [row["universe"] for row in saved["detailed"] if "universe" in row] == [history]
+    assert "universe" not in plain.to_dict()
+    recorded.compact()
+    assert not recorded.universe and "universe" not in recorded.to_dict()
+    assert all("universe" not in row for row in sweep._to_dict()["detailed"])
+
+
 def test_sweep_saves_the_same_json_to_new_folders_and_a_bare_filename(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     sweep = SweepResult("test", "NSE:TEST", "NSE", 1_000_000)

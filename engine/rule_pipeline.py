@@ -22,14 +22,24 @@ def check_request(raw):
     return {**raw, "static": static, "parameters": params}, profile
 
 
-def _decisions(rule, params, named, needed, bars, sessions, due, members):
-    if not any(kind == "select" for kind, _ in strategy_rule.nodes(rule)):
-        members = set()
-        bars = bars.filter(pl.col("symbol").is_in(named))
-    keep = pl.col("symbol").is_in(named) | (pl.col("date_epoch").is_in(due) & pl.col("symbol").is_in(members))
-    signals = rule_signals.signal_rows(bars, needed, keep)
+def _decisions(rule, params, named, needed, bars, sessions, due, members, history):
+    reference = pl.col("symbol").is_in(named)
+    candidate = pl.col("date_epoch").is_in(due) & pl.col("symbol").is_in(members)
+    if rule["universe"].get("filters") or any(kind == "select" for kind, _ in strategy_rule.nodes(rule)):
+        signals = rule_signals.signal_rows(bars, needed, reference | candidate)
+    else:
+        # Only named symbols need indicators. The remaining members need just a record of today's close.
+        signals = rule_signals.signal_rows(bars.filter(reference), needed)
+        others = bars.filter(candidate & ~reference).select("symbol", "date_epoch")
+        signals = pl.concat([signals, others], how="diagonal")
     snapshots = rebalance_run.snapshots(signals, sessions, due, members, named)
-    return [(at, decide(rule, params, current, recent)) for at, current, recent in snapshots]
+    decided = []
+    for at, current, recent in snapshots:
+        rejected = {}
+        decision = decide(rule, params, current, recent, rejected=rejected)
+        history.record(at, current, "missing_close", rejected)
+        decided.append((at, decision))
+    return decided
 
 
 @provenance.finishes_run

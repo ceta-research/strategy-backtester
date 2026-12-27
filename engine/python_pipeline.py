@@ -116,11 +116,16 @@ def _refuse_duplicates(bars):
         raise DataFetchError(f"the price query returned more than one bar for {instrument} on {session_date_str(at)}")
 
 
-def _decisions(code, entry_point, calendar, bars, sessions, due, members):
+def _decisions(code, entry_point, calendar, bars, sessions, due, members, history=None):
     _refuse_duplicates(bars)
     closes = {at: _close(calendar, at) for at in sessions}
     snapshots = rebalance_run.snapshots(bars, sessions, due, members=set(), carry=members)
-    return [(at, _decision(code, entry_point, at, recent, closes)) for at, _, recent in snapshots]
+    decided = []
+    for at, _, recent in snapshots:
+        if history is not None:
+            history.record(at, recent, "no_recent_close")
+        decided.append((at, _decision(code, entry_point, at, recent, closes)))
+    return decided
 
 
 @provenance.finishes_run

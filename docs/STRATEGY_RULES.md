@@ -93,3 +93,32 @@ The result is the usual sweep of one configuration. Each trade is one lot, close
 With an execution profile, each trade also carries `fills`. Each leg there is the whole order it was part of, so trades that share an order repeat it. The trade's own `charges` and `slippage` hold its share.
 
 `meta.rule` holds the rule's name, its schema version, every parameter value used, the revision id and source hash you sent, and `rebalances`: how many were `due`, how many were `made`, and the dates that stayed `undecided`.
+
+### Inspect the universe at a rebalance
+
+Look up the decision date in `detailed[0].universe`. Every scheduled date appears, even when the rule couldn't decide or the run ended before the next open.
+
+```json
+{
+  "2025-03-04": {
+    "eligible": ["NSE:NEXT", "NSE:WIN"],
+    "excluded": [
+      {"reason": "filter_failed", "filter_index": 1, "instruments": ["NSE:THIN"]},
+      {"reason": "filter_unknown", "filter_index": 1, "instruments": ["NSE:IPO"]},
+      {"reason": "missing_close", "instruments": ["NSE:OLD"]}
+    ]
+  }
+}
+```
+
+`eligible` lists the instruments that passed the universe filters before ranking. A rule can pick one of those stocks or hold cash. An asset named directly in the allocation can sit outside this set.
+
+Each excluded instrument appears once, grouped by the first reason it didn't qualify.
+
+- `missing_close` means the session had no finite, positive close for that instrument. A carried reading can still answer a named condition.
+- `filter_failed` means the filter was false. Look up `filter_index` in `provenance.config.rule.universe.filters`, counting from zero. If the second filter requires average turnover of at least 1,000, the example shows that `NSE:THIN` fell below 1,000.
+- `filter_unknown` means the filter had no answer. For example, `NSE:IPO` might lack a full turnover window.
+
+An explicit `symbols` list counts from the start, even for symbols with no bars. On a whole exchange, a listing first appears when the provider supplies a session bar, including during warm-up. A stock that later delists can qualify while it trades. Its earlier dates stay in the result. A missing close alone can't distinguish a delisting from a halt or a data gap.
+
+Coverage depends on the provider. For a whole US exchange, `cr` uses `fmp.profile` to identify listings. If a former listing no longer has a profile, include it in an explicit `symbols` list to use any historical bars still available for that ticker.

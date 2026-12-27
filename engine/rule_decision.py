@@ -85,18 +85,34 @@ def _children(node, params, named):
     return _shares([(child, _factor(named.get(child["asset"]["symbol"], {}), vol)) for child in children])
 
 
-def decide(rule, params, members, named):
-    """Return None if an if on a reached path has no answer. Unknown filters exclude the member."""
+def _screen(filters, params, members, named, rejected):
+    if not filters:
+        return members
+    eligible = {}
+    for symbol, row in members.items():
+        for index, condition in enumerate(filters):
+            passed = _condition(condition, params, named, row)
+            if not passed:
+                if rejected is not None:
+                    rejected[symbol] = ("filter_unknown" if passed is None else "filter_failed", index)
+                break
+        else:
+            eligible[symbol] = row
+    return eligible
+
+
+def decide(rule, params, members, named, *, rejected=None):
+    """Return None for an undecided branch. Record the first unsuccessful filter per symbol in rejected,
+    when supplied, even if the allocation never reaches a select.
+    """
     weights, paths, reached = {}, {}, []
-    filters = rule["universe"].get("filters", [])
-    eligible = None
+    eligible = _screen(rule["universe"].get("filters"), params, members, named, rejected)
 
     def assign(symbol, weight, path):
         weights[symbol] = weights.get(symbol, 0) + weight
         paths[symbol] = tuple(dict.fromkeys(paths[symbol] + path)) if symbol in paths else path
 
     def visit(node, weight, path):
-        nonlocal eligible
         kind, body = next(iter(node.items()))
         reached.append(body["id"])
         path = (*path, body["id"])
@@ -112,9 +128,6 @@ def decide(rule, params, members, named):
                 if not visit(child, weight * share, path):
                     return False
         elif kind == "select":
-            if eligible is None:
-                eligible = {s: row for s, row in members.items()
-                            if all(_condition(f, params, named, row) for f in filters)}
             for symbol, share in _select(body, params, eligible):
                 assign(symbol, weight * share, path)
         return True
