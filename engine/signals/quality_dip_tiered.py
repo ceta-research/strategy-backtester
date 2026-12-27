@@ -16,6 +16,7 @@ compared to single-entry dip-buy.
 """
 
 import time
+from collections.abc import Callable
 
 import polars as pl
 
@@ -23,6 +24,7 @@ from engine.config_loader import (
     get_entry_config_iterator,
     get_exit_config_iterator,
 )
+from engine.constants import SECONDS_IN_ONE_DAY
 from engine.signals.base import (
     register_strategy, add_next_day_values, run_scanner, walk_forward_exit, finalize_orders, build_regime_filter,
     combine_regimes, exit_fill_param, fill_opens,
@@ -31,6 +33,68 @@ from engine.internal_regime import compute_internal_regime_epochs
 from lib.provenance import warn
 
 TRADING_DAYS_PER_YEAR = 252
+# Monday of ISO week 1 of 1970. A 63-day screen starts every ninth Monday.
+SCREEN_ANCHOR = -3 * SECONDS_IN_ONE_DAY
+
+
+def _period_start(epoch: int, interval_days: int) -> int:
+    """Start of the fixed calendar interval. Nonpositive intervals screen daily."""
+    interval = max(1, interval_days) * SECONDS_IN_ONE_DAY
+    return epoch - (epoch - SCREEN_ANCHOR) % interval
+
+
+def prepare_screening(
+    context: dict, df_tick_data: pl.DataFrame, start_epoch: int
+) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """Keep scanner eligibility back to the start of every active screening period."""
+    scan_start = min(
+        _period_start(start_epoch, days)
+        for key in ("rescreen_interval_days", "rerank_interval_days")
+        for days in context["entry_config_input"].get(key, [])
+    )
+    _, scanned = run_scanner({**context, "start_epoch": scan_start}, df_tick_data)
+    keys = ["instrument", "date_epoch"]
+    eligible = (
+        scanned.filter(pl.col("scanner_config_ids").is_not_null())
+        .select(*keys, "scanner_config_ids")
+        .unique(subset=keys)
+    )
+    # Keep the full history in instrument order for rolling indicators.
+    signals = add_next_day_values(df_tick_data).join(eligible, on=keys, how="left", maintain_order="left")
+    return signals, scanned
+
+
+def _quality_members(day: pl.DataFrame) -> set[str]:
+    return set(day.filter(pl.col("is_quality"))["instrument"].to_list())
+
+
+def periodic_universe(
+    signals: pl.DataFrame,
+    epochs: list[int],
+    start_epoch: int,
+    interval_days: int,
+    select: Callable[[pl.DataFrame], set[str]] = _quality_members,
+) -> dict[int, set[str]]:
+    """Map each simulation session to the selection at its period's first available close.
+
+    The sorted epochs include warm-up sessions. A holiday delays only that period's screen.
+    """
+    first_session = {}
+    screen_dates = {}
+    for epoch in epochs:
+        screen = first_session.setdefault(_period_start(epoch, interval_days), epoch)
+        if epoch >= start_epoch:
+            screen_dates[epoch] = screen
+
+    # Pick dates before filtering. A screen with no eligible stocks clears the universe.
+    candidates = signals.filter(
+        pl.col("date_epoch").is_in(set(screen_dates.values())) & pl.col("scanner_config_ids").is_not_null()
+    )
+    members = {
+        epoch: select(day)
+        for (epoch,), day in candidates.sort("date_epoch").group_by("date_epoch", maintain_order=True)
+    }
+    return {epoch: members.get(screen, set()) for epoch, screen in screen_dates.items()}
 
 
 class QualityDipTieredSignalGenerator:
@@ -54,15 +118,10 @@ class QualityDipTieredSignalGenerator:
         for ri, rp in regime_configs:
             regime_cache[(ri, rp)] = build_regime_filter(df_tick_data, ri, rp, start_epoch=start_epoch)
 
-        # Phase 1: Scanner (liquidity filter)
-        shortlist_tracker, df_trimmed = run_scanner(context, df_tick_data)
+        df_ind, scanned = prepare_screening(context, df_tick_data, start_epoch)
+        epochs = sorted(df_ind["date_epoch"].unique().to_list())
 
-        # Phase 2: Compute next-day values on full data
-        df_ind = df_tick_data.clone()
-        df_ind = add_next_day_values(df_ind)
-        df_ind = df_ind.sort(["instrument", "date_epoch"])
-
-        # Phase 3: Generate orders (multi-tier)
+        # Generate orders for each tier.
         t1 = time.time()
         all_order_rows = []
 
@@ -91,7 +150,7 @@ class QualityDipTieredSignalGenerator:
                 ir_cache_key = ("int", ir_sma, ir_thr)
                 if ir_cache_key not in regime_cache:
                     regime_cache[ir_cache_key] = compute_internal_regime_epochs(
-                        df_trimmed, sma_period=ir_sma, threshold=ir_thr
+                        scanned.filter(pl.col("date_epoch") >= start_epoch), sma_period=ir_sma, threshold=ir_thr
                     )
                 bull_epochs = combine_regimes(bull_epochs, regime_cache[ir_cache_key])
 
@@ -137,33 +196,8 @@ class QualityDipTieredSignalGenerator:
                 quality_expr = quality_expr & (pl.col(col_name) > min_yearly_return)
             df_signals = df_signals.with_columns(quality_expr.alias("is_quality"))
 
-            # Trim to simulation range and merge scanner IDs
+            quality_universe = periodic_universe(df_signals, epochs, start_epoch, rescreen_days)
             df_signals = df_signals.filter(pl.col("date_epoch") >= start_epoch)
-            df_signals = df_signals.with_columns(
-                (pl.col("instrument").cast(pl.Utf8) + pl.lit(":") + pl.col("date_epoch").cast(pl.Utf8)).alias("uid")
-            )
-            scanner_ids_df = df_trimmed.select(["uid", "scanner_config_ids"]).unique(subset=["uid"])
-            df_signals = df_signals.join(scanner_ids_df, on="uid", how="left")
-
-            # Build quality universe (re-screen periodically)
-            epochs = sorted(df_signals["date_epoch"].unique().to_list())
-            rescreen_interval = rescreen_days * 86400
-            quality_universe = {}
-            last_screen_epoch = None
-
-            for epoch in epochs:
-                if last_screen_epoch is not None and (epoch - last_screen_epoch) < rescreen_interval:
-                    quality_universe[epoch] = quality_universe[last_screen_epoch]
-                    continue
-
-                day_data = df_signals.filter(
-                    (pl.col("date_epoch") == epoch)
-                    & (pl.col("scanner_config_ids").is_not_null())
-                    & (pl.col("is_quality") == True)  # noqa: E712
-                )
-                quality_instruments = set(day_data["instrument"].to_list())
-                quality_universe[epoch] = quality_instruments
-                last_screen_epoch = epoch
 
             pool_sizes = [len(v) for v in quality_universe.values() if v]
             avg_pool = sum(pool_sizes) / len(pool_sizes) if pool_sizes else 0
