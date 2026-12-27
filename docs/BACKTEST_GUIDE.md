@@ -389,6 +389,22 @@ The engine runs the whole grid on each training window. The highest total return
 
 Read `meta.walk_forward.folds` in date order. Each fold gives the inclusive `train_start_epoch` and `train_end_epoch`, `test_start_epoch` and `test_end_epoch`, the winning `config_id` and `param_values`, and `train_return` and `test_return` as fractions of starting capital. When requested, benchmark coverage is recorded per fold. Match `fold` to `params.fold` in the usual sweep rows to inspect a holdout's results. The same configuration can win several folds.
 
+### Drawdown scenarios
+
+To see how changes in the sequence of returns affect maximum drawdown, resample a completed run offline. This example reads the top detailed sweep row and writes a separate report.
+
+```bash
+python scripts/bootstrap_drawdowns.py result.json --seed 42 --block-size 5 --runs 1000 --output drawdowns-42.json
+```
+
+Use `--rank 2` for the second detailed row. A single result works too. The script computes simple returns from consecutive saved portfolio values, including flat periods. Rounding in the saved curve can cause small differences from the original summary. For a series of simple returns, pass a file containing a JSON array such as `[0.02, -0.01, 0.03]` with `--block-size 2`. In Python, call `lib.metrics.bootstrap_drawdowns(returns, seed=42, block_size=2)`.
+
+Each run draws contiguous blocks with replacement from all starts that fit a full block. It keeps the order within each block and trims the last one to match the original number of periods. Choose a block size from one period (independent draws) through the entire series (the observed path every time).
+
+The report compares `observed_max_drawdown` with the nearest-rank `p05`, `p50` and `p95` of the resampled paths. Each path starts at one unit of capital. Drawdowns are signed fractions, so a `p05` of `-0.30` means the worst 5% of runs lost about 30% or more from a peak. These scenarios only draw on the returns you supplied.
+
+The report records the seed, block size, run count and number of periods. Reuse those settings with the same series to reproduce the percentiles. Omit `--output` to print JSON. To keep another seed's results, choose a new filename. The command won't overwrite an existing file.
+
 ## Running Remotely
 
 The first run finds or creates a cloud project. To upload the shared files for both pipelines ahead of time, run `python run_remote.py --setup`. Keep the local project ID and file hashes in the ignored `.remote_project.json` and `.remote_hashes.json` files.

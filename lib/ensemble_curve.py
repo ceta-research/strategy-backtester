@@ -67,7 +67,17 @@ def load_equity_curve_from_result(
     """
     with open(path) as f:
         data = json.load(f)
+    return equity_curve_from_result(data, path=path, rank=rank, params_match=params_match)
 
+
+def equity_curve_from_result(
+    data: dict,
+    *,
+    path: str,
+    rank: int = 1,
+    params_match: dict | None = None,
+) -> tuple[EquityCurve, dict]:
+    """Select a portfolio curve and summary from an already decoded result."""
     rtype = data.get("type")
 
     # Determine source: single result vs. sweep
@@ -89,6 +99,8 @@ def load_equity_curve_from_result(
                 f"a different result file."
             )
         chosen = _select_detailed(detailed, rank, params_match, path)
+        if not isinstance(chosen, dict):
+            raise ValueError(f"{path}: expected a configuration object in 'detailed'")
         eq = chosen.get("equity_curve", [])
         summary = chosen.get("summary", {})
         # Sweep JSONs (v1.0) lack equity_curve_frequency; default to

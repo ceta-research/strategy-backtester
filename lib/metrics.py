@@ -1,7 +1,7 @@
 """Comprehensive backtesting metrics computation.
 
 Computes 17 Tier 1 + Tier 2 advanced metrics for strategy backtests.
-Pure stdlib (math only, no numpy/pandas dependency).
+Pure stdlib (no numpy/pandas dependency).
 
 Usage:
     from metrics import compute_metrics
@@ -19,6 +19,10 @@ See METHODOLOGY.md for formula definitions and interpretation guides.
 """
 
 import math
+import random
+from itertools import accumulate
+from numbers import Real
+from operator import mul
 
 from lib.equity_curve import EquityCurve, Frequency
 
@@ -504,6 +508,68 @@ def compute_drawdown_series(cumulative_values):
         dd = (v - peak) / peak if peak > 0 else 0
         drawdowns.append(dd)
     return drawdowns
+
+
+def _max_drawdown_from_factors(factors):
+    # The starting capital is a peak even if the first period loses money.
+    values = list(accumulate(factors, mul, initial=1.0))
+    if not math.isfinite(values[-1]):
+        raise ValueError("compounded returns overflowed")
+    return min(compute_drawdown_series(values))
+
+
+def bootstrap_drawdowns(period_returns, *, seed: int, block_size: int, runs: int = 1000) -> dict:
+    """Resample simple returns with a moving-block bootstrap.
+
+    Draw blocks of block_size consecutive periods with replacement, with
+    uniform probability over all full blocks. Trim each path to the input
+    length. The seed must be a non-negative integer.
+
+    Return the sampling settings, observed maximum drawdown and nearest-rank
+    percentiles across runs. Drawdowns are signed fractions, so p05 is the
+    worse tail.
+    """
+    n = len(period_returns)
+    if n == 0:
+        raise ValueError("need at least one period return")
+    if type(seed) is not int or seed < 0:
+        raise ValueError("seed must be a non-negative integer")
+    if type(block_size) is not int or not 1 <= block_size <= n:
+        raise ValueError(f"block_size must be an integer between 1 and {n}")
+    if type(runs) is not int or runs < 1:
+        raise ValueError("runs must be a positive integer")
+
+    factors = []
+    for i, r in enumerate(period_returns):
+        if isinstance(r, bool) or not isinstance(r, Real) or not math.isfinite(r) or r < -1:
+            raise ValueError(f"return at index {i} must be a finite number at least -1")
+        factors.append(1.0 + float(r))
+
+    observed = _max_drawdown_from_factors(factors)
+    rng = random.Random(seed)
+    drawdowns = []
+    for _ in range(runs):
+        sample = []
+        for offset in range(0, n, block_size):
+            start = rng.randrange(n - block_size + 1)
+            take = min(block_size, n - offset)
+            sample.extend(factors[start:start + take])
+        drawdowns.append(_max_drawdown_from_factors(sample))
+
+    drawdowns.sort()
+    return {
+        "method": "moving_block_bootstrap",
+        "seed": seed,
+        "block_size": block_size,
+        "runs": runs,
+        "periods": n,
+        "observed_max_drawdown": observed,
+        "percentile_method": "nearest_rank",
+        "max_drawdown_percentiles": {
+            # Zero-based index of rank ceil(p * runs / 100).
+            f"p{p:02d}": drawdowns[(p * runs - 1) // 100] for p in (5, 50, 95)
+        },
+    }
 
 
 def compute_annual_returns(period_returns, benchmark_returns, period_dates,
