@@ -24,6 +24,7 @@ import math
 from datetime import datetime, timezone
 from typing import Sequence
 
+from lib.backtest_result import select_result_row
 from lib.equity_curve import EquityCurve, Frequency
 
 REBALANCE_PERIODS = ("none", "monthly", "quarterly", "annual")
@@ -78,36 +79,11 @@ def equity_curve_from_result(
     params_match: dict | None = None,
 ) -> tuple[EquityCurve, dict]:
     """Select a portfolio curve and summary from an already decoded result."""
-    rtype = data.get("type")
-
-    # Determine source: single result vs. sweep
-    if rtype == "single":
-        eq = data.get("equity_curve", [])
-        summary = data.get("summary", {})
-        freq_name = data.get("equity_curve_frequency", "DAILY_CALENDAR")
-    elif rtype in ("sweep", "multi_sweep"):
-        if rtype == "multi_sweep":
-            raise ValueError(
-                f"{path}: multi_sweep results not supported in Phase 1; "
-                f"specify a single sub-sweep manually."
-            )
-        detailed = data.get("detailed", [])
-        if not detailed:
-            raise ValueError(
-                f"{path}: sweep has no 'detailed' configs (likely compacted). "
-                f"Re-run the source config to regenerate equity_curve, or use "
-                f"a different result file."
-            )
-        chosen = _select_detailed(detailed, rank, params_match, path)
-        if not isinstance(chosen, dict):
-            raise ValueError(f"{path}: expected a configuration object in 'detailed'")
-        eq = chosen.get("equity_curve", [])
-        summary = chosen.get("summary", {})
-        # Sweep JSONs (v1.0) lack equity_curve_frequency; default to
-        # DAILY_CALENDAR which matches the engine's forward-filled output.
-        freq_name = data.get("equity_curve_frequency", "DAILY_CALENDAR")
-    else:
-        raise ValueError(f"{path}: unknown result type {rtype!r}")
+    row = select_result_row(data, path=path, rank=rank, params_match=params_match)
+    eq = row.get("equity_curve", [])
+    summary = row.get("summary", {})
+    # Sweep JSONs (v1.0) lack equity_curve_frequency and use forward-filled daily values.
+    freq_name = data.get("equity_curve_frequency", "DAILY_CALENDAR")
 
     if not eq:
         raise ValueError(
@@ -123,28 +99,6 @@ def equity_curve_from_result(
     pairs = [(int(e["epoch"]), float(e["value"])) for e in eq]
     curve = EquityCurve.from_pairs(pairs, freq)
     return curve, summary
-
-
-def _select_detailed(
-    detailed: list[dict],
-    rank: int,
-    params_match: dict | None,
-    path: str,
-) -> dict:
-    if params_match is not None:
-        for entry in detailed:
-            params = entry.get("params", {})
-            if all(params.get(k) == v for k, v in params_match.items()):
-                return entry
-        raise KeyError(
-            f"{path}: no detailed config matches params {params_match}. "
-            f"Available: {[e.get('params') for e in detailed[:5]]}..."
-        )
-    if rank < 1 or rank > len(detailed):
-        raise IndexError(
-            f"{path}: rank {rank} out of range (1..{len(detailed)})"
-        )
-    return detailed[rank - 1]
 
 
 # ── Alignment ────────────────────────────────────────────────────────────

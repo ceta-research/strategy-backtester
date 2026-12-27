@@ -8,20 +8,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from lib.backtest_result import read_analysis_source
 from lib.ensemble_curve import equity_curve_from_result
 from lib.metrics import bootstrap_drawdowns
 
 
 def read_returns(path, rank):
-    with path.open(encoding="utf-8") as source:
-        data = json.load(source)
-    if not isinstance(data, (dict, list)):
-        raise ValueError("expected a JSON array of returns or a saved backtest result")
-    metadata = {"source": str(path)}
-    if isinstance(data, dict) and data.get("type") == "sweep":
-        metadata["rank"] = rank
-    elif rank != 1:
-        raise ValueError("--rank only applies to a sweep")
+    data, metadata = read_analysis_source(path, rank, "returns")
     if isinstance(data, list):
         return data, metadata
 

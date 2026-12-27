@@ -38,6 +38,8 @@ python run_remote.py templates/eod/config.yaml -o results/eod.json
 
 Use `--strategy` for names printed by `--list`, for example `python run.py --strategy momentum_top_gainers`. This runs the full sweep in `strategies/momentum_top_gainers/config.yaml`. For a smaller sweep, pass `--config strategies/momentum_top_gainers/config_quick.yaml`.
 
+[Estimate implementation shortfall](docs/BACKTEST_GUIDE.md#estimate-implementation-shortfall) on a saved trade list to see which trades a volume ceiling would limit and how slippage changes costs. This works offline.
+
 ## Project structure
 
 ```

@@ -73,6 +73,7 @@ LIB_FILES = [
     "lib/cr_client.py",
     "lib/metrics.py",
     "lib/factor_validation.py",
+    "lib/implementation_shortfall.py",
     "lib/equity_curve.py",
     "lib/backtest_result.py",
     "lib/provenance.py",

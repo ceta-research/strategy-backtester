@@ -710,6 +710,58 @@ class SweepResult:
         return unscored
 
 
+def read_analysis_source(path, rank, series):
+    """Read an offline study's JSON array or result and record which run it uses."""
+    with path.open(encoding="utf-8") as source:
+        data = json.load(source)
+    if not isinstance(data, (dict, list)):
+        raise ValueError(f"expected a JSON array of {series} or a saved backtest result")
+    metadata = {"source": str(path)}
+    if isinstance(data, dict) and data.get("type") == "sweep":
+        metadata["rank"] = rank
+    elif rank != 1:
+        raise ValueError("--rank only applies to a sweep")
+    return data, metadata
+
+
+def select_result_row(
+    data: dict,
+    *,
+    path: str,
+    rank: int = 1,
+    params_match: dict | None = None,
+) -> dict:
+    """Select one saved run by detailed rank or parameters, regardless of curve availability."""
+    rtype = data.get("type")
+    if rtype == "single":
+        return data
+    if rtype == "multi_sweep":
+        raise ValueError(f"{path}: multi_sweep results not supported. Specify a single sub-sweep manually.")
+    if rtype != "sweep":
+        raise ValueError(f"{path}: unknown result type {rtype!r}")
+
+    detailed = data.get("detailed")
+    if not isinstance(detailed, list) or not detailed:
+        raise ValueError(f"{path}: sweep has no 'detailed' configs (likely compacted).")
+    if params_match is not None:
+        for entry in detailed:
+            params = entry.get("params", {})
+            if all(params.get(k) == v for k, v in params_match.items()):
+                return entry
+        raise KeyError(
+            f"{path}: no detailed config matches params {params_match}. "
+            f"Available: {[e.get('params') for e in detailed[:5]]}..."
+        )
+    if rank < 1 or rank > len(detailed):
+        raise IndexError(
+            f"{path}: rank {rank} out of range (1..{len(detailed)})"
+        )
+    chosen = detailed[rank - 1]
+    if not isinstance(chosen, dict):
+        raise ValueError(f"{path}: expected a configuration object in 'detailed'")
+    return chosen
+
+
 # ── Result Catalog ───────────────────────────────────────────────────────
 
 CATALOG_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),

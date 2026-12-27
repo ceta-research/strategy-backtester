@@ -32,6 +32,11 @@ def _imported_modules(path):
 
 class TestDiscoverFiles(unittest.TestCase):
 
+    def test_standalone_scripts_can_import_implementation_shortfall(self):
+        files = CloudOrchestrator(cr=None).discover_files("all")
+        self.assertIn("lib/implementation_shortfall.py", files)
+        self.assertIn("lib/backtest_result.py", files)
+
     def test_standalone_scripts_can_import_factor_validation(self):
         files = CloudOrchestrator(cr=None).discover_files("all")
         self.assertIn("lib/factor_validation.py", files)
