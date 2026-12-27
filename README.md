@@ -52,6 +52,8 @@ docs/               Development guide and output schema
 
 ## Writing a strategy
 
+[Evaluate a factor against forward returns](docs/BACKTEST_GUIDE.md#evaluate-a-factor-against-forward-returns) to compare score buckets and rank correlations by date using your own data.
+
 [Evaluate a JSON rule at a historical close](templates/rules/README.md) to see the target weights and which branches the rule took.
 
 To try a signal offline, [package a Python function and run it on as-of inputs](templates/python_signal/README.md). The example returns typed target weights and needs no API key. Then [backtest it over a date range](docs/PYTHON_SIGNALS.md).

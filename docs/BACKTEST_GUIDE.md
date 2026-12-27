@@ -28,6 +28,28 @@ engine/charges.py               Exchange-specific transaction costs
 lib/cr_client.py                Data and cloud APIs
 ```
 
+## Evaluate a factor against forward returns
+
+Use `evaluate_factor` offline to check whether higher scores tend to precede higher returns. Supply one row per instrument and observation date in a Polars DataFrame. Use the date when the score was known as `period` and measure each `forward_return` over the same horizon after that date. The example uses fractional returns, so `0.03` means 3%.
+
+```python
+import polars as pl
+from lib.factor_validation import evaluate_factor
+
+observations = pl.DataFrame({
+    "period": ["2025-01-31"] * 4 + ["2025-02-28"] * 2,
+    "score": [1, 2, 2, 4, 10, 20],
+    "forward_return": [-0.01, 0.07, -0.01, 0.03, 0.02, -0.01],
+})
+print(evaluate_factor(observations, n_buckets=4))
+```
+
+January's two scores of 2 share bucket 2. Its `count` is 2 and its `mean_forward_return` is 0.03. Bucket 3 stays visible with zero observations and a null mean. Each row for January shows the same `rank_correlation` of 0.5. February's is -1.
+
+The function ranks scores from low to high within each period. It uses five buckets by default. Ties take their average rank. For a period with N valid pairs, multiply the one-based rank minus 0.5 by the bucket count, divide by N and round up. The mean is the arithmetic average in the input's units.
+
+Both statistics use only pairs with a finite score and return. A period with no valid pairs keeps all its empty buckets. Spearman correlation uses the ranks of the individual scores and returns. It's null when either is constant or fewer than two pairs remain.
+
 ## Writing a standalone strategy
 
 For a custom simulator, record completed trades and the portfolio value at each sampling point. This example runs offline from the repository root. It uses three trading days of synthetic data to show how one trade flows into the result. For a full simulator using local parquet data, see [the intraday runner](../prod_runner/intraday_breakout_prod.py).
