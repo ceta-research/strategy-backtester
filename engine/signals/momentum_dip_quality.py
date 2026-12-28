@@ -29,7 +29,7 @@ from engine.config_loader import (
 from engine.signals.base import (
     exit_bars,
     register_strategy, add_next_day_values, run_scanner, walk_forward_exit, finalize_orders,
-    build_regime_filter, fetch_fundamentals, fundamentals_lag, passes_fundamental_filter,
+    regime_lookup, fetch_fundamentals, fundamentals_lag, passes_fundamental_filter,
     compute_direction_score, rank_by_momentum,
 )
 
@@ -55,7 +55,6 @@ class MomentumDipQualitySignalGenerator:
 
         # Determine what features are needed across all entry configs
         needs_fundamentals = False
-        regime_configs = set()
         exchanges = set()
 
         for entry_config in get_entry_config_iterator(context):
@@ -65,10 +64,6 @@ class MomentumDipQualitySignalGenerator:
                 or entry_config.get("de_threshold", 0) > 0
             ):
                 needs_fundamentals = True
-            ri = entry_config.get("regime_instrument", "")
-            rp = entry_config.get("regime_sma_period", 0)
-            if ri and rp > 0:
-                regime_configs.add((ri, rp))
 
         for scanner_config in get_scanner_config_iterator(context):
             for inst in scanner_config["instruments"]:
@@ -79,10 +74,7 @@ class MomentumDipQualitySignalGenerator:
         if needs_fundamentals:
             fundamentals = fetch_fundamentals(list(exchanges))
 
-        # Pre-build regime filters
-        regime_cache = {}
-        for ri, rp in regime_configs:
-            regime_cache[(ri, rp)] = build_regime_filter(df_tick_data, ri, rp)
+        get_regime = regime_lookup(df_tick_data, start_epoch)
 
         # Pre-compute direction score (market breadth) if any config uses it
         direction_score_cache = {}
@@ -131,10 +123,8 @@ class MomentumDipQualitySignalGenerator:
             direction_n_day_ma = entry_config.get("direction_score_n_day_ma", 0)
             direction_threshold = entry_config.get("direction_score_threshold", 0)
 
-            bull_epochs = regime_cache.get(
-                (regime_instrument, regime_sma_period), set()
-            )
-            use_regime = bool(bull_epochs)
+            bull_epochs = get_regime(regime_instrument, regime_sma_period).bullish
+            use_regime = bull_epochs is not None
 
             # Direction score (market breadth) gate
             direction_scores = direction_score_cache.get(direction_n_day_ma, {})

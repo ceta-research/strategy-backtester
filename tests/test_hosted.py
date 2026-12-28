@@ -433,6 +433,16 @@ def test_no_result_exits_1_and_says_why(setup, line, tmp_path, monkeypatch, caps
     assert last_stderr_line(capsys) == line
 
 
+def test_hosted_momentum_short_list_names_the_missing_regime(tmp_path, monkeypatch, capsys, stub_data):
+    cfg = form_default("momentum_cascade")
+    cfg["scanner"]["instruments"] = [[nse("SYM1", "SYM2")]]
+    stub_data.frame = stub_data.frame.filter(pl.col("symbol").is_in(["SYM1", "SYM2"]))
+    code, out = run_main(tmp_path, monkeypatch, cfg)
+    assert code == 1 and not out.exists()
+    line = last_stderr_line(capsys)
+    assert line.startswith("DataFetchError:") and "NSE:NIFTYBEES" in line
+
+
 def test_a_local_run_with_no_result_still_exits_0(tmp_path, monkeypatch, stub_data):
     code, out = run_main(tmp_path, monkeypatch, empty_data(stub_data, monkeypatch), is_hosted=False)
     assert code == 0 and not out.parent.exists()

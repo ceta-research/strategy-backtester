@@ -37,7 +37,7 @@ from engine.config_loader import (
 )
 from engine.signals.base import (
     OrderBuffer, attach_scanner_ids, epoch_index, instrument_bars,
-    EXIT_ORDERS_SCHEMA, add_next_day_values, build_regime_filter, exit_fill_param,
+    EXIT_ORDERS_SCHEMA, add_next_day_values, regime_lookup, exit_fill_param,
     finalize_orders, register_strategy, scanned_bars,
 )
 from lib.provenance import warn
@@ -186,13 +186,7 @@ class MomentumCascadeSignalGenerator:
         inst_data = instrument_bars(df_ind, *extra)
         del df_ind, df_trimmed
 
-        # Pre-build regime filters
-        regime_cache = {}
-        for entry_config in get_entry_config_iterator(context):
-            ri = entry_config.get("regime_instrument", "")
-            rp = entry_config.get("regime_sma_period", 0)
-            if ri and rp > 0 and (ri, rp) not in regime_cache:
-                regime_cache[(ri, rp)] = build_regime_filter(df_tick_data, ri, rp, start_epoch=start_epoch)
+        get_regime = regime_lookup(df_tick_data, start_epoch)
 
         # Generate orders
         t1 = time.time()
@@ -207,8 +201,8 @@ class MomentumCascadeSignalGenerator:
 
             ri = entry_config.get("regime_instrument", "")
             rp = entry_config.get("regime_sma_period", 0)
-            bull_epochs = regime_cache.get((ri, rp), set())
-            use_regime = bool(bull_epochs)
+            bull_epochs = get_regime(ri, rp).bullish
+            use_regime = bull_epochs is not None
 
             lookback_needed = max(slow_lb, fast_lb * 2, breakout_window) + 10
             signal_count = 0

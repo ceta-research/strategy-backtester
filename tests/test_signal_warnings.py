@@ -7,7 +7,8 @@ import pytest
 
 from engine import benchmark as B
 from engine import pipeline
-from engine.signals import factor_composite
+from engine.errors import DataFetchError
+from engine.signals import earnings_dip, factor_composite, forced_selling_dip
 from engine.signals.base import build_regime_filter, combine_regimes
 from lib import provenance
 from tests import synth
@@ -34,8 +35,8 @@ def index_bars(closes_by_day):
                          for i, c in closes_by_day.items()], schema_overrides={"close": pl.Float64})
 
 
-def with_index(closes_by_day):
-    df = synth.bars()
+def with_index(closes_by_day, crashes=None):
+    df = synth.bars(crashes)
     return pl.concat([df, index_bars(closes_by_day).select(df.columns)], how="vertical_relaxed").sort(
         ["instrument", "date_epoch"])
 
@@ -63,26 +64,32 @@ def test_a_regime_with_every_average_says_nothing(current):
 
 
 def test_no_regime_asked_for_says_nothing(current):
-    assert build_regime_filter(synth.bars(), "", 20) == build_regime_filter(synth.bars(), INDEX, 0) == set()
+    assert build_regime_filter(synth.bars(), "", 20) is None
+    assert build_regime_filter(synth.bars(), INDEX, 0) is None
     assert current.warnings == {}
 
 
-def test_a_missing_regime_instrument_and_one_never_bullish_are_told_apart(current):
-    assert build_regime_filter(synth.bars(), INDEX, 20, start_epoch=day(100)) == set()
+@pytest.mark.parametrize("bars", [synth.bars(), with_index({50: 10.0}), with_index({101: None, 102: 0.0, 103: float("nan")})],
+                         ids=["absent", "prefetch only", "no usable close"])
+def test_a_missing_instrument_stops_the_run_and_names_it(bars, current):
+    with pytest.raises(DataFetchError, match=INDEX):
+        build_regime_filter(bars, INDEX, 20, start_epoch=day(100))
     assert current.warnings == {"regime_instrument_missing": 1}
-    current.warnings.clear()
-    assert build_regime_filter(with_index(FALLING), INDEX, 20, start_epoch=day(100)) == set()
-    assert current.warnings == {"regime_filter_dropped": 1}
-    current.warnings.clear()
-    assert build_regime_filter(with_index(FALLING), INDEX, 20, exit_only=True) == set()
+
+
+def test_a_falling_market_is_a_valid_reading_for_entries_and_exits(current):
+    df = with_index(FALLING)
+    assert build_regime_filter(df, INDEX, 20, start_epoch=day(100)) == set()
+    assert build_regime_filter(df, INDEX, 20, exit_only=True) == {day(i) for i in range(19)}
     assert current.warnings == {}
 
 
-def test_sessions_with_no_average_are_counted_from_the_start_date(current):
-    holed = {**RISING, 50: None, 300: None}  # each empties the average for 20 sessions
-    del holed[400]                           # and a missing bar for one
-    build_regime_filter(with_index(holed), INDEX, 20, start_epoch=day(100))
-    assert current.warnings == {"regime_sessions_missing": 21}
+def test_a_bad_close_costs_only_its_own_session(current):
+    holed = {**RISING, 50: None, 300: None, 320: float("inf"), 350: -1.0}
+    del holed[400]
+    bullish = build_regime_filter(with_index(holed), INDEX, 20, start_epoch=day(100))
+    assert {day(i) for i in range(100, N_DAYS)} - bullish == {day(i) for i in (300, 320, 350, 400)}
+    assert current.warnings == {"regime_sessions_missing": 4}
 
 
 def test_a_warm_up_that_is_too_short_is_counted(current):
@@ -97,41 +104,116 @@ def test_a_thin_day_the_regime_instrument_has_no_bar_on_is_not_counted(current):
     assert current.warnings == {}
 
 
-def test_combining_regimes_keeps_the_rule_and_says_when_nothing_is_left(current):
+def test_only_a_disabled_external_regime_defers_to_the_internal_one(current):
     assert combine_regimes({1, 2}, {2, 3}) == {2}
-    assert combine_regimes(set(), {2, 3}) == {2, 3}
+    assert combine_regimes(None, {2, 3}) == {2, 3}
+    assert combine_regimes(set(), {2, 3}) == set()
+    assert combine_regimes({1}, {2}) == set()
     assert current.warnings == {}
-    assert combine_regimes({1}, {2}) == set() == combine_regimes(set(), set())
-    assert current.warnings == {"regime_filter_dropped": 2}
 
 
-@pytest.mark.parametrize("strategy", ["eod_breakout", "eod_technical", "momentum_cascade", "quality_dip_tiered"])
+HOSTED = ["eod_breakout", "eod_technical", "momentum_cascade", "quality_dip_tiered"]
+INTERNAL = ["eod_breakout", "eod_technical", "quality_dip_tiered"]
+DIP = {("S6", 680): 0.8}
+
+
+@pytest.mark.parametrize("strategy", HOSTED)
 def test_each_hosted_strategy_with_a_regime_reports_it(strategy, monkeypatch):
-    assert generate(strategy, synth.bars(), monkeypatch, REGIME)[1] == {"regime_instrument_missing": 1}
+    with pytest.raises(DataFetchError, match=INDEX):
+        generate(strategy, synth.bars(), monkeypatch, REGIME)
     holed = {i: c for i, c in RISING.items() if i != 600}
     assert generate(strategy, with_index(holed), monkeypatch, REGIME)[1] == {"regime_sessions_missing": 1}
 
 
-@pytest.mark.parametrize("strategy", ["eod_breakout", "eod_technical", "quality_dip_tiered"])
-def test_an_internal_regime_with_no_bullish_day_is_reported(strategy, monkeypatch):
+@pytest.mark.parametrize("strategy", HOSTED + [
+    "earnings_dip", "enhanced_breakout", "forced_selling_dip", "index_breakout",
+    "momentum_dip_quality", "momentum_rebalance", "momentum_top_gainers", "quality_dip_buy",
+])
+def test_only_the_unfiltered_config_trades_in_a_falling_market(strategy, monkeypatch):
+    # The same sweep must produce candidates and keep every one out of the filtered arm.
+    cfg = synth.default_config(strategy if strategy in HOSTED else "momentum_cascade")
+    if strategy not in HOSTED:
+        cfg["static"]["strategy_type"] = strategy
+        cfg["entry"], cfg["exit"] = {}, {}
+    if strategy in ("earnings_dip", "forced_selling_dip", "momentum_dip_quality"):
+        cfg["entry"].update(roe_threshold=[0], pe_threshold=[0])
+    if strategy == "momentum_dip_quality":
+        cfg["entry"]["momentum_percentile"] = [1.0]
+    if strategy == "quality_dip_buy":
+        cfg["entry"]["consecutive_positive_years"] = [2]
+    if strategy == "forced_selling_dip":
+        cfg["entry"]["volume_multiplier"] = [0]
+        monkeypatch.setattr(forced_selling_dip, "_fetch_sector_map", lambda *_: {})
+    if strategy == "earnings_dip":
+        monkeypatch.setattr(earnings_dip, "_fetch_earnings_surprises",
+                            lambda *_: {"S6": [{"epoch": day(670), "surprise_pct": 20}]})
+    cfg["entry"].update(regime_instrument=["", INDEX], regime_sma_period=[20])
+    orders = synth.generate(cfg, with_index(FALLING, DIP))
+    assert not orders.is_empty()
+    expected = {"1_t1", "1_t2"} if strategy == "quality_dip_tiered" else {"1"}
+    assert set(orders["entry_config_ids"]) == expected
+
+
+@pytest.mark.parametrize("strategy", INTERNAL)
+def test_an_internal_regime_with_no_bullish_day_blocks_every_entry(strategy, monkeypatch):
     never = {"regime_instrument": [""], "regime_sma_period": [0], "internal_regime_sma_period": [50],
              "internal_regime_threshold": [1]}
     if strategy == "eod_breakout":
         never["internal_regime_exit_threshold"] = [0]
-    assert generate(strategy, synth.bars(), monkeypatch, never)[1] == {"regime_filter_dropped": 1}
+    orders, warnings = generate(strategy, synth.bars(DIP), monkeypatch, never)
+    assert orders.is_empty() and warnings == {}
 
 
-@pytest.mark.parametrize("forced,df,want", [
-    (True, with_index(FALLING), {"exit_regime_empty": 1}),
-    (True, synth.bars(), {"regime_instrument_missing": 1, "exit_regime_empty": 1}),
-    (True, with_index(RISING), {}),
-    (False, with_index(FALLING), {}),
-    (False, synth.bars(), {}),
-], ids=["never bullish", "missing", "bullish", "not used", "missing, not used"])
-def test_the_exit_regime_is_reported_only_when_it_forces_exits(forced, df, want, monkeypatch):
-    got = generate("eod_breakout", df, monkeypatch, {"force_exit_on_regime_flip": [forced], "exit_regime_instrument": [INDEX],
-                                                     "exit_regime_sma_period": [20]})
-    assert got[1] == want
+@pytest.mark.parametrize("strategy", INTERNAL)
+def test_a_missing_reading_cant_force_a_sale_but_a_bearish_one_can(strategy, monkeypatch):
+    entry = {**REGIME, "force_exit_on_regime_flip": [True], "internal_regime_sma_period": [0]}
+    gap = 684
+    holed = {i: c for i, c in RISING.items() if i != gap}
+    # A real bearish close two days later fills at the following open.
+    holed[gap + 2] = 100.0
+    orders, warnings = generate(strategy, with_index(holed, DIP), monkeypatch, entry)
+    held = orders.filter(pl.col("entry_epoch") <= day(gap - 3), pl.col("exit_epoch") > day(gap))
+    assert held.height and held["exit_epoch"].min() == day(gap + 3)
+    assert warnings == {"regime_sessions_missing": 1}
+
+
+@pytest.mark.parametrize("strategy", INTERNAL)
+def test_disjoint_regimes_block_entries_even_with_flip_counting(strategy, monkeypatch):
+    # Both regimes have bullish days in the run, but never on the same day.
+    prices = {i: 110.0 if i == 680 else 100.0 for i in range(N_DAYS)}
+    entry = {**REGIME, "internal_regime_sma_period": [20]}
+    if strategy == "eod_breakout":
+        entry.update(internal_regime_exit_threshold=[0], entry_flip_skip_threshold=[1])
+    monkeypatch.setattr(f"engine.signals.{strategy}.compute_internal_regime_epochs", lambda *a, **kw: {day(681)})
+    orders, warnings = generate(strategy, with_index(prices, DIP), monkeypatch, entry)
+    assert orders.is_empty() and warnings == {}
+
+
+def test_an_unready_average_doesnt_allow_entries_or_force_exits(current):
+    df = with_index(RISING)
+    assert build_regime_filter(df, INDEX, N_DAYS + 1, start_epoch=day(700)) == set()
+    assert current.warnings == {"regime_sessions_missing": N_DAYS - 700}
+    assert build_regime_filter(df, INDEX, N_DAYS + 1, exit_only=True) == set(df["date_epoch"])
+
+
+def test_a_gap_doesnt_count_as_two_flips(monkeypatch):
+    holed = {i: c for i, c in RISING.items() if i != 390}
+    entry = {**REGIME, "internal_regime_sma_period": [0], "entry_flip_skip_threshold": [1]}
+    orders, _ = generate("eod_breakout", with_index(holed), monkeypatch, entry)
+    assert day(391) not in orders["entry_epoch"]
+    assert day(392) in orders["entry_epoch"]
+
+
+@pytest.mark.parametrize("internal_period", [0, 50])
+def test_a_missing_separate_exit_regime_stops_only_a_run_that_uses_it(internal_period, monkeypatch):
+    entry = {"exit_regime_instrument": [INDEX], "exit_regime_sma_period": [20],
+             "internal_regime_sma_period": [internal_period]}
+    with pytest.raises(DataFetchError, match=INDEX):
+        generate("eod_breakout", synth.bars(), monkeypatch, entry)
+    unused = {**entry, "force_exit_on_regime_flip": [False]}
+    assert generate("eod_breakout", synth.bars(), monkeypatch, unused)[1] == {}
+    orders, warnings = generate("eod_breakout", with_index(FALLING), monkeypatch, entry)
+    assert "regime_flip" in orders["exit_reason"] and warnings == {}
 
 
 # --- fundamentals --------------------------------------------------------------------------------

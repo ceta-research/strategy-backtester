@@ -138,6 +138,8 @@ def main():
 
     # ---- backtest through the last bar (book + ledger source) ----
     sweep = run_pipeline(cfg_path, data_provider=_Fixed(df))
+    if not sweep.configs:
+        raise SystemExit(sweep.no_result_reason)
     res_path = os.path.join(REPO, RESULT_JSON)
     sweep.save(res_path)
     det = json.load(open(res_path))["detailed"][0]
@@ -160,7 +162,7 @@ def main():
     _, df_trim = run_scanner(ctx, df)
     scan_pass = {u for u, s in zip(df_trim["uid"].to_list(), df_trim["scanner_config_ids"].to_list()) if s}
     bull = build_regime_filter(df, entry_cfg.get("regime_instrument", ""), entry_cfg.get("regime_sma_period", 0))
-    regime_on = (not entry_cfg.get("regime_instrument")) or (last_epoch in bull)
+    regime_on = bull is None or last_epoch in bull
     tsl = exit_cfg["trailing_stop_pct"] / 100.0
     knobs = exit_knobs(exit_cfg)
 

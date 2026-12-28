@@ -27,8 +27,8 @@ from engine.config_loader import (
 from engine.constants import SECONDS_IN_ONE_DAY
 from engine.signals.base import (
     OrderBuffer, attach_scanner_ids, epoch_index, instrument_bars,
-    register_strategy, add_next_day_values, scanned_bars, walk_forward_exit, finalize_orders, build_regime_filter,
-    combine_regimes, exit_fill_param, fill_opens,
+    register_strategy, add_next_day_values, scanned_bars, walk_forward_exit, finalize_orders, regime_lookup,
+    exit_fill_param, fill_opens,
 )
 from engine.internal_regime import compute_internal_regime_epochs
 from lib.provenance import warn
@@ -98,18 +98,8 @@ class QualityDipTieredSignalGenerator:
 
         start_epoch = context.get("start_epoch", context["static_config"]["start_epoch"])
 
-        # Pre-scan entry configs for regime filter requirements
-        regime_configs = set()
-        for entry_config in get_entry_config_iterator(context):
-            ri = entry_config.get("regime_instrument", "")
-            rp = entry_config.get("regime_sma_period", 0)
-            if ri and rp > 0:
-                regime_configs.add((ri, rp))
-
-        # Pre-build regime filters (one per unique instrument+period combo)
-        regime_cache = {}
-        for ri, rp in regime_configs:
-            regime_cache[(ri, rp)] = build_regime_filter(df_tick_data, ri, rp, start_epoch=start_epoch)
+        get_regime = regime_lookup(df_tick_data, start_epoch)
+        internal_cache = {}
 
         df_ind, scanned = prepare_screening(context, df_tick_data, start_epoch)
         epochs = sorted(df_ind["date_epoch"].unique().to_list())
@@ -136,19 +126,21 @@ class QualityDipTieredSignalGenerator:
             ir_thr = entry_config.get("internal_regime_threshold", 0.5)
 
             # External regime filter
-            bull_epochs = regime_cache.get((regime_instrument, regime_sma_period), set())
+            regime = get_regime(regime_instrument, regime_sma_period)
 
             # Internal regime from scanner universe
             use_internal = ir_sma > 0
             if use_internal:
                 ir_cache_key = ("int", ir_sma, ir_thr)
-                if ir_cache_key not in regime_cache:
-                    regime_cache[ir_cache_key] = compute_internal_regime_epochs(
+                if ir_cache_key not in internal_cache:
+                    internal_cache[ir_cache_key] = compute_internal_regime_epochs(
                         scanned.filter(pl.col("date_epoch") >= start_epoch), sma_period=ir_sma, threshold=ir_thr
                     )
-                bull_epochs = combine_regimes(bull_epochs, regime_cache[ir_cache_key])
+                regime = regime.with_internal(internal_cache[ir_cache_key])
 
-            use_regime = bool(bull_epochs)
+            bull_epochs = regime.bullish
+            exit_bull_epochs = regime.hold_epochs if force_exit_on_regime_flip else None
+            use_regime = bull_epochs is not None
 
             # Compute tier-specific dip thresholds
             tier_dip_thresholds = []
@@ -268,9 +260,7 @@ class QualityDipTieredSignalGenerator:
                             # Dip-buy: entry is below peak. Wait for recovery.
                             require_peak_recovery=True,
                             opens=fill_opens(exit_config, ed["opens"]),
-                            bull_epochs=bull_epochs if (
-                                use_regime and force_exit_on_regime_flip
-                            ) else None,
+                            bull_epochs=exit_bull_epochs,
                             return_at_close=True,
                         )
 

@@ -91,3 +91,18 @@ def test_exits_size_before_skipping_missing_bars_and_fill_stops_independently(mo
         ("1,2", synth.day(500), synth.at(bars, "S5", 500, "close"), True),
         ("1,2", synth.day(501), synth.at(bars, "S5", 501, "open"), False),
     ]
+
+
+def test_market_filter_uses_prefetch_and_waits_for_a_full_average(monkeypatch):
+    synth.serve_fundamentals(monkeypatch)
+    cfg = synth.default_config("factor_composite")
+    cfg["static"]["end_epoch"] = synth.day(400)  # Only the January rebalance can open positions.
+    cfg["entry"]["regime_filter_sma"] = [0, 200, 400]
+    rising = synth.generate(cfg, synth.bars())
+    assert set(rising["entry_config_ids"]) == {"1", "2"}
+    assert set(rising["entry_epoch"]) == {synth.day(366)}
+
+    # A market-wide drop just before the start puts the first close below its 200-day average.
+    falling = synth.generate(cfg, synth.bars({(symbol, 364): 0.55 for symbol in synth.SYMBOLS}))
+    assert set(falling["entry_config_ids"]) == {"1"}
+    assert set(falling["entry_epoch"]) == {synth.day(366)}

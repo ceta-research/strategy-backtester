@@ -156,12 +156,12 @@ Config params: `direction_score_n_day_ma` (MA period), `direction_score_threshol
 
 ### Regime Filter
 
-Benchmark must be above its SMA for entries to be allowed.
+An empty instrument or a nonpositive period disables the filter. Otherwise the benchmark must close above its SMA on the signal day. A missing instrument stops the run and names it. A missing or invalid close blocks entries for that day and can't trigger a forced exit. The average uses the last valid closes.
 
 ```python
 from engine.signals.base import build_regime_filter
 bull_epochs = build_regime_filter(df_tick_data, "NSE:NIFTYBEES", 200)
-allow_entry = not bull_epochs or epoch in bull_epochs
+allow_entry = bull_epochs is None or epoch in bull_epochs
 ```
 
 ### Walk-Forward Exit (TSL)

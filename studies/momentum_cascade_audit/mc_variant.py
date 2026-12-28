@@ -22,7 +22,7 @@ sys.path.insert(0, ROOT)
 import engine.pipeline as _pipeline  # noqa: E402
 import engine.utils as _utils  # noqa: E402
 from engine.config_loader import get_entry_config_iterator, get_exit_config_iterator  # noqa: E402
-from engine.signals.base import register_strategy, run_scanner, add_next_day_values, build_regime_filter  # noqa: E402
+from engine.signals.base import register_strategy, run_scanner, add_next_day_values, regime_lookup  # noqa: E402
 from engine.signals.momentum_cascade import MomentumCascadeSignalGenerator  # noqa: E402
 
 KNOBS = {"exit_fill": "close", "shuffle_seed": None, "order_log": None, "lag_liquidity": False}
@@ -81,11 +81,7 @@ class MomentumCascadeAudit(MomentumCascadeSignalGenerator):
                 "next_volumes": g["next_volume"].to_list(),
             }
 
-        regime_cache = {}
-        for ec in get_entry_config_iterator(context):
-            ri, rp = ec.get("regime_instrument", ""), ec.get("regime_sma_period", 0)
-            if ri and rp > 0 and (ri, rp) not in regime_cache:
-                regime_cache[(ri, rp)] = build_regime_filter(df_tick_data, ri, rp)
+        get_regime = regime_lookup(df_tick_data, start_epoch)
         scanner_pass = {uid for uid, sids in uid_to_signals.items() if sids}
 
         all_order_rows, order_log = [], []
@@ -95,9 +91,9 @@ class MomentumCascadeAudit(MomentumCascadeSignalGenerator):
             accel_thresh = entry_config["accel_threshold_pct"] / 100.0
             min_mom = entry_config["min_momentum_pct"] / 100.0
             breakout_window = entry_config.get("breakout_window", 63)
-            bull_epochs = regime_cache.get((entry_config.get("regime_instrument", ""),
-                                            entry_config.get("regime_sma_period", 0)), set())
-            use_regime = bool(bull_epochs)
+            bull_epochs = get_regime(entry_config.get("regime_instrument", ""),
+                                     entry_config.get("regime_sma_period", 0)).bullish
+            use_regime = bull_epochs is not None
             lookback_needed = max(slow_lb, fast_lb * 2, breakout_window) + 10
             entry_signals = []
 

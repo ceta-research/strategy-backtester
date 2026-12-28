@@ -18,6 +18,7 @@ Exit:
 
 import math
 import time
+from collections import deque
 
 import polars as pl
 
@@ -32,8 +33,7 @@ from engine.signals.base import (
     add_next_day_values,
     scanned_bars,
     finalize_orders,
-    build_regime_filter,
-    combine_regimes,
+    regime_lookup,
 )
 from engine.exits import anomalous_drop
 from engine.internal_regime import compute_internal_regime_epochs, compute_internal_regime_epochs_hysteresis
@@ -86,16 +86,8 @@ class EodBreakoutSignalGenerator:
         df_ind = add_next_day_values(df_ind)
         df_ind = attach_scanner_ids(df_ind, df_trimmed)
 
-        # Pre-build regime filters for all (instrument, period) combos
-        # used across entry configs. Empty tuple means disabled.
-        regime_cache = {}
-        for entry_config in get_entry_config_iterator(context):
-            ri = entry_config.get("regime_instrument", "")
-            rp = entry_config.get("regime_sma_period", 0)
-            if ri and rp > 0 and (ri, rp) not in regime_cache:
-                regime_cache[(ri, rp)] = build_regime_filter(
-                    df_tick_data, ri, rp, start_epoch=start_epoch
-                )
+        get_regime = regime_lookup(df_tick_data, start_epoch)
+        internal_cache = {}
 
         # Phase 3: Generate orders per entry/exit config
         t1 = time.time()
@@ -181,10 +173,8 @@ class EodBreakoutSignalGenerator:
             exit_regime_sma_period = entry_config.get(
                 "exit_regime_sma_period", 0)
 
-            bull_epochs = regime_cache.get(
-                (regime_instrument, regime_sma_period), set()
-            )
-            use_external = bool(bull_epochs)
+            regime = get_regime(regime_instrument, regime_sma_period)
+            use_external = regime.bullish is not None
 
             # Internal regime: compute from scanner-passed universe
             ir_exit_thr = entry_config.get("internal_regime_exit_threshold", 0)
@@ -193,68 +183,47 @@ class EodBreakoutSignalGenerator:
                 if ir_exit_thr > 0:
                     # Hysteresis mode: separate entry/exit thresholds
                     ir_cache_key = ("int_hyst", ir_sma, ir_thr, ir_exit_thr)
-                    if ir_cache_key not in regime_cache:
-                        regime_cache[ir_cache_key] = compute_internal_regime_epochs_hysteresis(
+                    if ir_cache_key not in internal_cache:
+                        internal_cache[ir_cache_key] = compute_internal_regime_epochs_hysteresis(
                             df_trimmed, sma_period=ir_sma,
                             entry_threshold=ir_thr, exit_threshold=ir_exit_thr
                         )
                 else:
                     # Simple threshold mode
                     ir_cache_key = ("int", ir_sma, ir_thr)
-                    if ir_cache_key not in regime_cache:
-                        regime_cache[ir_cache_key] = compute_internal_regime_epochs(
+                    if ir_cache_key not in internal_cache:
+                        internal_cache[ir_cache_key] = compute_internal_regime_epochs(
                             df_trimmed, sma_period=ir_sma, threshold=ir_thr
                         )
-                bull_epochs = combine_regimes(bull_epochs, regime_cache[ir_cache_key])
+                regime = regime.with_internal(internal_cache[ir_cache_key])
 
-            use_regime = bool(bull_epochs)
+            bull_epochs = regime.bullish
+            use_regime = bull_epochs is not None
 
-            # Hybrid: separate exit regime for force-exit
-            exit_bull_epochs = bull_epochs if use_regime and force_exit_on_regime_flip else None
-            if exit_bull_epochs is not None and exit_regime_instrument and exit_regime_sma_period > 0:
-                exit_key = (exit_regime_instrument, exit_regime_sma_period)
-                if exit_key not in regime_cache:
-                    regime_cache[exit_key] = build_regime_filter(
-                        df_tick_data, *exit_key, start_epoch=start_epoch, exit_only=True
-                    )
-                exit_bull_epochs = regime_cache[exit_key]
-                if not exit_bull_epochs:
-                    warn("exit_regime_empty")
+            exit_bull_epochs = None
+            if force_exit_on_regime_flip:
+                exit_regime = get_regime(exit_regime_instrument, exit_regime_sma_period)
+                if exit_regime.bullish is None:
+                    exit_regime = regime
+                exit_bull_epochs = exit_regime.hold_epochs
 
-            # Pre-compute flip-count-in-lookback per date_epoch (only when
-            # filter active). Walks all trading days (sorted) tracking regime
-            # state from bull_epochs; records flip-event epochs when state
-             # transitions; for each unique date counts events in the prior
-            # `flip_lookback_days` (exclusive of current date).
-            #
-            # Behavior when filter inactive: skipped entirely (no compute,
-            # no column added) → entry_filter is byte-identical to legacy.
-            flip_count_by_epoch: dict[int, int] = {}
-            if flip_filter_active:
-                if not bull_epochs:
-                    # Filter requires regime; without it, all flip counts = 0
-                    pass
-                else:
-                    # All trading days from df_trimmed (universe-wide calendar)
-                    all_dates = sorted(
-                        df_trimmed["date_epoch"].unique().to_list()
-                    )
-                    flip_event_epochs: list[int] = []
-                    prev_state = None
-                    for ep in all_dates:
-                        cur_state = ep in bull_epochs
-                        if prev_state is not None and cur_state != prev_state:
-                            flip_event_epochs.append(ep)
-                        prev_state = cur_state
-                    # Per-date flip count using two-pointer walk through
-                    # sorted flip_event_epochs.
-                    fl_arr = sorted(flip_event_epochs)
-                    lookback_secs = flip_lookback_days * SECONDS_IN_ONE_DAY
-                    for ep in all_dates:
-                        cutoff = ep - lookback_secs
-                        # Count events in (cutoff, ep) exclusive of ep itself
-                        cnt = sum(1 for fe in fl_arr if cutoff < fe < ep)
-                        flip_count_by_epoch[ep] = cnt
+            flip_count_by_epoch = {}
+            if flip_filter_active and use_regime:
+                # A missing reading is neither a flip nor a reset of the last known state.
+                all_dates = sorted(df_trimmed["date_epoch"].unique().to_list())
+                flips = deque()
+                previous = None
+                lookback = flip_lookback_days * SECONDS_IN_ONE_DAY
+                for ep in all_dates:
+                    while flips and flips[0] <= ep - lookback:
+                        flips.popleft()
+                    flip_count_by_epoch[ep] = len(flips)  # Exclude today's flip.
+                    if ep in regime.unknown:
+                        continue
+                    current = ep in bull_epochs
+                    if previous is not None and current != previous:
+                        flips.append(ep)
+                    previous = current
 
             df_signals = df_ind.clone()
 
@@ -603,10 +572,8 @@ def _walk_forward_tsl(epochs, closes, opens, next_opens, next_epochs,
     Price gap >20%: forced exit at 80% of last close.
     Last bar: exit at close.
 
-    If `bull_epochs` is provided (a set of epochs where the regime is bullish),
-    positions are force-exited at next-day open on the first bar past
-    `min_hold_days` where the epoch is NOT in bull_epochs (regime flipped
-    bearish). This is option (ii) from the bias audit.
+    When provided, `bull_epochs` includes bullish and unknown days. The
+    first bearish close past `min_hold_days` triggers a sale at the next open.
 
     Adaptive TSL (Phase 5, 2026-04-28): when MFE from `entry_price` exceeds
     `tsl_tighten_after_pct`%, the effective TSL tightens from

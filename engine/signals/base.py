@@ -6,6 +6,8 @@ The pipeline dispatches to the correct generator based on strategy_type in confi
 
 import math
 from bisect import bisect_left
+from dataclasses import dataclass
+from functools import cache, partial
 from typing import Protocol
 
 import polars as pl
@@ -503,6 +505,7 @@ def walk_forward_exit(
             signals silently inherited dip-buy semantics. Making it mandatory
             forces each signal to make the choice explicit.
         opens: optional list of open prices; if provided, exit at next-day open
+        bull_epochs: days to keep holding, including days with no regime reading
 
     Returns:
         (exit_epoch, exit_price) or (None, None) if no exit found and no data remains.
@@ -623,40 +626,66 @@ def compute_rsi(series: pl.Expr, period: int) -> pl.Expr:
     return 100.0 - (100.0 / (1.0 + rs))
 
 
-def build_regime_filter(df, instrument, period, *, start_epoch=None, exit_only=False):
-    """Epochs where the regime instrument is above its SMA. An empty set allows all entries."""
+@dataclass(frozen=True)
+class Regime:
+    """Only a bullish reading admits an entry. An unknown reading can't trigger a sale."""
+
+    bullish: set[int] | None
+    unknown: set[int]
+
+    @property
+    def hold_epochs(self) -> set[int] | None:
+        return None if self.bullish is None else self.bullish | self.unknown
+
+    def with_internal(self, internal: set[int]):
+        # A bearish internal reading is decisive even if the external bar is missing.
+        return Regime(combine_regimes(self.bullish, internal), self.unknown & internal)
+
+
+def combine_regimes(external: set[int] | None, internal: set[int]) -> set[int]:
+    """None disables the external filter. An empty set blocks every entry."""
+    return internal if external is None else external & internal
+
+
+def _external_regime(df, instrument, period, *, start_epoch) -> Regime:
     if not instrument or period <= 0:
-        return set()
+        return Regime(None, set())
 
-    regime = df.filter(pl.col("instrument") == instrument).sort("date_epoch")
-    if regime.is_empty():
-        print(f"  Warning: regime instrument {instrument} not found in data")
+    # A bad close costs one reading, not the next full window of averages.
+    close = pl.col("close")
+    regime = df.filter(pl.col("instrument") == instrument, close.is_finite(), close > 0).sort("date_epoch")
+    if regime.is_empty() or (start_epoch is not None and regime["date_epoch"][-1] < start_epoch):
         warn("regime_instrument_missing")
-        return set()
+        raise DataFetchError(f"no usable prices for regime instrument {instrument} in the run window")
 
-    average = pl.col("close").rolling_mean(window_size=period, min_samples=period)
+    average = close.rolling_mean(window_size=period, min_samples=period)
     ready = regime.with_columns(average.alias("regime_sma")).drop_nulls("regime_sma")
-    bullish = set(ready.filter(pl.col("close") > pl.col("regime_sma"))["date_epoch"])
-    if not bullish:
-        if not exit_only:
-            warn("regime_filter_dropped")
-    elif start_epoch is not None:
-        missing = sessions_of(df) - set(ready["date_epoch"])
-        warn("regime_sessions_missing", sum(epoch >= start_epoch for epoch in missing))
+    bullish = set(ready.filter(close > pl.col("regime_sma"))["date_epoch"])
+    unknown = set(df["date_epoch"].drop_nulls().unique()) - set(ready["date_epoch"])
+    if start_epoch is not None:
+        missing = {epoch for epoch in unknown if epoch >= start_epoch}
+        if missing:
+            warn("regime_sessions_missing", len(missing & sessions_of(df)))
 
     total = ready.height
     pct = len(bullish) / total * 100 if total > 0 else 0
     print(f"  Regime filter: {instrument} > SMA({period}), "
           f"{len(bullish)}/{total} days bullish ({pct:.0f}%)")
-    return bullish
+    return Regime(bullish, unknown)
 
 
-def combine_regimes(external, internal):
-    """Require both regimes when an external filter is active."""
-    bullish = external & internal if external else internal
-    if not bullish:
-        warn("regime_filter_dropped")
-    return bullish
+def regime_lookup(df, start_epoch):
+    """Cache each instrument and period once per generator run, including across entry and exit."""
+    return cache(partial(_external_regime, df, start_epoch=start_epoch))
+
+
+def build_regime_filter(df, instrument, period, *, start_epoch=None, exit_only=False):
+    """Return bullish days for entries, or None when disabled. An empty set blocks every entry.
+
+    For an exit walk, exit_only includes unknown days among the days to keep holding.
+    """
+    regime = _external_regime(df, instrument, period, start_epoch=start_epoch)
+    return regime.hold_epochs if exit_only else regime.bullish
 
 
 # ---------------------------------------------------------------------------

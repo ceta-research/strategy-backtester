@@ -40,7 +40,7 @@ from engine.signals.base import (
     fill_opens,
     fundamentals_lag,
     passes_fundamental_filter,
-    build_regime_filter,
+    regime_lookup,
     compute_direction_score,
 )
 from engine.signals.quality_dip_tiered import TRADING_DAYS_PER_YEAR, periodic_universe, prepare_screening
@@ -73,7 +73,6 @@ class EnhancedBreakoutSignalGenerator:
 
         # Determine feature requirements across all entry configs
         needs_fundamentals = False
-        regime_configs = set()
         exchanges = set()
 
         for entry_config in get_entry_config_iterator(context):
@@ -83,10 +82,6 @@ class EnhancedBreakoutSignalGenerator:
                 or entry_config.get("de_threshold", 0) > 0
             ):
                 needs_fundamentals = True
-            ri = entry_config.get("regime_instrument", "")
-            rp = entry_config.get("regime_sma_period", 0)
-            if ri and rp > 0:
-                regime_configs.add((ri, rp))
 
         for scanner_config in get_scanner_config_iterator(context):
             for inst in scanner_config["instruments"]:
@@ -97,10 +92,7 @@ class EnhancedBreakoutSignalGenerator:
         if needs_fundamentals:
             fundamentals = fetch_fundamentals(list(exchanges))
 
-        # Pre-build regime filters
-        regime_cache = {}
-        for ri, rp in regime_configs:
-            regime_cache[(ri, rp)] = build_regime_filter(df_tick_data, ri, rp)
+        get_regime = regime_lookup(df_tick_data, start_epoch)
 
         # Pre-build direction score cache (market breadth)
         direction_score_cache = {}
@@ -139,10 +131,8 @@ class EnhancedBreakoutSignalGenerator:
             ds_n_day_ma = entry_config.get("direction_score_n_day_ma", 0)
             ds_threshold = entry_config.get("direction_score_threshold", 0)
 
-            bull_epochs = regime_cache.get(
-                (regime_instrument, regime_sma_period), set()
-            )
-            use_regime = bool(bull_epochs)
+            bull_epochs = get_regime(regime_instrument, regime_sma_period).bullish
+            use_regime = bull_epochs is not None
 
             direction_scores = direction_score_cache.get(ds_n_day_ma, {})
             use_direction = bool(direction_scores) and ds_threshold > 0
