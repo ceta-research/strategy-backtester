@@ -157,10 +157,6 @@ def epoch_to_iso(epoch: int) -> str:
     return datetime.fromtimestamp(int(epoch), tz=timezone.utc).strftime("%Y-%m-%d")
 
 
-def trade_date_after(signal_date: str) -> str:
-    return get_calendar("NSE").next_trading_day(signal_date).isoformat()
-
-
 # ---------------------------------------------------------------------------
 # Portfolio loading + validation
 # ---------------------------------------------------------------------------
@@ -607,7 +603,8 @@ def main() -> int:
     )
 
     signal_epoch = date_to_epoch_utc(args.signal_date)
-    next_day_epoch = signal_epoch + SECONDS_IN_ONE_DAY
+    calendar = get_calendar("NSE")
+    next_day_epoch = calendar.session_date_epoch(calendar.next_trading_day(args.signal_date))
 
     print(f"Loading config: {args.config}")
     config = load_config(str(args.config))
@@ -724,10 +721,9 @@ def main() -> int:
     )
     print(f"  {len(entries)} entry candidate(s)")
 
-    trade_date = trade_date_after(args.signal_date)
     out_text = format_human(
         signal_date=args.signal_date,
-        trade_date=trade_date,
+        trade_date=epoch_to_iso(next_day_epoch),
         regime_label=regime_label,
         breadth_score=None,
         exits=exits,
@@ -742,7 +738,7 @@ def main() -> int:
     if args.output:
         out = {
             "signal_date": args.signal_date,
-            "trade_date": trade_date,
+            "trade_date": epoch_to_iso(next_day_epoch),
             "regime": regime_label,
             "cash_available_post_exits_inr": round(cash_post_exits, 2),
             "max_positions": max_positions,

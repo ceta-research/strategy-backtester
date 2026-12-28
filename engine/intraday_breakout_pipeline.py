@@ -734,7 +734,7 @@ def _compute_signal_day_highs(df_daily: pl.DataFrame, universe: list[str],
 
 def _next_trading_day(df_daily: pl.DataFrame, epoch: int,
                        universe: list[str], exchange: str = "NSE") -> str | None:
-    """Find the next trading day after epoch.
+    """Find the next trading day after epoch, or None when that session's hours aren't published yet.
 
     Uses the shared exchange calendar when `exchange` is registered (so T+1 follows the
     exchange schedule even if a daily row is missing, such as a weekend special session).
@@ -743,7 +743,8 @@ def _next_trading_day(df_daily: pl.DataFrame, epoch: int,
     cal = try_get_calendar(exchange)
     if cal is not None:
         signal_date = datetime.fromtimestamp(cal.resolve_session_date_epoch(epoch), tz=timezone.utc).date()
-        return cal.next_trading_day(signal_date).isoformat()
+        session = cal.session_for_date(cal.next_trading_day(signal_date))
+        return None if session.hours_pending else session.date.isoformat()
 
     next_days = (df_daily
                  .filter(

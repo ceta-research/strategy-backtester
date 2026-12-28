@@ -26,7 +26,6 @@ from engine.data_provider import _epoch_to_date_str  # noqa: E402
 from engine.rule_evaluator import evaluate_rule  # noqa: E402
 from engine.signals import base as signals_base  # noqa: E402
 from lib.cloud_orchestrator import CloudOrchestrator  # noqa: E402
-from scripts import live_daily_runner  # noqa: E402
 from tests.api_stub import parquet_bytes, stub_queries  # noqa: E402
 from tests.test_intraday_simulator_v2 import make_bars, make_signal_matrix_from_bars  # noqa: E402
 
@@ -427,6 +426,22 @@ def test_minute_sql_leaves_out_a_session_with_pending_hours(start):
     assert "CASE" not in clause and ">= 555" in clause
 
 
+def test_minute_sql_without_the_hours_filter_still_leaves_out_pending_hours():
+    cfg = {"exchange": "NSE", "start_date": "2027-10-25", "end_date": "2027-11-05"}
+    clause = ISQL._session_minute_filter(cfg)
+    assert f"NOT IN ('{MUHURAT_2027}')" in clause and "555" not in clause
+    assert ISQL._session_minute_filter({**cfg, "end_date": "2027-10-28"}) == ""
+    # The day's volumes stay out of later days' average too.
+    assert f"NOT IN ('{MUHURAT_2027}')" in ISQL.build_rvol_atr_sql(
+        ["TCS.NS"], cfg["start_date"], cfg["end_date"], exchange="NSE")
+
+
+def test_breakout_signal_before_a_session_with_pending_hours_has_no_execution_day():
+    args = (pl.DataFrame(), _utc_epoch(2027, 10, 28), ["NSE:TCS"])
+    assert IBP._next_trading_day(*args, exchange="NSE") is None
+    assert IBP._next_trading_day(args[0], _utc_epoch(2027, 10, 27), args[2], exchange="NSE") == "2027-10-28"
+
+
 def test_intraday_runs_trade_nothing_in_a_session_with_pending_hours():
     rows = [{**row, "bar_minute": 555 + row["bar_num"]}
             for day in ("2027-10-28", MUHURAT_2027)
@@ -460,11 +475,6 @@ def test_open_days_reads_the_2027_calendar_in_the_providers_clock(provider, shif
     closed = [_utc_epoch(2027, 3, 22) + shift, _utc_epoch(2027, 3, 27) + shift]
     opened = [_utc_epoch(2027, 1, 25) + shift, _utc_epoch(2027, 10, 29) + shift]
     assert B.open_days(sorted(closed + opened), provider, "NSE") == opened
-
-
-def test_live_runner_dates_orders_on_the_next_session():
-    assert live_daily_runner.trade_date_after("2027-01-25") == "2027-01-27"  # Republic Day between
-    assert live_daily_runner.trade_date_after("2027-01-22") == "2027-01-25"  # a weekend between
 
 
 # ── Engine integration: benchmark & cloud orchestrator ───────────────────
