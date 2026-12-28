@@ -188,17 +188,30 @@ class TestWorkflow(unittest.TestCase):
             self.assertNotIn("${{", step.get("run", ""))
         checkout = next(s for s in steps if s.get("uses", "").startswith("actions/checkout@"))
         head = "${{ github.event.pull_request.head.sha }}"
-        self.assertEqual(checkout["with"]["ref"], head)
+        with self.subTest("default pull request checkout"):
+            self.assertNotIn("ref", checkout["with"])
         self.assertEqual(checkout["with"]["fetch-depth"], "0")
         self.assertEqual(checkout["with"]["persist-credentials"], "false")
         install, verify, report = [s for s in steps if "run" in s]
         self.assertIn("ruff==0.17.8", shlex.split(install["run"]))
-        digest = hashlib.sha256(REPORT.read_bytes()).hexdigest()
         script = REPORT.relative_to(ROOT).as_posix()
-        self.assertEqual(shlex.split(verify["run"]), [
-            "echo", f"{digest}  {script}", "|", "sha256sum", "--check",
-        ])
         self.assertEqual(report["env"], {
             "BASE_SHA": "${{ github.event.pull_request.base.sha }}", "HEAD_SHA": head,
         })
         self.assertEqual(shlex.split(report["run"]), ["python", "-I", script])
+
+        with self.subTest("helper added only on base after the PR branched"):
+            base_files = {script: REPORT.read_bytes()}
+            head_files = {"feature.py": b"import os\n"}
+            trees = {
+                report["env"]["BASE_SHA"]: base_files,
+                head: head_files,
+                None: {**base_files, **head_files},  # Default pull_request merge checkout.
+            }
+            files = trees[checkout["with"].get("ref")]
+            self.assertIn(script, files)
+            self.assertIn("feature.py", files)
+            digest = hashlib.sha256(files[script]).hexdigest()
+            self.assertEqual(shlex.split(verify["run"]), [
+                "echo", f"{digest}  {script}", "|", "sha256sum", "--check",
+            ])

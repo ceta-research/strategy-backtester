@@ -19,7 +19,6 @@ jobs:
           --no-cache-dir --only-binary=:all: --no-deps ruff==0.17.8
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
       # Review helper changes with the workflow and refresh this line with sha256sum.
