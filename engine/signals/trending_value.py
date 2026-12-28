@@ -23,7 +23,8 @@ from engine.config_loader import (
 )
 from engine.errors import reading
 from engine.signals.base import (
-    exit_fill_param, fill_at_with_close_flag, fill_opens, fundamentals_lag, rank_by_score, register_strategy, run_scanner,
+    OrderBuffer, epoch_index, finalize_orders, instrument_bars,
+    exit_fill_param, fill_at_with_close_flag, fill_opens, fundamentals_lag, rank_by_score, register_strategy, scanned_bars,
 )
 from engine.signals.factor_composite import (
     Coverage,
@@ -33,6 +34,7 @@ from engine.signals.factor_composite import (
     US_EXCHANGES,
     SECONDS_PER_DAY,
     _empty_orders,
+    rebalance_scanner_ids,
     _build_exchange_filter,
     published_by,
     query_fundamentals,
@@ -266,8 +268,7 @@ class TrendingValueSignalGenerator:
         lag_days = fundamentals_lag(context)
 
         # Phase 1: Scanner (liquidity filter)
-        _, df_trimmed = run_scanner(context, df_tick_data)
-        uid_to_signals = dict(zip(df_trimmed["uid"].to_list(), df_trimmed["scanner_config_ids"].to_list()))
+        df_trimmed = scanned_bars(context, df_tick_data)
 
         # Phase 2: Fetch fundamental data
         t1 = time.time()
@@ -276,15 +277,7 @@ class TrendingValueSignalGenerator:
         print(f"  Fundamentals: {round(time.time() - t1, 2)}s")
 
         # Phase 3: Build per-instrument daily price series
-        inst_daily = {}
-        for inst_tuple, group in df_tick_data.group_by("instrument", maintain_order=True):
-            inst_name = inst_tuple[0]
-            g = group.sort("date_epoch")
-            inst_daily[inst_name] = {
-                "epochs": g["date_epoch"].to_list(),
-                "opens": g["open"].to_list(),
-                "closes": g["close"].to_list(),
-            }
+        inst_daily = instrument_bars(df_tick_data)
 
         # Build next_trading_day map
         all_dates = sorted(df_trimmed["date_epoch"].unique().to_list())
@@ -295,7 +288,7 @@ class TrendingValueSignalGenerator:
 
         # Phase 4: Generate orders per config
         t2 = time.time()
-        all_order_rows = []
+        all_order_rows = OrderBuffer()
         coverage = Coverage()
 
         for entry_config in get_entry_config_iterator(context):
@@ -312,16 +305,7 @@ class TrendingValueSignalGenerator:
             if len(rebalance_epochs) < 2:
                 continue
 
-            # Pre-compute: eligible instruments per rebalance date
-            reb_eligible = {}
-            for reb in rebalance_epochs:
-                eligible = set()
-                for inst in df_trimmed.filter(
-                    pl.col("date_epoch") == reb
-                )["instrument"].unique().to_list():
-                    if uid_to_signals.get(f"{inst}:{reb}") is not None:
-                        eligible.add(inst)
-                reb_eligible[reb] = eligible
+            scanner_ids_by_epoch = rebalance_scanner_ids(df_trimmed, rebalance_epochs)
 
             for exit_config in get_exit_config_iterator(context):
                 min_hold_days = exit_config["min_hold_days"]
@@ -329,10 +313,10 @@ class TrendingValueSignalGenerator:
 
                 # Position tracking across rebalance periods
                 held = {}  # {instrument: {entry_epoch, entry_price, highest_close}}
-                orders_this_config = []
+                before = len(all_order_rows)
 
                 for ri, reb_epoch in enumerate(rebalance_epochs):
-                    eligible = reb_eligible.get(reb_epoch, set())
+                    eligible = set(scanner_ids_by_epoch[reb_epoch])
                     if len(eligible) < 3:
                         continue
 
@@ -384,8 +368,8 @@ class TrendingValueSignalGenerator:
 
                     for inst, exit_ep, exit_px, exit_at_close in stopped_out:
                         pos = held.pop(inst)
-                        scanner_ids = uid_to_signals.get(f"{inst}:{pos['reb_epoch']}") or "0"
-                        orders_this_config.append({
+                        scanner_ids = scanner_ids_by_epoch[pos["reb_epoch"]].get(inst) or "0"
+                        all_order_rows.append({
                             "instrument": inst,
                             "entry_epoch": pos["entry_epoch"],
                             "exit_epoch": exit_ep,
@@ -415,8 +399,8 @@ class TrendingValueSignalGenerator:
                         if exit_px is None:
                             warn("position_dropped")
                             continue
-                        scanner_ids = uid_to_signals.get(f"{inst}:{pos['reb_epoch']}") or "0"
-                        orders_this_config.append({
+                        scanner_ids = scanner_ids_by_epoch[pos["reb_epoch"]].get(inst) or "0"
+                        all_order_rows.append({
                             "instrument": inst,
                             "entry_epoch": pos["entry_epoch"],
                             "exit_epoch": reb_epoch,
@@ -496,8 +480,8 @@ class TrendingValueSignalGenerator:
                                 break
 
                     if exit_ep and exit_px:
-                        scanner_ids = uid_to_signals.get(f"{inst}:{pos['reb_epoch']}") or "0"
-                        orders_this_config.append({
+                        scanner_ids = scanner_ids_by_epoch[pos["reb_epoch"]].get(inst) or "0"
+                        all_order_rows.append({
                             "instrument": inst,
                             "entry_epoch": pos["entry_epoch"],
                             "exit_epoch": exit_ep,
@@ -511,8 +495,7 @@ class TrendingValueSignalGenerator:
                             "exit_at_close": exit_at_close,
                         })
 
-                all_order_rows.extend(orders_this_config)
-                n_orders = len(orders_this_config)
+                n_orders = len(all_order_rows) - before
                 print(f"    Config {entry_config['id']}_{exit_config['id']}: {n_orders} orders")
 
         coverage.warn()
@@ -522,15 +505,7 @@ class TrendingValueSignalGenerator:
             print(f"  Signal gen: {elapsed}s, 0 orders")
             return _empty_orders()
 
-        df_orders = pl.DataFrame(all_order_rows)
-        df_orders = df_orders.select([
-            "instrument", "entry_epoch", "exit_epoch",
-            "entry_price", "exit_price", "entry_volume", "exit_volume",
-            "scanner_config_ids", "entry_config_ids", "exit_config_ids",
-            "exit_at_close",
-        ]).sort(["instrument", "entry_epoch", "exit_epoch"])
-
-        print(f"  Signal gen: {elapsed}s, {df_orders.height} orders total")
+        df_orders = finalize_orders(all_order_rows, elapsed)
         print(f"  Total: {round(time.time() - t0, 2)}s")
         return df_orders
 
@@ -562,7 +537,7 @@ def _get_open(inst_daily: dict, inst: str, epoch: int) -> float | None:
     if not daily or "opens" not in daily:
         return None
     try:
-        idx = daily["epochs"].index(epoch)
+        idx = epoch_index(daily["epochs"], epoch)
         return daily["opens"][idx]
     except ValueError:
         return None
@@ -574,7 +549,7 @@ def _get_close(inst_daily: dict, inst: str, epoch: int) -> float | None:
     if not daily:
         return None
     try:
-        idx = daily["epochs"].index(epoch)
+        idx = epoch_index(daily["epochs"], epoch)
         return daily["closes"][idx]
     except ValueError:
         # Find closest earlier date

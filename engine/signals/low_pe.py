@@ -35,13 +35,15 @@ from engine.config_loader import (
 )
 from engine.errors import reading
 from engine.signals.base import (
-    exit_fill_param, fill_opens, fundamentals_lag, hold_to_rebalance, register_strategy, run_scanner,
+    OrderBuffer, epoch_index, finalize_orders, instrument_bars,
+    exit_fill_param, fill_opens, fundamentals_lag, hold_to_rebalance, register_strategy, scanned_bars,
 )
 from engine.signals.factor_composite import (
     Coverage,
     _fmp_symbol_to_instrument,
     _epoch_to_ym,
     _empty_orders,
+    rebalance_scanner_ids,
     _build_exchange_filter,
     published_by,
     query_fundamentals,
@@ -171,8 +173,7 @@ class LowPeSignalGenerator:
         end_epoch = context.get("end_epoch", context["static_config"]["end_epoch"])
 
         # Phase 1: Scanner (liquidity filter)
-        _, df_trimmed = run_scanner(context, df_tick_data)
-        uid_to_signals = dict(zip(df_trimmed["uid"].to_list(), df_trimmed["scanner_config_ids"].to_list()))
+        df_trimmed = scanned_bars(context, df_tick_data)
 
         # Phase 2: Identify quarterly rebalance dates
         all_dates = sorted(df_trimmed["date_epoch"].unique().to_list())
@@ -197,6 +198,8 @@ class LowPeSignalGenerator:
             print("  Not enough rebalance dates. Aborting.")
             return _empty_orders()
 
+        scanner_ids_by_epoch = rebalance_scanner_ids(df_trimmed, rebalance_epochs)
+
         # Phase 3: Fetch fundamental data
         t1 = time.time()
         exchanges = list({inst.split(":")[0] for inst in df_trimmed["instrument"].unique().to_list()})
@@ -205,19 +208,11 @@ class LowPeSignalGenerator:
         print(f"  Fundamentals: {fund_elapsed}s")
 
         # Phase 4: Pre-build per-instrument price lookup
-        inst_daily = {}
-        for inst_tuple, group in df_tick_data.group_by("instrument", maintain_order=True):
-            inst_name = inst_tuple[0]
-            g = group.sort("date_epoch")
-            inst_daily[inst_name] = {
-                "epochs": g["date_epoch"].to_list(),
-                "opens": g["open"].to_list(),
-                "closes": g["close"].to_list(),
-            }
+        inst_daily = instrument_bars(df_tick_data)
 
         # Phase 5: Generate orders per entry x exit config
         t2 = time.time()
-        all_order_rows = []
+        all_order_rows = OrderBuffer()
         coverage = Coverage()
         lag_days = fundamentals_lag(context)
 
@@ -237,15 +232,7 @@ class LowPeSignalGenerator:
                     reb_epoch = rebalance_epochs[i]
                     next_reb_epoch = rebalance_epochs[i + 1]
 
-                    # Get scanner-passed instruments at rebalance date
-                    eligible = set()
-                    for inst in df_trimmed.filter(
-                        pl.col("date_epoch") == reb_epoch
-                    )["instrument"].unique().to_list():
-                        uid_str = f"{inst}:{reb_epoch}"
-                        if uid_to_signals.get(uid_str) is not None:
-                            eligible.add(inst)
-
+                    eligible = set(scanner_ids_by_epoch[reb_epoch])
                     if len(eligible) < min_stocks:
                         continue
                     coverage.add(df_fund, eligible, reb_epoch, lag_days)
@@ -278,7 +265,7 @@ class LowPeSignalGenerator:
 
                         # Find entry index
                         try:
-                            entry_idx = epochs.index(entry_date)
+                            entry_idx = epoch_index(epochs, entry_date)
                         except ValueError:
                             continue
 
@@ -294,7 +281,7 @@ class LowPeSignalGenerator:
                         if actual_exit_price is None:
                             continue
 
-                        scanner_ids = uid_to_signals.get(f"{inst}:{reb_epoch}")
+                        scanner_ids = scanner_ids_by_epoch[reb_epoch].get(inst)
 
                         all_order_rows.append({
                             "instrument": inst,
@@ -317,15 +304,7 @@ class LowPeSignalGenerator:
             print(f"  Signal gen: {elapsed}s, 0 orders")
             return _empty_orders()
 
-        df_orders = pl.DataFrame(all_order_rows)
-        df_orders = df_orders.select([
-            "instrument", "entry_epoch", "exit_epoch",
-            "entry_price", "exit_price", "entry_volume", "exit_volume",
-            "scanner_config_ids", "entry_config_ids", "exit_config_ids",
-            "exit_at_close",
-        ]).sort(["instrument", "entry_epoch", "exit_epoch"])
-
-        print(f"  Signal gen: {elapsed}s, {df_orders.height} orders")
+        df_orders = finalize_orders(all_order_rows, elapsed)
         total = round(time.time() - t0, 2)
         print(f"  Total signal gen: {total}s")
         return df_orders

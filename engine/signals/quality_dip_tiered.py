@@ -26,7 +26,8 @@ from engine.config_loader import (
 )
 from engine.constants import SECONDS_IN_ONE_DAY
 from engine.signals.base import (
-    register_strategy, add_next_day_values, run_scanner, walk_forward_exit, finalize_orders, build_regime_filter,
+    OrderBuffer, attach_scanner_ids, epoch_index, instrument_bars,
+    register_strategy, add_next_day_values, scanned_bars, walk_forward_exit, finalize_orders, build_regime_filter,
     combine_regimes, exit_fill_param, fill_opens,
 )
 from engine.internal_regime import compute_internal_regime_epochs
@@ -52,16 +53,8 @@ def prepare_screening(
         for key in ("rescreen_interval_days", "rerank_interval_days")
         for days in context["entry_config_input"].get(key, [])
     )
-    _, scanned = run_scanner({**context, "start_epoch": scan_start}, df_tick_data)
-    keys = ["instrument", "date_epoch"]
-    eligible = (
-        scanned.filter(pl.col("scanner_config_ids").is_not_null())
-        .select(*keys, "scanner_config_ids")
-        .unique(subset=keys)
-    )
-    # Keep the full history in instrument order for rolling indicators.
-    signals = add_next_day_values(df_tick_data).join(eligible, on=keys, how="left", maintain_order="left")
-    return signals, scanned
+    scanned = scanned_bars({**context, "start_epoch": scan_start}, df_tick_data)
+    return attach_scanner_ids(add_next_day_values(df_tick_data), scanned), scanned
 
 
 def _quality_members(day: pl.DataFrame) -> set[str]:
@@ -123,7 +116,8 @@ class QualityDipTieredSignalGenerator:
 
         # Generate orders for each tier.
         t1 = time.time()
-        all_order_rows = []
+        all_order_rows = OrderBuffer()
+        exit_data = instrument_bars(df_ind.filter(pl.col("date_epoch") >= start_epoch))
 
         for entry_config in get_entry_config_iterator(context):
             consecutive_years = entry_config["consecutive_positive_years"]
@@ -211,17 +205,6 @@ class QualityDipTieredSignalGenerator:
             extra_str = ", " + ", ".join(extras) if extras else ""
             print(f"  Quality pool: avg {avg_pool:.0f} stocks ({consecutive_years}yr filter){extra_str}")
 
-            # Build per-instrument price data for exit walk
-            exit_data = {}
-            for inst_tuple, group in df_signals.group_by("instrument", maintain_order=True):
-                inst_name = inst_tuple[0]
-                g = group.sort("date_epoch")
-                exit_data[inst_name] = {
-                    "epochs": g["date_epoch"].to_list(),
-                    "closes": g["close"].to_list(),
-                    "opens": g["open"].to_list(),
-                }
-
             # Generate entries for each tier separately
             for tier_idx, tier_dip in enumerate(tier_dip_thresholds):
                 tier_num = tier_idx + 1
@@ -243,7 +226,7 @@ class QualityDipTieredSignalGenerator:
                 entry_rows = df_signals.filter(entry_filter).select([
                     "instrument", "date_epoch", "next_epoch", "next_open",
                     "next_volume", "scanner_config_ids", "rolling_peak",
-                ]).to_dicts()
+                ])
 
                 print(f"    Tier {tier_num} (dip>={tier_dip * 100:.1f}%): {len(entry_rows)} candidates")
 
@@ -252,7 +235,7 @@ class QualityDipTieredSignalGenerator:
                     trailing_stop_pct = exit_config["trailing_stop_pct"] / 100.0
                     max_hold_days = exit_config["max_hold_days"]
 
-                    for entry in entry_rows:
+                    for entry in entry_rows.iter_rows(named=True):
                         inst = entry["instrument"]
                         epoch = entry["date_epoch"]
 
@@ -274,7 +257,7 @@ class QualityDipTieredSignalGenerator:
                             continue
 
                         try:
-                            start_idx = ed["epochs"].index(entry_epoch)
+                            start_idx = epoch_index(ed["epochs"], entry_epoch)
                         except ValueError:
                             continue
 

@@ -365,20 +365,23 @@ def process(context, df_orders, epoch_wise_instrument_stats, current_snapshot, s
     end_epoch = context["end_epoch"]
 
     if len(df_orders) > 0:
-        records = df_orders.to_dicts()
         if calendar_sessions_only:
-            valid_records = []
-            for record in records:
-                if not _is_open_epoch(record["entry_epoch"]):
-                    continue
-                if not _is_open_epoch(record["exit_epoch"]):
-                    record = {**record, "exit_epoch": _next_open_epoch(record["exit_epoch"])}
-                valid_records.append(record)
-            records = valid_records
-        for record in records:
-            order_epochs.add(record["entry_epoch"])
-            order_epochs.add(record["exit_epoch"])
-            date_orders[record["entry_epoch"]]["entries"].append(record)
+            open_dates = [ep for ep in df_orders["entry_epoch"].unique() if _is_open_epoch(ep)]
+            df_orders = df_orders.filter(pl.col("entry_epoch").is_in(open_dates))
+            rolled = {ep: _next_open_epoch(ep) for ep in df_orders["exit_epoch"].unique() if not _is_open_epoch(ep)}
+            if rolled:
+                df_orders = df_orders.with_columns(pl.col("exit_epoch").replace(rolled))
+
+        # Keep the original ranking within each session. Only box rows as the simulator
+        # consumes them, including when a full book lets it skip the rest of the day.
+        if not df_orders["entry_epoch"].is_sorted():
+            df_orders = df_orders.sort("entry_epoch", maintain_order=True)
+        order_epochs.update(df_orders["exit_epoch"].unique())
+        offset = 0
+        for count, epoch in df_orders["entry_epoch"].rle().struct.unnest().iter_rows():
+            order_epochs.add(epoch)
+            date_orders[epoch]["entries"] = df_orders.slice(offset, count).iter_rows(named=True)
+            offset += count
 
     mtm_epochs = set(epoch_wise_instrument_stats.keys())
     if calendar_sessions_only:
@@ -482,6 +485,8 @@ def process(context, df_orders, epoch_wise_instrument_stats, current_snapshot, s
                 config_order_ids, date_orders, profile=profile,
                 missing_avg_txn_policy=missing_avg_txn_policy,
                 missing_avg_txn_log=missing_avg_txn_log)
+            # A full book can leave a partly consumed row buffer alive.
+            orders["entries"] = ()
             # Settle remaining exits for this epoch (under exit_before_entry=True,
             # this settles close-filled exits skipped above and same-day entry+exit orders).
             current_positions_count, margin_available = _process_exits(

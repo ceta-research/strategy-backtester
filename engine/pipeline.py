@@ -38,7 +38,7 @@ from engine.benchmark import Benchmark
 from engine.errors import DataFetchError
 from engine.execution import DEFAULT_SLIPPAGE_RATE
 from engine.ranking import sort_orders
-from engine.utils import create_epoch_wise_instrument_stats, create_config_df_loc_lookup
+from engine.utils import config_masks, create_epoch_wise_instrument_stats
 from lib import provenance
 from lib.backtest_result import BacktestResult, SweepResult
 
@@ -203,7 +203,7 @@ def _run_window(config, df_tick_data, sweep, get_benchmark):
     print(f"  Stats built: {round(time.time() - stats_start, 2)}s")
 
     # Build config ID lookup for 3-way intersection
-    scanner_idx_map, entry_idx_map, exit_idx_map = create_config_df_loc_lookup(df_orders)
+    scanner_masks, entry_masks, exit_masks = config_masks(df_orders)
 
     # Simulate each config combination sequentially
     print(f"\n--- Simulation ({total_configs} configs) ---")
@@ -218,13 +218,11 @@ def _run_window(config, df_tick_data, sweep, get_benchmark):
                         f"{scanner_cfg['id']}_{entry_cfg['id']}_{exit_cfg['id']}_{sim_cfg['id']}"
                     )
 
-                    # 3-way config ID intersection
-                    scanner_set = scanner_idx_map.get(scanner_cfg["id"], set())
-                    entry_set = entry_idx_map.get(entry_cfg["id"], set())
-                    exit_set = exit_idx_map.get(exit_cfg["id"], set())
-                    order_indices = scanner_set & entry_set & exit_set
-
-                    df_config_orders = df_orders[sorted(order_indices)]
+                    df_config_orders = df_orders.filter(
+                        scanner_masks.get(scanner_cfg["id"], False),
+                        entry_masks.get(entry_cfg["id"], False),
+                        exit_masks.get(exit_cfg["id"], False),
+                    )
 
                     # Rank/sort orders
                     if len(df_config_orders) > 0:

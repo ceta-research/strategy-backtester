@@ -27,9 +27,10 @@ from engine.config_loader import (
     get_exit_config_iterator,
 )
 from engine.signals.base import (
+    OrderBuffer, attach_scanner_ids, epoch_index, instrument_bars,
     register_strategy,
     add_next_day_values,
-    run_scanner,
+    scanned_bars,
     finalize_orders,
     build_regime_filter,
     combine_regimes,
@@ -65,7 +66,7 @@ class EodBreakoutSignalGenerator:
         audit_collector = context.get("audit_collector") if audit_mode else None
 
         # Phase 1: Scanner (shared per-day liquidity filter)
-        shortlist_tracker, df_trimmed = run_scanner(context, df_tick_data)
+        df_trimmed = scanned_bars(context, df_tick_data)
 
         # HOOK 1: post-scanner candidate snapshot. df_trimmed has
         # `scanner_config_ids` set on rows that passed the scanner; rows with
@@ -83,7 +84,7 @@ class EodBreakoutSignalGenerator:
         # Phase 2: Compute indicators on full data range
         df_ind = df_tick_data.clone()
         df_ind = add_next_day_values(df_ind)
-        df_ind = df_ind.sort(["instrument", "date_epoch"])
+        df_ind = attach_scanner_ids(df_ind, df_trimmed)
 
         # Pre-build regime filters for all (instrument, period) combos
         # used across entry configs. Empty tuple means disabled.
@@ -98,7 +99,8 @@ class EodBreakoutSignalGenerator:
 
         # Phase 3: Generate orders per entry/exit config
         t1 = time.time()
-        all_order_rows = []
+        all_order_rows = OrderBuffer()
+        exit_data = instrument_bars(df_ind.filter(pl.col("date_epoch") >= start_epoch), "next_open", "next_epoch")
 
         # Entry-age gate cache (IPO-age experiment, 2026-07-05): built lazily
         # on first entry config that sets min_entry_age_days > 0.
@@ -311,16 +313,7 @@ class EodBreakoutSignalGenerator:
                     ).alias("trailing_vol_annual")
                 )
 
-            # Trim to sim range, merge scanner IDs
             df_signals = df_signals.filter(pl.col("date_epoch") >= start_epoch)
-            df_signals = df_signals.with_columns(
-                (pl.col("instrument").cast(pl.Utf8) + pl.lit(":")
-                 + pl.col("date_epoch").cast(pl.Utf8)).alias("uid")
-            )
-            scanner_ids_df = df_trimmed.select(
-                ["uid", "scanner_config_ids"]
-            ).unique(subset=["uid"])
-            df_signals = df_signals.join(scanner_ids_df, on="uid", how="left")
 
             # Entry filter: breakout + bullish candle + direction score + scanner
             entry_filter = (
@@ -417,11 +410,7 @@ class EodBreakoutSignalGenerator:
             if audit_mode:
                 # At-entry context piggy-backed onto entry_rows for HOOK 3.
                 select_cols += ["close", "n_day_high", "direction_score"]
-            entry_rows = (
-                df_signals.filter(entry_filter)
-                .select(select_cols)
-                .to_dicts()
-            )
+            entry_rows = df_signals.filter(entry_filter).select(select_cols)
 
             if use_internal and use_external:
                 regime_str = (f", regime={regime_instrument}>SMA{regime_sma_period}"
@@ -440,26 +429,13 @@ class EodBreakoutSignalGenerator:
                   f"(n_day_high={n_day_high_window}, n_day_ma={n_day_ma_window}, "
                   f"ds_threshold={ds_threshold}{regime_str}{vol_str})")
 
-            # Build per-instrument exit data for walk-forward
-            exit_data = {}
-            for (inst_name,), group in df_signals.group_by("instrument", maintain_order=True):
-                g = group.sort("date_epoch")
-                exit_data[inst_name] = {
-                    "epochs": g["date_epoch"].to_list(),
-                    "closes": g["close"].to_list(),
-                    "opens": g["open"].to_list(),
-                    "next_opens": g["next_open"].to_list(),
-                    "next_epochs": g["next_epoch"].to_list(),
-                    "next_volumes": g["next_volume"].to_list(),
-                }
-
             # Walk forward for each exit config
             for exit_config in get_exit_config_iterator(context):
                 trailing_stop_pct = exit_config["trailing_stop_pct"]
                 min_hold_days = exit_config.get("min_hold_time_days", 0)
                 orders_this_config = 0
 
-                for entry in entry_rows:
+                for entry in entry_rows.iter_rows(named=True):
                     inst = entry["instrument"]
                     if inst not in exit_data:
                         continue
@@ -472,7 +448,7 @@ class EodBreakoutSignalGenerator:
                         continue
 
                     try:
-                        start_idx = ed["epochs"].index(entry_epoch)
+                        start_idx = epoch_index(ed["epochs"], entry_epoch)
                     except ValueError:
                         continue
 

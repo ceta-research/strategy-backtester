@@ -22,8 +22,8 @@ The backtest pipelines. Strategy logic lives in `signals/` (see `signals/CLAUDE.
 
 ## Which code a strategy runs
 
-- `eod_technical` is the only generator on `scanner.py` and `order_generator.py`.
-- Every other generator uses `signals/base.run_scanner`, which skips the n-day-gain filter unless the config sets `scanner.apply_n_day_gain: [true]`.
+- Only `eod_technical` calls `scanner.process` and `order_generator.process`. Its scanner batches instruments on one date grid. Its workers return order frames and dropped-position counts to the parent.
+- The other catalog generators call `signals/base.scanned_bars`. It shares the filters in `run_scanner`, which skip the n-day-gain check unless the config sets `scanner.apply_n_day_gain: [true]`. Both paths use `scanner.create_scanner_signals` to tag matches.
 
 ## Conventions
 

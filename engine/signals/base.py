@@ -5,6 +5,7 @@ The pipeline dispatches to the correct generator based on strategy_type in confi
 """
 
 import math
+from bisect import bisect_left
 from typing import Protocol
 
 import polars as pl
@@ -12,6 +13,8 @@ import polars as pl
 from engine.config_loader import NEXT_OPEN, get_scanner_config_iterator
 from engine.errors import DataFetchError as DataFetchError
 from engine.run_checks import sessions_of
+from engine.scanner import create_scanner_signals
+from engine.utils import numeric_column
 from lib.provenance import warn
 
 
@@ -126,6 +129,35 @@ def add_next_day_values(df_tick_data: pl.DataFrame, *, keep_last: bool = False) 
     return df_tick_data.filter(pl.col("next_epoch").is_not_null())
 
 
+def attach_scanner_ids(bars: pl.DataFrame, scanned: pl.DataFrame) -> pl.DataFrame:
+    """Tag the full history without losing warm-up bars or multiplying duplicate dates."""
+    keys = ["instrument", "date_epoch"]
+    eligible = scanned.drop_nulls("scanner_config_ids").select(*keys, "scanner_config_ids").unique(subset=keys)
+    return bars.join(eligible, on=keys, how="left", maintain_order="left")
+
+
+def instrument_bars(df: pl.DataFrame, *extra: str) -> dict:
+    """Sorted columns for exit walks, with one set of views per instrument."""
+    names = {"date_epoch": "epochs", "scanner_config_ids": "scanner_config_ids"}
+    columns = ["date_epoch", "close", "open", *extra]
+    bars = {}
+    for (instrument,), group in df.group_by("instrument", maintain_order=True):
+        group = group.select(columns).sort("date_epoch")
+        bars[instrument] = {
+            names.get(name, name + "s"): numeric_column(group[name])
+            for name in columns
+        }
+    return bars
+
+
+def epoch_index(epochs, epoch):
+    """Like list.index on an ascending epoch column, including the first match on ties."""
+    index = bisect_left(epochs, epoch)
+    if index == len(epochs) or epochs[index] != epoch:
+        raise ValueError(f"No bar at {epoch}")
+    return index
+
+
 def sanitize_orders(df_orders: pl.DataFrame, min_entry_price: float = 0.10,
                      max_return_mult: float = 5.0,
                      diagnostic_threshold: float = 20.0) -> pl.DataFrame:
@@ -205,7 +237,7 @@ def rank_by_score(scores: dict[str, float]) -> list[str]:
     return sorted(scores, key=lambda inst: (-scores[inst], inst))
 
 
-def run_scanner(context: dict, df_tick_data: pl.DataFrame) -> tuple[dict[str, set], "pl.DataFrame"]:
+def run_scanner(context: dict, df_tick_data: pl.DataFrame) -> tuple[dict[int, set], pl.DataFrame]:
     """Run the standard scanner phase: liquidity + price filter, return tagged df.
 
     This is the shared scanner used by all dip-buy / momentum / breakout generators.
@@ -217,6 +249,16 @@ def run_scanner(context: dict, df_tick_data: pl.DataFrame) -> tuple[dict[str, se
         - shortlist_tracker: {scanner_config_id: set(uid_strings)}
         - df_trimmed: df filtered to start_epoch with scanner_config_ids column
     """
+    shortlist, scanned = _scan(context, df_tick_data)
+    return {key: set(uids) for key, uids in shortlist.items()}, scanned
+
+
+def scanned_bars(context: dict, df_tick_data: pl.DataFrame) -> pl.DataFrame:
+    """Catalog strategies only need the tags, so don't materialize Python UID sets."""
+    return _scan(context, df_tick_data)[1].drop("uid")
+
+
+def _scan(context, df_tick_data):
     import time as _time
 
     t0 = _time.time()
@@ -331,21 +373,13 @@ def run_scanner(context: dict, df_tick_data: pl.DataFrame) -> tuple[dict[str, se
         uid_series = df_scan.select(
             (pl.col("instrument").cast(pl.Utf8) + pl.lit(":") + pl.col("date_epoch").cast(pl.Utf8)).alias("uid")
         )["uid"]
-        shortlist_tracker[scanner_config["id"]] = set(uid_series.to_list())
+        shortlist_tracker[scanner_config["id"]] = uid_series
 
     df_trimmed = df.filter(pl.col("date_epoch") >= start_epoch).drop_nulls()
     df_trimmed = df_trimmed.with_columns(
         (pl.col("instrument").cast(pl.Utf8) + pl.lit(":") + pl.col("date_epoch").cast(pl.Utf8)).alias("uid")
     )
-    signal_sets = {k: set(v) for k, v in shortlist_tracker.items()}
-    uids = df_trimmed["uid"].to_list()
-    uid_to_signals = {}
-    for uid in uids:
-        signals = [str(k) for k, v in signal_sets.items() if uid in v]
-        uid_to_signals[uid] = ",".join(sorted(signals)) if signals else None
-    df_trimmed = df_trimmed.with_columns(
-        pl.Series("scanner_config_ids", [uid_to_signals.get(u) for u in uids], dtype=pl.Utf8)
-    )
+    df_trimmed = create_scanner_signals(df_trimmed, shortlist_tracker)
 
     elapsed = round(_time.time() - t0, 2)
     print(f"  Scanner: {elapsed}s, {df_trimmed.height} rows")
@@ -789,6 +823,8 @@ ORDER_COLUMNS = [
     "scanner_config_ids", "entry_config_ids", "exit_config_ids",
 ]
 
+EXIT_ORDERS_SCHEMA = {**EMPTY_ORDERS_SCHEMA, "exit_reason": pl.String, "exit_at_close": pl.Boolean}
+
 
 def empty_orders() -> pl.DataFrame:
     """Return an empty DataFrame with the standard order schema."""
@@ -810,13 +846,50 @@ def validate_orders(df_orders: pl.DataFrame, strategy_type: str) -> None:
         )
 
 
-def finalize_orders(all_order_rows: list[dict], elapsed: float) -> pl.DataFrame:
+class OrderBuffer:
+    """Keep only one batch of Python values while accumulating Polars order columns."""
+
+    BATCH_SIZE = 8192
+
+    def __init__(self, schema=None):
+        self._schema = schema
+        self._columns = {}
+        self._batches = []
+        self._count = 0
+
+    def __len__(self):
+        return self._count
+
+    def append(self, row):
+        if not self._columns:
+            self._columns = {name: [] for name in (self._schema or row)}
+        for name, column in self._columns.items():
+            column.append(row[name])
+        self._count += 1
+        if self._count % self.BATCH_SIZE == 0:
+            self._flush()
+
+    def _flush(self):
+        if self._columns:
+            self._batches.append(pl.DataFrame(self._columns, schema=self._schema, strict=False))
+            self._columns = {}
+
+    def finish(self):
+        self._flush()
+        if not self._batches:
+            return pl.DataFrame(schema=self._schema or EMPTY_ORDERS_SCHEMA)
+        # A nullable column may be entirely null in one batch.
+        batches, self._batches = self._batches, []
+        return pl.concat(batches, how="vertical_relaxed", rechunk=False)
+
+
+def finalize_orders(all_order_rows: list[dict] | OrderBuffer, elapsed: float) -> pl.DataFrame:
     """Convert order rows to sorted DataFrame, or return empty if none."""
     if not all_order_rows:
         print(f"  Signal gen: {elapsed}s, 0 orders")
         return empty_orders()
 
-    df_orders = pl.DataFrame(all_order_rows)
+    df_orders = all_order_rows.finish() if isinstance(all_order_rows, OrderBuffer) else pl.DataFrame(all_order_rows)
     # Select standard columns plus any extra columns present (e.g. dip_pct for ranking)
     cols = [c for c in ORDER_COLUMNS if c in df_orders.columns]
     extra_cols = [c for c in df_orders.columns if c not in ORDER_COLUMNS]
@@ -884,7 +957,7 @@ def apply_liquidity_filter(df_tick_data: pl.DataFrame, context: dict) -> pl.Data
         uid_series = df.select(
             (pl.col("instrument").cast(pl.Utf8) + pl.lit(":") + pl.col("date_epoch").cast(pl.Utf8)).alias("uid")
         )["uid"]
-        shortlist_tracker[scanner_config["id"]] = set(uid_series.to_list())
+        shortlist_tracker[scanner_config["id"]] = uid_series
 
     # Trim prefetch, add UIDs, tag scanner signals
     start_epoch = context.get("start_epoch", context["static_config"]["start_epoch"])
@@ -894,15 +967,4 @@ def apply_liquidity_filter(df_tick_data: pl.DataFrame, context: dict) -> pl.Data
         (pl.col("instrument").cast(pl.Utf8) + pl.lit(":") + pl.col("date_epoch").cast(pl.Utf8)).alias("uid")
     )
 
-    # Build scanner_config_ids column
-    signal_sets = {k: set(v) for k, v in shortlist_tracker.items()}
-    uids = df_tick_data["uid"].to_list()
-    uid_to_signals = {}
-    for uid in uids:
-        signals = [str(k) for k, v in signal_sets.items() if uid in v]
-        uid_to_signals[uid] = ",".join(sorted(signals)) if signals else None
-
-    signal_series = pl.Series("scanner_config_ids", [uid_to_signals.get(u) for u in uids], dtype=pl.Utf8)
-    df_tick_data = df_tick_data.with_columns(signal_series)
-
-    return df_tick_data
+    return create_scanner_signals(df_tick_data, shortlist_tracker)

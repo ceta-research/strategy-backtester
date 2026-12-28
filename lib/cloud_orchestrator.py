@@ -79,7 +79,7 @@ LIB_FILES = [
     "lib/provenance.py",
 ]
 
-DEFAULT_DEPENDENCIES = ["requests", "pyyaml", "polars==1.37.1", "pyarrow"]
+DEFAULT_DEPENDENCIES = ["requests", "pyyaml", "polars==1.37.1", "pyarrow", "numpy>=1.24"]
 
 # Root of the strategy-backtester repo
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
