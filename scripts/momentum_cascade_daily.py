@@ -31,6 +31,7 @@ import polars as pl
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 
+from engine.calendar import get_calendar  # noqa: E402
 from engine.config_loader import load_config, get_entry_config_iterator, get_exit_config_iterator  # noqa: E402
 from engine.execution import execution_profile  # noqa: E402
 from engine.pipeline import run_pipeline  # noqa: E402
@@ -127,6 +128,7 @@ def main():
         raise SystemExit("no data")
     last_epoch = int(df["date_epoch"].max())
     last_date = d_(last_epoch)
+    next_session = get_calendar("NSE").next_trading_day(last_date).isoformat()
     stale = (india_today() - last_date).days
     if stale > MAX_DATA_LAG_DAYS:
         raise SystemExit(f"!! STALE DATA: last bar {last_date} is {stale} days behind India today "
@@ -331,7 +333,7 @@ def main():
         print(f"  {r['symbol']:<12}{r['entry_date']:>11}{r['entry_px']:>10}{r['last_px']:>9}{r['unreal_pct']:>7}"
               f"{r['hold_days']:>6}{r['trail_high']:>9}{str(r['armed']):>7}{str(r['stop_level'] or '-'):>9}  {note}")
     print("-" * W)
-    print(f"  TOMORROW: sell at open {len(pending_exits)}; free slots {free}; signals on last bar {len(cands)}"
+    print(f"  NEXT SESSION {next_session}: sell at open {len(pending_exits)}; free slots {free}; signals on last bar {len(cands)}"
           + ("" if regime_on else " (regime BEAR: none taken)"))
     for p in proposals:
         print(f"    BUY  {p['symbol']:<12} ~{p['qty_at_close']} @ ~{p['close']:.2f} (₹{p['value']:,})  "
@@ -353,6 +355,7 @@ def main():
     print("=" * W)
 
     payload = {"run_date": str(india_today()), "data_last": str(last_date), "stale_days": stale,
+               "next_session": next_session,
                "regime_on": regime_on, "dup_bars": dup_bars, "recent_split_events": recent_events,
                "history_hash": hist_hash, "history_through": str(d_(horizon)), "history_rewritten": rewritten,
                "config_hash": cfg_hash,

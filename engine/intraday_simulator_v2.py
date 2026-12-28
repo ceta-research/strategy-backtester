@@ -43,6 +43,8 @@ def _date_to_epoch(date_str: str, exchange: str | None = None, *, event: str = "
     sess = cal.session_for_date(day_str)
     if not sess.is_trading_day:
         raise ValueError(f"{day_str} is not a trading day for {cal.code} ({sess.reason})")
+    if sess.hours_pending:
+        raise ValueError(f"{day_str} has no published hours for {cal.code} yet ({sess.reason})")
     if event == "open" and sess.open_epoch is not None:
         return sess.open_epoch
     if event == "close" and sess.close_epoch is not None:
@@ -146,7 +148,7 @@ def simulate_intraday_v2(signal_matrix: list, config: dict) -> dict:
         day_session_window = None
         if cal is not None:
             sess = cal.session_for_date(d[:10])
-            if not sess.is_trading_day:
+            if not sess.is_trading_day or sess.hours_pending:
                 continue
             day_session_window = (sess.open_minute, sess.close_minute)
             day_exit_config = {**exit_config, "session_window": day_session_window}

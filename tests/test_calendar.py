@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import polars as pl
@@ -23,6 +23,7 @@ from engine import intraday_sql_builder as ISQL  # noqa: E402
 from engine import scanner, simulator, utils  # noqa: E402
 from engine.constants import SECONDS_IN_ONE_DAY as DAY  # noqa: E402
 from engine.data_provider import _epoch_to_date_str  # noqa: E402
+from engine.rule_evaluator import evaluate_rule  # noqa: E402
 from engine.signals import base as signals_base  # noqa: E402
 from lib.cloud_orchestrator import CloudOrchestrator  # noqa: E402
 from tests.api_stub import parquet_bytes, stub_queries  # noqa: E402
@@ -31,6 +32,11 @@ from tests.test_intraday_simulator_v2 import make_bars, make_signal_matrix_from_
 
 def _utc_epoch(year: int, month: int, day: int, hour: int = 0, minute: int = 0) -> int:
     return int(datetime(year, month, day, hour, minute, tzinfo=timezone.utc).timestamp())
+
+
+def _add_special(catalog: dict, **fields) -> None:
+    catalog["holiday_sets"]["IN_EQUITIES"]["special_sessions"].append(
+        {"date": "2026-07-15", "name": "Evening Session", **fields})
 
 
 # ── Registry loading & validation ────────────────────────────────────────
@@ -82,6 +88,17 @@ def test_env_path_override_loads_custom_catalog(tmp_path, monkeypatch):
     lambda d: d["holiday_sets"]["IN_EQUITIES"].update({"holidays": None}),
     lambda d: d["holiday_sets"]["IN_EQUITIES"]["holidays"].append({"date": "2025-10-21", "name": "Clashes Special"}),
     lambda d: d["exchanges"].append({**d["exchanges"][0]}),
+    *[lambda d, flag=flag, hours=hours: _add_special(d, hours_pending=flag, **hours)
+      for flag in (False, None, 1, "true") for hours in ({}, {"open": "18:00", "close": "19:00"})],
+    *[lambda d, key=key, value=value: _add_special(d, hours_pending=True, **{key: value})
+      for key, value in (("open", "18:00"), ("close", "19:00"), ("open", None), ("close", None),
+                         ("pre_open", {"open": "17:45", "close": "18:00"}), ("pre_open", None),
+                         ("post_close", {"open": "19:10", "close": "19:20"}), ("post_close", None))],
+    lambda d: _add_special(d),
+    lambda d: d["holiday_sets"]["IN_EQUITIES"]["half_days"].append(
+        {"date": "2026-07-15", "open": "09:15", "close": "12:00", "name": "Short", "hours_pending": True}),
+    lambda d: d["holiday_sets"]["IN_EQUITIES"]["holidays"].append(
+        {"date": "2026-07-15", "name": "Closed", "hours_pending": True}),
 ])
 def test_invalid_catalog_is_rejected(mutator):
     payload = json.loads(C.DEFAULT_CALENDAR_PATH.read_text())
@@ -358,6 +375,110 @@ def test_intraday_sql_builder_optional_session_hours_filter():
     sql = ISQL.build_orb_signal_sql(cfg)
     assert ">= 570" in sql
     assert "< 960" in sql
+
+
+# ── NSE 2027, and a session whose hours aren't published yet ─────────────
+
+NSE_2027_CLOSURES = ["2027-01-26", "2027-03-10", "2027-03-22", "2027-03-26", "2027-04-14", "2027-04-15",
+                     "2027-04-19", "2027-05-17", "2027-06-16"]
+MUHURAT_2027 = "2027-10-29"
+
+
+@pytest.mark.parametrize("exchange", ["NSE", "BSE"])
+def test_nse_2027_closures_match_the_published_list(exchange):
+    cal = C.get_calendar(exchange)
+    assert cal.has_holiday_coverage(2027)
+    assert [h.date.isoformat() for h in cal.holidays(2027)] == NSE_2027_CLOSURES
+    weekdays = [d for d in (date(2027, 1, 1) + timedelta(days=i) for i in range(365)) if d.weekday() < 5]
+    assert [d.isoformat() for d in weekdays if not cal.is_trading_day(d)] == NSE_2027_CLOSURES
+    assert cal.next_trading_day("2026-12-31") == date(2027, 1, 1)
+    assert cal.next_trading_day("2027-01-25") == date(2027, 1, 27)
+    assert cal.next_trading_day("2027-04-13") == date(2027, 4, 16)
+
+
+def test_a_session_with_pending_hours_is_open_but_has_no_times():
+    nse = C.get_calendar("NSE")
+    sess = nse.session_for_date(MUHURAT_2027)
+    assert (sess.is_trading_day, sess.is_special, sess.hours_pending, sess.is_holiday) == (True, True, True, False)
+    assert sess.open_at is sess.close_at is sess.pre_open is sess.post_close is sess.intraday_square_off_at is None
+    assert nse.session_minutes(MUHURAT_2027) is nse.square_off_at(MUHURAT_2027) is None
+    assert nse.square_off_minute(MUHURAT_2027) is nse.session_close_epoch(MUHURAT_2027) is None
+    assert nse.session_bar_count(MUHURAT_2027) == 0
+    day = _utc_epoch(2027, 10, 29)
+    assert nse.trading_day_epochs(day, day) == [day]
+    assert not any(s.hours_pending for s in nse.sessions_in_range("2025-01-01", "2026-12-31"))
+
+
+def test_minute_range_leaves_out_a_session_with_pending_hours():
+    payload = json.loads(C.DEFAULT_CALENDAR_PATH.read_text())
+    payload["holiday_sets"]["IN_EQUITIES"]["special_sessions"].append(
+        {"date": "2027-10-30", "open": "18:00", "close": "19:00", "name": "Evening Session"})
+    nse = C.load_registry_from_json(payload).get("NSE")
+    assert nse.minute_range_for_dates(MUHURAT_2027, MUHURAT_2027) == (555, 930)
+    assert nse.minute_range_for_dates(MUHURAT_2027, "2027-10-30") == (1080, 1140)
+
+
+@pytest.mark.parametrize("start", ["2027-10-25", MUHURAT_2027])
+def test_minute_sql_leaves_out_a_session_with_pending_hours(start):
+    clause = ISQL._session_minute_filter(
+        {"exchange": "NSE", "start_date": start, "end_date": MUHURAT_2027, "filter_session_hours": True})
+    assert "None" not in clause
+    assert f"NOT IN ('{MUHURAT_2027}')" in clause
+    assert "CASE" not in clause and ">= 555" in clause
+
+
+def test_minute_sql_without_the_hours_filter_still_leaves_out_pending_hours():
+    cfg = {"exchange": "NSE", "start_date": "2027-10-25", "end_date": "2027-11-05"}
+    clause = ISQL._session_minute_filter(cfg)
+    assert f"NOT IN ('{MUHURAT_2027}')" in clause and "555" not in clause
+    # Holidays go only with the filter on, as before.
+    assert ISQL._session_minute_filter({**cfg, "start_date": "2027-04-01", "end_date": "2027-10-28"}) == ""
+    # So do bars outside the regular hours, in a range with a special session too.
+    assert ISQL._session_minute_filter({**cfg, "start_date": "2026-11-02", "end_date": "2026-11-13"}) == ""
+    # The day's volumes stay out of later days' average too.
+    assert f"NOT IN ('{MUHURAT_2027}')" in ISQL.build_rvol_atr_sql(
+        ["TCS.NS"], cfg["start_date"], cfg["end_date"], exchange="NSE")
+
+
+def test_breakout_signal_before_a_session_with_pending_hours_has_no_execution_day():
+    args = (pl.DataFrame(), _utc_epoch(2027, 10, 28), ["NSE:TCS"])
+    assert IBP._next_trading_day(*args, exchange="NSE") is None
+    assert IBP._next_trading_day(args[0], _utc_epoch(2027, 10, 27), args[2], exchange="NSE") == "2027-10-28"
+
+
+def test_intraday_runs_trade_nothing_in_a_session_with_pending_hours():
+    rows = [{**row, "bar_minute": 555 + row["bar_num"]}
+            for day in ("2027-10-28", MUHURAT_2027)
+            for row in make_signal_matrix_from_bars("TCS.NS", day, 16, 100.0, make_bars(16, [100.0, 102.0]))]
+    res = ISIM.simulate_intraday_v2(rows, {
+        "initial_capital": 500_000, "max_positions": 5, "order_value": 50_000, "exchange": "NSE",
+        "target_pct": 1.0, "stop_pct": 0.9, "max_hold_bars": 400, "eod_buffer_bars": 0})
+    assert [t["trade_date"] for t in res["trade_log"]] == ["2027-10-28"]
+    assert len(res["day_wise_log"]) == 1
+
+    minutes = pl.DataFrame([
+        {"symbol": "TCS.NS", "bar_minute": m, "open": p, "high": p + 1, "low": p - 1, "close": p, "volume": 100}
+        for m, p in ((555, 100.0), (565, 103.0), (920, 104.0))])
+    cfg = {"target_pct": 50.0, "stop_pct": 50.0, "max_entry_bar": 60, "max_positions": 1}
+    for day, count in (("2027-10-28", 1), (MUHURAT_2027, 0)):
+        trades, _ = IBP.simulate_intraday_day(minutes, ["NSE:TCS"], {"NSE:TCS": 101.0}, cfg, margin=100_000,
+                                              trade_date=day, exchange="NSE")
+        assert len(trades) == count
+
+    for event in ("open", "close", "square_off"):
+        with pytest.raises(ValueError, match="hours"):
+            ISIM._date_to_epoch(MUHURAT_2027, exchange="NSE", event=event)
+    assert ISIM._date_to_epoch(MUHURAT_2027, exchange="NSE") == _utc_epoch(2027, 10, 29)
+    with pytest.raises(ValueError, match="no market close"):
+        evaluate_rule([], exchange="NSE", session_date=MUHURAT_2027, observations=[])
+
+
+@pytest.mark.parametrize("provider,shift", [("nse_charting", 0), ("bhavcopy", -DAY)])
+def test_open_days_reads_the_2027_calendar_in_the_providers_clock(provider, shift):
+    # Holi (Monday), a Saturday, Republic Day's eve and the Muhurat Friday.
+    closed = [_utc_epoch(2027, 3, 22) + shift, _utc_epoch(2027, 3, 27) + shift]
+    opened = [_utc_epoch(2027, 1, 25) + shift, _utc_epoch(2027, 10, 29) + shift]
+    assert B.open_days(sorted(closed + opened), provider, "NSE") == opened
 
 
 # ── Engine integration: benchmark & cloud orchestrator ───────────────────

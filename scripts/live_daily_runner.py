@@ -60,6 +60,7 @@ if REPO_ROOT not in sys.path:
 
 import polars as pl  # noqa: E402
 
+from engine.calendar import get_calendar  # noqa: E402
 from engine.config_loader import (  # noqa: E402
     load_config,
     get_entry_config_iterator,
@@ -602,7 +603,8 @@ def main() -> int:
     )
 
     signal_epoch = date_to_epoch_utc(args.signal_date)
-    next_day_epoch = signal_epoch + SECONDS_IN_ONE_DAY
+    calendar = get_calendar("NSE")
+    next_day_epoch = calendar.session_date_epoch(calendar.next_trading_day(args.signal_date))
 
     print(f"Loading config: {args.config}")
     config = load_config(str(args.config))

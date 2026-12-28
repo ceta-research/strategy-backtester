@@ -2,8 +2,8 @@
   "schema_version": 1,
   "holiday_sets": {
     "IN_EQUITIES": {
-      "covered_years": [2025, 2026],
-      "source": "NSE circulars NSE/CMTR/65630 (2025), NSE/CMTR/71775 and NSE/CMTR/71962 (2026)",
+      "covered_years": [2025, 2026, 2027],
+      "source": "NSE circulars NSE/CMTR/65630 (2025), NSE/CMTR/71775 and NSE/CMTR/71962 (2026), NSE/CMTR/78111 (2027)",
       "holidays": [
         {"date": "2025-02-26", "name": "Mahashivratri"},
         {"date": "2025-03-14", "name": "Holi"},
@@ -33,7 +33,16 @@
         {"date": "2026-10-20", "name": "Dussehra"},
         {"date": "2026-11-10", "name": "Diwali-Balipratipada"},
         {"date": "2026-11-24", "name": "Prakash Gurpurb Sri Guru Nanak Dev"},
-        {"date": "2026-12-25", "name": "Christmas"}
+        {"date": "2026-12-25", "name": "Christmas"},
+        {"date": "2027-01-26", "name": "Republic Day"},
+        {"date": "2027-03-10", "name": "Id-Ul-Fitr (Ramadan Eid)"},
+        {"date": "2027-03-22", "name": "Holi"},
+        {"date": "2027-03-26", "name": "Good Friday"},
+        {"date": "2027-04-14", "name": "Dr. Baba Saheb Ambedkar Jayanti"},
+        {"date": "2027-04-15", "name": "Shri Ram Navami"},
+        {"date": "2027-04-19", "name": "Shri Mahavir Jayanti"},
+        {"date": "2027-05-17", "name": "Bakri Id"},
+        {"date": "2027-06-16", "name": "Muharram"}
       ],
       "half_days": [],
       "special_sessions": [
@@ -67,6 +76,11 @@
           "close": "15:30",
           "pre_open": {"open": "14:05", "close": "14:20"},
           "post_close": {"open": "15:40", "close": "15:50"},
+          "name": "Diwali Laxmi Pujan (Muhurat Trading)"
+        },
+        {
+          "date": "2027-10-29",
+          "hours_pending": true,
           "name": "Diwali Laxmi Pujan (Muhurat Trading)"
         }
       ]

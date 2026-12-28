@@ -131,11 +131,12 @@ class HalfDay:
 @dataclass(frozen=True)
 class SpecialSession:
     date: date
-    open: time
-    close: time
+    open: time | None
+    close: time | None
     name: str
     pre_open: TimeWindow | None = None
     post_close: TimeWindow | None = None
+    hours_pending: bool = False
 
 
 @dataclass(frozen=True)
@@ -155,6 +156,7 @@ class Session:
     pre_open: tuple[datetime, datetime] | None = None
     post_close: tuple[datetime, datetime] | None = None
     intraday_square_off_at: datetime | None = None
+    hours_pending: bool = False
 
     @property
     def date_epoch(self) -> int:
@@ -262,6 +264,16 @@ class ExchangeCalendar:
         day = _parse_date(d)
         if day in self._holidays.special_sessions:
             sp = self._holidays.special_sessions[day]
+            if sp.hours_pending:
+                return Session(
+                    exchange=self.code,
+                    date=day,
+                    timezone=self.timezone,
+                    is_trading_day=True,
+                    is_special=True,
+                    reason=sp.name,
+                    hours_pending=True,
+                )
             open_at, close_at = TimeWindow(sp.open, sp.close).on_date(day, self.tz)
             return Session(
                 exchange=self.code,
@@ -406,11 +418,9 @@ class ExchangeCalendar:
     def minute_range_for_dates(self, start: date | str, end: date | str) -> tuple[int, int]:
         """Inclusive (min_open_minute, max_close_minute) covering all trading sessions in [start, end]."""
         sessions = self.sessions_in_range(start, end, include_closed=False)
-        if not sessions:
-            return self.regular_session.open_minute, self.regular_session.close_minute
         return (
-            min(s.open_minute for s in sessions if s.open_minute is not None),
-            max(s.close_minute for s in sessions if s.close_minute is not None),
+            min((s.open_minute for s in sessions if s.open_minute is not None), default=self.regular_session.open_minute),
+            max((s.close_minute for s in sessions if s.close_minute is not None), default=self.regular_session.close_minute),
         )
 
     def is_trading_day(self, d: date | str) -> bool:
@@ -639,11 +649,11 @@ def _parse_holiday_set(name: str, raw: Any) -> _HolidaySet:
         half_days[day] = HalfDay(date=day, open=win.open, close=win.close, name=hname, pre_open=pre, post_close=post)
 
     specials: dict[date, SpecialSession] = {}
+    special_fields = {"date", "open", "close", "pre_open", "post_close", "name", "hours_pending"}
     for item in _require_list(raw, "special_sessions", f"holiday_set {name!r}"):
-        if not isinstance(item, dict) or set(item) - {"date", "open", "close", "pre_open", "post_close", "name"}:
+        if not isinstance(item, dict) or set(item) - special_fields:
             raise CalendarError(f"holiday_set {name!r}: malformed special_session entry")
         day = _parse_date(item.get("date"))
-        win = _parse_window({"open": item.get("open"), "close": item.get("close")}, f"{name}.special[{day}]")
         raw_name = item.get("name")
         sname = raw_name.strip() if isinstance(raw_name, str) else ""
         if not sname:
@@ -652,6 +662,12 @@ def _parse_holiday_set(name: str, raw: Any) -> _HolidaySet:
             raise CalendarError(f"holiday_set {name!r}: duplicate special_session date {day}")
         if day in holidays or day in half_days:
             raise CalendarError(f"holiday_set {name!r}: date {day} conflicts with holiday or half_day")
+        if "hours_pending" in item:
+            if item["hours_pending"] is not True or set(item) - {"date", "name", "hours_pending"}:
+                raise CalendarError(f"{name}.special[{day}]: hours_pending must be true with no time fields")
+            specials[day] = SpecialSession(date=day, open=None, close=None, name=sname, hours_pending=True)
+            continue
+        win = _parse_window({"open": item.get("open"), "close": item.get("close")}, f"{name}.special[{day}]")
         pre = _parse_optional_window(item, "pre_open", f"{name}.special[{day}]")
         post = _parse_optional_window(item, "post_close", f"{name}.special[{day}]")
         specials[day] = SpecialSession(

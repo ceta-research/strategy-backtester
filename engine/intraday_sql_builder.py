@@ -14,9 +14,8 @@ from engine.calendar import try_get_calendar
 
 
 def _session_minute_filter(cfg: dict) -> str:
-    """Optional per-date SQL session-hour and holiday filter sourced from the shared calendar."""
-    if not cfg.get("filter_session_hours"):
-        return ""
+    """Per-date SQL filter from the shared calendar: session hours and holidays when filter_session_hours is
+    set, and always a session whose hours aren't published yet."""
     cal = try_get_calendar(cfg.get("exchange", "NSE"))
     if cal is None:
         return ""
@@ -26,21 +25,22 @@ def _session_minute_filter(cfg: dict) -> str:
     reg_close = cal.regular_session.close_minute
     sessions = cal.sessions_in_range(start_date, end_date, include_closed=True)
 
-    closed_holidays = [s.date.isoformat() for s in sessions if s.is_holiday]
+    by_hours = cfg.get("filter_session_hours")
+    excluded_dates = [s.date.isoformat() for s in sessions if s.hours_pending or (by_hours and s.is_holiday)]
     irregular = [
         s for s in sessions
-        if s.is_trading_day and (s.open_minute != reg_open or s.close_minute != reg_close)
+        if s.is_trading_day and not s.hours_pending and (s.open_minute != reg_open or s.close_minute != reg_close)
     ]
 
     bar_min_expr = "CAST((m.dateEpoch % 86400) / 60 AS INTEGER)"
     date_expr = "CAST(to_timestamp(m.dateEpoch)::DATE AS VARCHAR)"
 
     clauses = []
-    if closed_holidays:
-        hol_list = ", ".join(f"'{d}'" for d in closed_holidays)
-        clauses.append(f"{date_expr} NOT IN ({hol_list})")
+    if excluded_dates:
+        date_list = ", ".join(f"'{d}'" for d in excluded_dates)
+        clauses.append(f"{date_expr} NOT IN ({date_list})")
 
-    if irregular:
+    if by_hours and irregular:
         when_parts = [
             f"WHEN '{s.date.isoformat()}' THEN {bar_min_expr} >= {s.open_minute} AND {bar_min_expr} < {s.close_minute}"
             for s in irregular
@@ -49,7 +49,7 @@ def _session_minute_filter(cfg: dict) -> str:
             f"(CASE {date_expr} {' '.join(when_parts)} "
             f"ELSE {bar_min_expr} >= {reg_open} AND {bar_min_expr} < {reg_close} END)"
         )
-    else:
+    elif by_hours:
         clauses.append(f"{bar_min_expr} >= {reg_open} AND {bar_min_expr} < {reg_close}")
 
     return "".join(f"\n      AND {c}" for c in clauses)
