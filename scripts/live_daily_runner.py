@@ -365,7 +365,8 @@ def compute_exits(
         )
         exit_epoch, exit_price, exit_reason = result
 
-        if exit_epoch is None or exit_price is None:
+        # The backtest closes open positions on its last bar. That isn't a live sell signal.
+        if exit_reason == "end_of_data" or exit_epoch is None or exit_price is None:
             continue
 
         exit_epoch_i = int(exit_epoch)
