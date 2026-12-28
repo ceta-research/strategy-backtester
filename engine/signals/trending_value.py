@@ -447,7 +447,7 @@ class TrendingValueSignalGenerator:
                     exit_at_close = True
 
                     for j, ep in enumerate(daily["epochs"]):
-                        if ep <= last_reb:
+                        if ep <= last_reb or ep < pos["entry_epoch"]:
                             continue
                         if ep > end_epoch:
                             break

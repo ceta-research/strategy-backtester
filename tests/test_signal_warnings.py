@@ -350,6 +350,24 @@ def test_trending_value_cant_price_a_missing_rebalance_bar_from_before_entry(mon
     assert said == {"position_dropped": 1}
 
 
+def test_trending_value_ignores_a_partial_bar_before_the_final_entry(monkeypatch):
+    # S6 stops out at the last rebalance (day 639). Missing opens delay re-entry
+    # until day 641, but the daily price history still has day 640's close.
+    bars = synth.bars({("S6", 639): 0.7}).with_columns(
+        pl.when(pl.col("date_epoch") == day(640)).then(None).otherwise(pl.col("open")).alias("open")
+    )
+    exit_config = {"min_hold_days": [30, 60]}
+    whole, said = generate("trending_value", bars, monkeypatch, exit=exit_config)
+    position = (pl.col("instrument") == "NSE:S6") & (pl.col("entry_epoch") == day(641))
+    assert said == {} and whole.filter(position).height == 2
+
+    missing = without_close(bars, range(641, N_DAYS), ["S6"])
+    left, lost = generate("trending_value", missing, monkeypatch, exit=exit_config)
+    assert left.filter(position).is_empty()
+    assert_frame_equal(left, whole.filter(~position), check_row_order=False, check_exact=True)
+    assert lost == {"position_dropped": 2}
+
+
 # --- the simulation and the benchmark ------------------------------------------------------------
 
 def pipeline_warnings(tmp_path, monkeypatch, simulate=None, bars=None, symbols=(), **static):
