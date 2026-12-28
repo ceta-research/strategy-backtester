@@ -8,7 +8,8 @@ import polars as pl
 
 from engine import benchmark, run_checks, strategy_rule
 from engine.calendar import get_calendar, session_date_str
-from engine.config_loader import DEFAULT_START_MARGIN, ConfigError, benchmark_ref, check_window, static_profile
+from engine.config_loader import (DEFAULT_START_MARGIN, ConfigError, benchmark_ref, check_window, default_benchmark,
+                                  static_profile)
 from engine.constants import SECONDS_IN_ONE_DAY as DAY
 from engine.data_provider import CRDataProvider, remove_price_oscillations, resolve_provider
 from engine.errors import DataFetchError, reading
@@ -245,6 +246,7 @@ def _price_error(bars, sessions, window, spec):
 def run(spec, profile):
     static = spec.config["static"]
     exchange = spec.universe["exchange"]
+    ref = static.setdefault("benchmark", default_benchmark(exchange))
     start, end = static["start_epoch"], static["end_epoch"]
     capital = static["start_margin"]
     sweep = SweepResult(static["strategy_type"], "PORTFOLIO", exchange, capital, description=spec.name)
@@ -256,7 +258,6 @@ def run(spec, profile):
         return sweep.stop(NO_PRICES)
     sessions = _sessions(provider, exchange, start - spec.history_days * DAY, end)
     # The benchmark has sessions of its own, so it gets its symbol's bars from every day.
-    ref = static.get("benchmark", "")
     _, symbol = benchmark_ref(ref) or (None, "")
     compared = bars.filter(pl.col("symbol") == symbol)
     # Nothing else reads a day that is no session, so a stray bar there is nothing to report.

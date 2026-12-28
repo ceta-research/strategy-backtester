@@ -1,9 +1,9 @@
 """A run's benchmark: one price series, kept to the run's sessions and read at its equity curve's points.
 
-static.benchmark names it (config_loader.benchmark_ref): INDEX:<symbol> for an fmp index, read from
-fmp.index_prices_daily with its name and currency from fmp.index_list, or <exchange>:<symbol> for a symbol
-the run's own data provider holds, read as the run's legs read it and with its raw splits back-adjusted
-(charting_repairs).
+Omitting static.benchmark selects the exchange's index (config_loader.default_benchmark). An empty
+string skips the comparison. INDEX:<symbol> reads an fmp index from fmp.index_prices_daily with its
+name and currency from fmp.index_list. <exchange>:<symbol> reads a symbol from the run's own provider
+as the run's legs read it, with raw splits back-adjusted (charting_repairs).
 
 Alignment. The curve's points are the simulator's days in the data provider's clock, plus the start anchor
 (engine/pipeline.py). An index bar is stamped in that clock: 00:00 UTC on its trade date, a day earlier on
@@ -172,9 +172,9 @@ def index_window(provider, start_epoch, end_epoch):
     return start_epoch - LOOKBACK_DAYS * DAY, end_epoch - CLOCK[provider] + DAY
 
 
-def fetch_index(symbol, lo, hi):
+def fetch_index(symbol, lo, hi, client=None):
     """An fmp index's rows (date, date_epoch, close, name, currency) from lo to hi."""
-    return _query(INDEX_SQL.format(symbol=symbol, lo=lo, hi=hi))
+    return _query(INDEX_SQL.format(symbol=symbol, lo=lo, hi=hi), client)
 
 
 def index_bars(rows, provider, end_epoch):
@@ -294,7 +294,8 @@ class Benchmark:
         lo, hi = index_window(provider, start_epoch, end_epoch)
         try:
             if kind == "index":
-                rows = fetch_index(symbol, lo, hi)
+                client = getattr(data_provider, "client", None)
+                rows = fetch_index(symbol, lo, hi, client=client)
                 if rows.is_empty():
                     return cls(info, reason=NO_DATA)
                 info["name"], currency = rows["name"][-1], rows["currency"][-1]
@@ -303,7 +304,7 @@ class Benchmark:
                 info["currency"] = currency
                 if currency != run_currency:
                     return cls(info, reason=CURRENCY.format(benchmark=currency, run=run_currency))
-                session_epochs = fetch_sessions(provider, exchange, lo, end_epoch)
+                session_epochs = fetch_sessions(provider, exchange, lo, end_epoch, client=client)
                 bars = on_sessions(index_bars(rows, provider, end_epoch).rows(), session_epochs)
             else:
                 info["currency"] = run_currency

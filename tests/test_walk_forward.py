@@ -12,7 +12,7 @@ from engine.signals.base import empty_orders
 from engine.signals.eod_breakout import EodBreakoutSignalGenerator
 from lib import provenance
 from tests.api_stub import parquet_bytes, stub_queries
-from tests.test_benchmark import answering, calendar_frame
+from tests.test_benchmark import answering, calendar_frame, closes, index_frame
 from tests.test_hosted import (catalog_file, last_stderr_line, no_fetch, run_main, stub_data,  # noqa: F401
                                synthetic_config)
 from tests.test_pipeline import make_deterministic_data
@@ -187,6 +187,28 @@ def test_benchmark_is_fetched_once_and_based_at_each_holdout(tmp_path, monkeypat
     folds = result["meta"]["walk_forward"]["folds"]
     assert [f["benchmark"]["base_date"] for f in folds] == ["2020-01-11", "2020-01-21"]
     assert all(row["equity_curve"][0]["benchmark"] == result["meta"]["capital"] for row in result["detailed"])
+
+
+def test_the_default_index_is_fetched_once_and_rebased_for_each_holdout(tmp_path, monkeypatch, stub_data):
+    cfg = experiment(days=30, start_margin=250_000)
+    del cfg["static"]["benchmark"]
+    dates = sorted(set(stub_data.frame["date_epoch"]))
+    prices = closes(dates)
+    sent = stub_queries(monkeypatch, answering(index=index_frame(prices), calendar=calendar_frame(dates)))
+    result = submit(tmp_path, monkeypatch, cfg)
+    index_sql, = [sql for sql in sent if "fmp.index_prices_daily" in provenance.tables(sql)]
+    assert "'^NSEI'" in index_sql
+    assert result["provenance"]["config"]["static"]["benchmark"] == "INDEX:NSEI"
+    folds = result["meta"]["walk_forward"]["folds"]
+    assert {f["benchmark"]["ref"] for f in folds} == {"INDEX:NSEI"}
+    assert [f["benchmark"]["base_date"] for f in folds] == ["2020-01-11", "2020-01-21"]
+    by_date = dict(prices)
+    assert len(result["detailed"]) == 2
+    for row in result["detailed"]:
+        curve = row["equity_curve"]
+        base = by_date[curve[0]["epoch"]]
+        assert [p["benchmark"] for p in curve] == [
+            round(cfg["static"]["start_margin"] * by_date[p["epoch"]] / base, 2) for p in curve]
 
 
 def test_a_failed_later_window_leaves_no_partial_result(tmp_path, monkeypatch, stub_data, capsys):

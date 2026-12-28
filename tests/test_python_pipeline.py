@@ -249,6 +249,17 @@ def test_the_result_carries_what_the_caller_passed_and_never_the_source(market, 
     assert config["universe"] == {"exchange": "NYSE"} and config["package"]["entry_point"] == "signal"
 
 
+def test_a_python_signal_defaults_to_the_nyse_index(market, run_rule):  # noqa: F811
+    market(us_market())
+    result = run_rule(EXAMPLE_RUN)
+    meta = result["meta"]["benchmark"]
+    assert meta["ref"] == result["provenance"]["config"]["static"]["benchmark"] == "INDEX:GSPC"
+    assert meta["reason"] is None and meta["base_date"] == "2025-02-28"  # Friday before the opening Sunday
+    curve = detail(result)["equity_curve"]
+    assert curve[0]["benchmark"] == EXAMPLE_RUN["static"]["start_margin"]
+    assert all(p["benchmark"] > curve[0]["benchmark"] for p in curve[1:])
+
+
 def test_a_run_without_a_revision_says_so(market, run_rule):  # noqa: F811
     market(small_market())
     meta = run_rule(EXAMPLE_RUN)["meta"]["python_package"]

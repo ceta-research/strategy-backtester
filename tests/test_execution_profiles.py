@@ -133,7 +133,7 @@ def test_legacy_rate_and_fee_basis_survive_switching_profiles():
 
 def test_daily_paper_proposal_and_ledger_match_an_independent_backtest(tmp_path, monkeypatch):
     cfg = _short_cfg(0, 21, {"max_hold_days": [2]})
-    cfg["static"].update(execution_profile="stress_v1", start_margin=1_500)
+    cfg["static"].update(execution_profile="stress_v1", start_margin=1_500, benchmark="")
     cfg["simulation"] = {"max_positions": [1], "order_ranking_window_days": [3]}
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(cfg))

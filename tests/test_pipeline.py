@@ -62,6 +62,7 @@ class FakeProvider:
 
 MINIMAL_CONFIG = """
 static:
+  benchmark: ""  # Synthetic runs have no index data.
   start_margin: 1000000
   start_epoch: 1577836800
   end_epoch: 1582934400
