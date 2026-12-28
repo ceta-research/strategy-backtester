@@ -5,7 +5,8 @@ Nothing is placed from this flow. The phase ends with an explicit decision by Sw
 tooling.
 
 ## What is being measured
-The runner (`scripts/momentum_cascade_daily.py`, `/momentum-cascade`) writes, every trading day:
+The runner (`scripts/momentum_cascade_daily.py`, `/momentum-cascade`) runs once after each session,
+carries the book on from its first run, and writes:
 - `results/momentum_cascade/paper_ledger.jsonl`: append-only entries and exits at the engine's own
   prices (next-open fills), with the prior close and the entry-day close per entry so entry
   mechanics (AMO limit at the open vs GTT-buy) can be measured later. First run seeds the book
@@ -20,8 +21,10 @@ TSL arms, close-based trigger, sell at the next open. The intraday GTT variant h
 `_gtt_trail.py` ratchet is not used for this sleeve.)
 
 ## Graduation gates (all must hold)
-1. **6 months of daily runs (Swas, 2026-10-12: ~125 trading days, to about mid-April 2027)** with no gap
-   longer than 3 trading days. The earlier 40-day floor is the minimum for an interim read, not the end.
+Live money starts only on Swas's word. Meeting every gate starts nothing.
+
+1. **Daily runs with no gap longer than 3 trading days, for no fixed period** (Swas, 2026-12-28). The
+   six-month gate he set on 2026-10-12 no longer binds.
 2. **Zero history rewrites** flagged (`history_rewritten: false` on every run). A rewrite means
    charting backfill changed booked trades; the ledger then can't be compared with the backtest.
 3. **Data health clean** on every counted run: lag ≤ 5 days, 0 duplicate bars, every

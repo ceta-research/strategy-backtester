@@ -274,7 +274,6 @@ class ExchangeCalendar:
                     reason=sp.name,
                     hours_pending=True,
                 )
-            assert sp.open is not None and sp.close is not None
             open_at, close_at = TimeWindow(sp.open, sp.close).on_date(day, self.tz)
             return Session(
                 exchange=self.code,

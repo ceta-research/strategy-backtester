@@ -438,7 +438,7 @@ def test_intraday_runs_trade_nothing_in_a_session_with_pending_hours():
     assert len(res["day_wise_log"]) == 1
 
     minutes = pl.DataFrame([
-        {"symbol": "TCS", "bar_minute": m, "open": p, "high": p + 1, "low": p - 1, "close": p, "volume": 100}
+        {"symbol": "TCS.NS", "bar_minute": m, "open": p, "high": p + 1, "low": p - 1, "close": p, "volume": 100}
         for m, p in ((555, 100.0), (565, 103.0), (920, 104.0))])
     cfg = {"target_pct": 50.0, "stop_pct": 50.0, "max_entry_bar": 60, "max_positions": 1}
     for day, count in (("2027-10-28", 1), (MUHURAT_2027, 0)):
