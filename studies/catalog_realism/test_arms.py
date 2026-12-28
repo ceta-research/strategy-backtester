@@ -214,7 +214,7 @@ def test_strategy_types():
     assert all(arms.strategy_type(c) == c for c in SEVEN)
 
 
-def test_the_adaptive_champion_differs_from_the_3_dec_default_only_in_its_stop_and_benchmark():
+def test_the_adaptive_champion_differs_from_the_3_dec_default_only_in_its_stop():
     def loaded(case):
         return config_loader.sections(config_loader.build_config(arms.base(case)))
 
@@ -222,11 +222,8 @@ def test_the_adaptive_champion_differs_from_the_3_dec_default_only_in_its_stop_a
         return cfg["exit"]["tsl_tighten_after_pct"], cfg["exit"]["tsl_tight_pct"]
 
     measured, atsl = loaded("eod_technical"), loaded("eod_technical_atsl")
-    assert arms.changed_keys(measured, atsl) == {
-        "exit.tsl_tighten_after_pct", "exit.tsl_tight_pct", "static.benchmark",
-    }
-    assert measured["static"]["benchmark"] == ""
-    assert atsl["static"]["benchmark"] == "INDEX:NSEI"
+    assert arms.changed_keys(measured, atsl) == {"exit.tsl_tighten_after_pct", "exit.tsl_tight_pct"}
+    assert measured["static"]["benchmark"] == atsl["static"]["benchmark"] == "INDEX:NSEI"
     assert adaptive_stop(measured) == ([999], [0])
     assert adaptive_stop(atsl) == ([30], [3])
 
