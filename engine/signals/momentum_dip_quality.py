@@ -27,6 +27,7 @@ from engine.config_loader import (
     get_exit_config_iterator,
 )
 from engine.signals.base import (
+    exit_bars,
     register_strategy, add_next_day_values, run_scanner, walk_forward_exit, finalize_orders,
     build_regime_filter, fetch_fundamentals, fundamentals_lag, passes_fundamental_filter,
     compute_direction_score, rank_by_momentum,
@@ -103,7 +104,7 @@ class MomentumDipQualitySignalGenerator:
 
         # ── Phase 2: Compute indicators ──
         # Don't clone - modify in place to save ~500MB memory on large datasets
-        df_ind = add_next_day_values(df_tick_data)
+        df_ind = add_next_day_values(df_tick_data, keep_last=True)
         df_ind = df_ind.sort(["instrument", "date_epoch"])
 
         # ── Phase 3: Generate orders per entry/exit config ──
@@ -386,14 +387,10 @@ class MomentumDipQualitySignalGenerator:
 
                 # Lazy exit_data build per instrument (filter on demand)
                 if inst not in exit_data:
-                    g = _df_exit_source.filter(pl.col("instrument") == inst)
+                    g = _df_exit_source.filter(pl.col("instrument") == inst).sort("date_epoch")
                     if g.is_empty():
                         continue
-                    exit_data[inst] = {
-                        "epochs": g["date_epoch"].to_list(),
-                        "closes": g["close"].to_list(),
-                        "opens": g["open"].to_list(),
-                    }
+                    exit_data[inst] = exit_bars(g)
 
                 ed = exit_data[inst]
                 entry_epoch = entry["next_epoch"]
@@ -417,11 +414,11 @@ class MomentumDipQualitySignalGenerator:
                     max_hold_days = exit_config["max_hold_days"]
                     require_peak_recovery = exit_config.get("require_peak_recovery", True)
 
-                    exit_epoch, exit_price = walk_forward_exit(
+                    exit_epoch, exit_price, exit_at_close = walk_forward_exit(
                         ed["epochs"], ed["closes"], start_idx,
                         entry_epoch, entry_price, peak_price,
                         trailing_stop_pct, max_hold_days,
-                        opens=ed["opens"],
+                        opens=ed["opens"], return_at_close=True,
                         require_peak_recovery=require_peak_recovery,
                     )
 
@@ -434,6 +431,7 @@ class MomentumDipQualitySignalGenerator:
                         "exit_epoch": exit_epoch,
                         "entry_price": entry_price,
                         "exit_price": exit_price,
+                        "exit_at_close": exit_at_close,
                         "entry_volume": entry["next_volume"] or 0,
                         "exit_volume": 0,
                         "scanner_config_ids": entry["scanner_config_ids"],
@@ -480,6 +478,10 @@ class MomentumDipQualitySignalGenerator:
             "direction_score_n_day_ma": entry_cfg.get("direction_score_n_day_ma", [0]),
             "direction_score_threshold": entry_cfg.get("direction_score_threshold", [0]),
         }
+
+    @staticmethod
+    def exit_rows_at_open(exit_config):
+        return {True}
 
     @staticmethod
     def build_exit_config(exit_cfg: dict) -> dict:

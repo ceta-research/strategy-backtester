@@ -258,6 +258,10 @@ class MomentumRebalanceSignalGenerator:
         }
 
     @staticmethod
+    def exit_rows_at_open(exit_config):
+        return {False}
+
+    @staticmethod
     def build_exit_config(exit_cfg: dict) -> dict:
         return {
             "max_hold_days": exit_cfg.get("max_hold_days", [0]),

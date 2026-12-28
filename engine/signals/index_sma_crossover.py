@@ -1,7 +1,7 @@
 """Index SMA Crossover signal generator.
 
 Entry: SMA(short) crosses above SMA(long), buy at next open.
-Exit:  SMA(short) crosses below SMA(long), sell at close. Optional stop loss.
+Exit:  SMA(short) crosses below SMA(long). Optional stop loss.
 
 Designed for single-instrument index ETFs (NIFTYBEES, SPY, QQQ).
 """
@@ -11,7 +11,10 @@ import time
 import polars as pl
 
 from engine.config_loader import get_entry_config_iterator, get_exit_config_iterator
-from engine.signals.base import register_strategy, add_next_day_values, run_scanner
+from engine.signals.base import (
+    register_strategy, add_next_day_values, run_scanner,
+    exit_fill_param, exit_bars, fill_exit_bar, finalize_orders,
+)
 
 
 class IndexSmaCrossoverSignalGenerator:
@@ -28,7 +31,7 @@ class IndexSmaCrossoverSignalGenerator:
 
         # Phase 2: Compute indicators
         df_ind = df_tick_data.clone()
-        df_ind = add_next_day_values(df_ind)
+        df_ind = add_next_day_values(df_ind, keep_last=True)
         df_ind = df_ind.sort(["instrument", "date_epoch"])
 
         # Phase 3: Generate orders
@@ -72,8 +75,8 @@ class IndexSmaCrossoverSignalGenerator:
                     inst_name = inst_tuple[0]
                     g = group.sort("date_epoch")
 
-                    epochs = g["date_epoch"].to_list()
-                    closes = g["close"].to_list()
+                    prices = exit_bars(g)
+                    epochs, closes = prices["epochs"], prices["closes"]
                     sma_shorts = g["sma_short"].to_list()
                     sma_longs = g["sma_long"].to_list()
                     crossovers = g["crossover_up"].to_list()
@@ -100,9 +103,6 @@ class IndexSmaCrossoverSignalGenerator:
                             continue
 
                         # Forward iterate to find exit: SMA cross down, stop loss, or max hold
-                        exit_epoch = None
-                        exit_price = None
-
                         for j in range(i + 1, len(epochs)):
                             c = closes[j]
                             ss = sma_shorts[j]
@@ -113,28 +113,19 @@ class IndexSmaCrossoverSignalGenerator:
 
                             # Stop loss
                             if stop_loss_pct > 0 and c <= entry_price * (1 - stop_loss_pct):
-                                exit_epoch = epochs[j]
-                                exit_price = c
                                 break
 
                             # Max hold days
                             if max_hold_days > 0:
                                 hold_days = (epochs[j] - entry_epoch) / 86400
                                 if hold_days >= max_hold_days:
-                                    exit_epoch = epochs[j]
-                                    exit_price = c
                                     break
 
                             # SMA cross down: sma_short < sma_long
                             if ss is not None and sl is not None and ss < sl:
-                                exit_epoch = epochs[j]
-                                exit_price = c
                                 break
 
-                        if exit_epoch is None and len(epochs) > i + 1:
-                            exit_epoch = epochs[-1]
-                            exit_price = closes[-1]
-
+                        exit_epoch, exit_price, exit_at_close = fill_exit_bar(prices, exit_config, j)
                         if exit_epoch is None or exit_price is None:
                             i += 1
                             continue
@@ -145,6 +136,7 @@ class IndexSmaCrossoverSignalGenerator:
                             "exit_epoch": exit_epoch,
                             "entry_price": entry_price,
                             "exit_price": exit_price,
+                            "exit_at_close": exit_at_close,
                             "entry_volume": entry_volume,
                             "exit_volume": 0,
                             "scanner_config_ids": scanner_ids[i],
@@ -152,36 +144,10 @@ class IndexSmaCrossoverSignalGenerator:
                             "exit_config_ids": str(exit_config["id"]),
                         })
 
-                        # Skip to exit bar
-                        try:
-                            exit_idx = epochs.index(exit_epoch, i + 1)
-                            i = exit_idx + 1
-                        except ValueError:
-                            i += 1
+                        i = j + 1
 
         entry_elapsed = round(time.time() - t1, 2)
-
-        if not all_order_rows:
-            print(f"  Signal gen: {entry_elapsed}s, 0 orders")
-            column_order = [
-                "instrument", "entry_epoch", "exit_epoch",
-                "entry_price", "exit_price", "entry_volume", "exit_volume",
-                "scanner_config_ids", "entry_config_ids", "exit_config_ids",
-            ]
-            return pl.DataFrame(schema={
-                c: pl.Utf8 if c in ("instrument", "scanner_config_ids", "entry_config_ids", "exit_config_ids")
-                else pl.Float64 for c in column_order
-            })
-
-        df_orders = pl.DataFrame(all_order_rows)
-        df_orders = df_orders.select([
-            "instrument", "entry_epoch", "exit_epoch",
-            "entry_price", "exit_price", "entry_volume", "exit_volume",
-            "scanner_config_ids", "entry_config_ids", "exit_config_ids",
-        ]).sort(["instrument", "entry_epoch", "exit_epoch"])
-
-        print(f"  Signal gen: {entry_elapsed}s, {df_orders.height} orders")
-        return df_orders
+        return finalize_orders(all_order_rows, entry_elapsed)
 
     @staticmethod
     def build_entry_config(entry_cfg: dict) -> dict:
@@ -193,6 +159,7 @@ class IndexSmaCrossoverSignalGenerator:
     @staticmethod
     def build_exit_config(exit_cfg: dict) -> dict:
         return {
+            **exit_fill_param(exit_cfg),
             "stop_loss_pct": exit_cfg.get("stop_loss_pct", [0]),
             "max_hold_days": exit_cfg.get("max_hold_days", [0]),
         }

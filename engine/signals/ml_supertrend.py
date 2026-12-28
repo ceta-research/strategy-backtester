@@ -28,6 +28,7 @@ from engine.config_loader import (
     get_exit_config_iterator,
 )
 from engine.signals.base import (
+    exit_fill_param, exit_bars, fill_exit_bar, fill_opens,
     register_strategy,
     add_next_day_values,
     run_scanner,
@@ -287,7 +288,7 @@ class MLSupertrendSignalGenerator:
 
         # ── Phase 2: Compute indicators on full data ──
         df_ind = df_tick_data.clone()
-        df_ind = add_next_day_values(df_ind)
+        df_ind = add_next_day_values(df_ind, keep_last=True)
         df_ind = df_ind.sort(["instrument", "date_epoch"])
 
         # ── Phase 3: Generate orders per entry/exit config ──
@@ -428,8 +429,7 @@ class MLSupertrendSignalGenerator:
                 inst_name = inst_tuple[0]
                 g = group.sort("date_epoch")
                 exit_data[inst_name] = {
-                    "epochs": g["date_epoch"].to_list(),
-                    "closes": g["close"].to_list(),
+                    **exit_bars(g),
                     "st_trends": g["st_trend"].to_list() if "st_trend" in g.columns else [],
                 }
 
@@ -507,8 +507,6 @@ class MLSupertrendSignalGenerator:
                     # Exit: walk forward with TSL + optional SuperTrend exit
                     if use_st_exit and ed["st_trends"]:
                         # Custom exit: exit on SuperTrend flip to bearish OR TSL
-                        exit_epoch_val = None
-                        exit_price_val = None
                         trail_high = entry_price
                         max_bars = max_hold_days if max_hold_days > 0 else 9999
                         entry_day_count = 0
@@ -524,47 +522,40 @@ class MLSupertrendSignalGenerator:
 
                             # TSL check
                             if trailing_stop_pct > 0 and c <= trail_high * (1 - trailing_stop_pct):
-                                exit_epoch_val = ed["epochs"][j]
-                                exit_price_val = c
                                 break
 
                             # SuperTrend flip to bearish
                             st = ed["st_trends"][j] if j < len(ed["st_trends"]) else 1
                             if j > start_idx and st == -1:
-                                exit_epoch_val = ed["epochs"][j]
-                                exit_price_val = c
                                 break
 
                             # Max hold
                             if entry_day_count >= max_bars:
-                                exit_epoch_val = ed["epochs"][j]
-                                exit_price_val = c
                                 break
 
-                        if exit_epoch_val is None and len(ed["epochs"]) > start_idx:
-                            last = len(ed["epochs"]) - 1
-                            exit_epoch_val = ed["epochs"][last]
-                            exit_price_val = ed["closes"][last]
+                        exit_epoch, exit_price, exit_at_close = fill_exit_bar(ed, exit_config, j)
                     else:
                         # Standard walk-forward exit (peak recovery + TSL)
-                        exit_epoch_val, exit_price_val = walk_forward_exit(
+                        exit_epoch, exit_price, exit_at_close = walk_forward_exit(
                             ed["epochs"], ed["closes"], start_idx,
                             entry_epoch, entry_price, peak_price,
                             trailing_stop_pct, max_hold_days,
                             # ML SuperTrend quality-dip component: entry is
                             # below peak. Wait for recovery.
                             require_peak_recovery=True,
+                            opens=fill_opens(exit_config, ed["opens"]), return_at_close=True,
                         )
 
-                    if exit_epoch_val is None or exit_price_val is None:
+                    if exit_epoch is None or exit_price is None:
                         continue
 
                     all_order_rows.append({
                         "instrument": inst,
                         "entry_epoch": entry_epoch,
-                        "exit_epoch": exit_epoch_val,
+                        "exit_epoch": exit_epoch,
                         "entry_price": entry_price,
-                        "exit_price": exit_price_val,
+                        "exit_price": exit_price,
+                        "exit_at_close": exit_at_close,
                         "entry_volume": entry["next_volume"] or 0,
                         "exit_volume": 0,
                         "scanner_config_ids": entry["scanner_config_ids"],
@@ -601,6 +592,7 @@ class MLSupertrendSignalGenerator:
     @staticmethod
     def build_exit_config(exit_cfg: dict) -> dict:
         return {
+            **exit_fill_param(exit_cfg),
             "trailing_stop_pct": exit_cfg.get("trailing_stop_pct", [10]),
             "max_hold_days": exit_cfg.get("max_hold_days", [252]),
             "supertrend_exit": exit_cfg.get("supertrend_exit", [False]),

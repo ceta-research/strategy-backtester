@@ -15,7 +15,10 @@ import time
 import polars as pl
 
 from engine.config_loader import get_entry_config_iterator, get_exit_config_iterator
-from engine.signals.base import register_strategy, add_next_day_values, run_scanner
+from engine.signals.base import (
+    register_strategy, add_next_day_values, run_scanner,
+    exit_fill_param, exit_bars, fill_exit_bar, finalize_orders,
+)
 
 
 class IbsReversionSignalGenerator:
@@ -30,7 +33,7 @@ class IbsReversionSignalGenerator:
 
         # Phase 2: Compute indicators on full data
         df_ind = df_tick_data.clone()
-        df_ind = add_next_day_values(df_ind)
+        df_ind = add_next_day_values(df_ind, keep_last=True)
 
         # IBS = (close - low) / (high - low)
         df_ind = df_ind.with_columns(
@@ -85,12 +88,9 @@ class IbsReversionSignalGenerator:
                     inst_name = inst_tuple[0]
                     g = group.sort("date_epoch")
                     exit_data[inst_name] = {
-                        "epochs": g["date_epoch"].to_list(),
+                        **exit_bars(g),
                         "ibs_vals": g["ibs"].to_list(),
-                        "closes": g["close"].to_list(),
-                        "next_opens": g["next_open"].to_list() if "next_open" in g.columns else [],
-                        "next_volumes": g["next_volume"].to_list() if "next_volume" in g.columns else [],
-                        "next_epochs": g["next_epoch"].to_list() if "next_epoch" in g.columns else [],
+                        "volumes": g["volume"].to_list(),
                     }
 
                 entry_rows = df_entries.select([
@@ -111,10 +111,6 @@ class IbsReversionSignalGenerator:
                     except ValueError:
                         continue
 
-                    exit_epoch = None
-                    exit_price = None
-                    exit_volume = None
-
                     for j in range(start_idx, len(ed["epochs"])):
                         if ed["closes"][j] is None or ed["ibs_vals"][j] is None:
                             continue
@@ -123,22 +119,9 @@ class IbsReversionSignalGenerator:
 
                         # Exit: IBS > threshold (mean reversion complete) OR max hold
                         if ed["ibs_vals"][j] > ibs_exit_threshold or hold_days >= max_hold_days:
-                            if j < len(ed["next_epochs"]) and ed["next_epochs"][j] is not None:
-                                exit_epoch = ed["next_epochs"][j]
-                                exit_price = ed["next_opens"][j]
-                                exit_volume = ed["next_volumes"][j]
-                            else:
-                                exit_epoch = ed["epochs"][j]
-                                exit_price = ed["closes"][j]
-                                exit_volume = 0
                             break
 
-                    if exit_epoch is None and len(ed["epochs"]) > start_idx:
-                        last_idx = len(ed["epochs"]) - 1
-                        exit_epoch = ed["epochs"][last_idx]
-                        exit_price = ed["closes"][last_idx]
-                        exit_volume = 0
-
+                    exit_epoch, exit_price, exit_at_close = fill_exit_bar(ed, exit_config, j)
                     if exit_epoch is None or exit_price is None:
                         continue
 
@@ -148,36 +131,16 @@ class IbsReversionSignalGenerator:
                         "exit_epoch": exit_epoch,
                         "entry_price": entry["next_open"],
                         "exit_price": exit_price,
+                        "exit_at_close": exit_at_close,
                         "entry_volume": entry["next_volume"],
-                        "exit_volume": exit_volume,
+                        "exit_volume": 0 if exit_at_close else ed["volumes"][j + 1],
                         "scanner_config_ids": entry["scanner_config_ids"],
                         "entry_config_ids": str(entry_config["id"]),
                         "exit_config_ids": str(exit_config["id"]),
                     })
 
         entry_elapsed = round(time.time() - t1, 2)
-
-        if not all_order_rows:
-            print(f"  Signal gen: {entry_elapsed}s, 0 orders")
-            column_order = [
-                "instrument", "entry_epoch", "exit_epoch",
-                "entry_price", "exit_price", "entry_volume", "exit_volume",
-                "scanner_config_ids", "entry_config_ids", "exit_config_ids",
-            ]
-            return pl.DataFrame(schema={
-                c: pl.Utf8 if c in ("instrument", "scanner_config_ids", "entry_config_ids", "exit_config_ids")
-                else pl.Float64 for c in column_order
-            })
-
-        df_orders = pl.DataFrame(all_order_rows)
-        df_orders = df_orders.select([
-            "instrument", "entry_epoch", "exit_epoch",
-            "entry_price", "exit_price", "entry_volume", "exit_volume",
-            "scanner_config_ids", "entry_config_ids", "exit_config_ids",
-        ]).sort(["instrument", "entry_epoch", "exit_epoch"])
-
-        print(f"  Signal gen: {entry_elapsed}s, {df_orders.height} orders")
-        return df_orders
+        return finalize_orders(all_order_rows, entry_elapsed)
 
     @staticmethod
     def build_entry_config(entry_cfg: dict) -> dict:
@@ -189,6 +152,7 @@ class IbsReversionSignalGenerator:
     @staticmethod
     def build_exit_config(exit_cfg: dict) -> dict:
         return {
+            **exit_fill_param(exit_cfg),
             "ibs_exit_threshold": exit_cfg.get("ibs_exit_threshold", [0.8]),
             "max_hold_days": exit_cfg.get("max_hold_days", [10]),
         }

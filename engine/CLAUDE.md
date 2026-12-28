@@ -34,10 +34,11 @@ The backtest pipelines. Strategy logic lives in `signals/` (see `signals/CLAUDE.
 
 ## Exit fill, exit order, fundamentals lag
 
-- `exit.exit_fill` (`next_open` by default, or `close`) sits on every generator that once filled a close-triggered exit at that close: low_pe, factor_composite, trending_value, quality_dip_tiered, enhanced_breakout and momentum_cascade. A walk fills through `signals/base.fill_at`.
-- `simulation.exit_before_entry`, unless a config sets it, follows the fill (`config_loader._exits_first`): exits first where every exit row fills at the next open, which includes eod_breakout and eod_technical; entries first for every other generator. A generator whose rows fill by more than `exit_fill` answers with its own `exit_rows_at_open` (eod_breakout, eod_technical, momentum_cascade). A config whose rows fill both ways must set it.
+- A close-triggered exit fills at the next bar's open by default. Set `exit.exit_fill: [close]` to use the trigger close on generators that offer the choice. This applies to research strategies too, including both exit walks in `ml_supertrend`. `connors_rsi` and `ibs_mean_reversion` already used the next open and now offer the close as well.
+- Unless set explicitly, `simulation.exit_before_entry` follows the fill (`config_loader._exits_first`). Open sales settle before purchases. Close fills carry `exit_at_close` so they can't free cash or a slot at that morning's open, including when the next open is missing or invalid. Sweeps that mix fill timings must set the order explicitly.
+- Every EOD generator declares its timing. `momentum_top_gainers`, `momentum_dip_quality`, `overnight_hold`, `eod_breakout` and `eod_technical` always target the next open. `momentum_cascade` also checks its stop mode. Two strategies deliberately schedule sales at a close and keep entries first. `gap_fill` sells at the entry day's close and `momentum_rebalance` sells at a preset rebalance or holding deadline.
 - `static.fundamentals_lag_days` (120; `validate_config` refuses under 60) is how long after a fiscal period ends its figures count, in every screen that reads fundamentals. A hosted run can't send it.
-- To reproduce a figure from before 2026-12: `exit_fill: [close]` and `exit_before_entry: [false]` give the old fills and order; the old 45-day lag is refused.
+- For older figures, set `simulation.exit_before_entry: [false]` and use `exit.exit_fill: [close]` only for strategies that previously sold at the trigger close. Research walks now include the last bar for fills and end-of-data sales. The old 45-day fundamentals lag is refused.
 
 ## Test
 

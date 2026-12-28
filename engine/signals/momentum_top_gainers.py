@@ -31,6 +31,7 @@ from engine.config_loader import (
     get_exit_config_iterator,
 )
 from engine.signals.base import (
+    exit_bars,
     register_strategy,
     add_next_day_values,
     rank_by_momentum,
@@ -99,7 +100,7 @@ class MomentumTopGainersSignalGenerator:
 
         # Phase 2: Compute indicators on full data
         df_ind = df_tick_data.clone()
-        df_ind = add_next_day_values(df_ind)
+        df_ind = add_next_day_values(df_ind, keep_last=True)
         df_ind = df_ind.sort(["instrument", "date_epoch"])
 
         # Universe gate is the per-day scanner (`scanner_config_ids` not
@@ -175,11 +176,7 @@ class MomentumTopGainersSignalGenerator:
             for inst_tuple, group in df_signals.group_by("instrument", maintain_order=True):
                 inst_name = inst_tuple[0]
                 g = group.sort("date_epoch")
-                exit_data[inst_name] = {
-                    "epochs": g["date_epoch"].to_list(),
-                    "closes": g["close"].to_list(),
-                    "opens": g["open"].to_list(),
-                }
+                exit_data[inst_name] = exit_bars(g)
 
             # At each rebalance, rank and generate orders
             for exit_config in get_exit_config_iterator(context):
@@ -247,11 +244,11 @@ class MomentumTopGainersSignalGenerator:
                         except ValueError:
                             continue
 
-                        exit_epoch, exit_price = walk_forward_exit(
+                        exit_epoch, exit_price, exit_at_close = walk_forward_exit(
                             ed["epochs"], ed["closes"], start_idx,
                             entry_epoch, entry_price, peak_price,
                             trailing_stop_pct, max_hold_days,
-                            opens=ed["opens"],
+                            opens=ed["opens"], return_at_close=True,
                             require_peak_recovery=False,  # TSL active immediately
                         )
 
@@ -264,6 +261,7 @@ class MomentumTopGainersSignalGenerator:
                             "exit_epoch": exit_epoch,
                             "entry_price": entry_price,
                             "exit_price": exit_price,
+                            "exit_at_close": exit_at_close,
                             "entry_volume": row.get("next_volume") or 0,
                             "exit_volume": 0,
                             "scanner_config_ids": row["scanner_config_ids"],
@@ -292,6 +290,10 @@ class MomentumTopGainersSignalGenerator:
             "direction_score_n_day_ma": entry_cfg.get("direction_score_n_day_ma", [0]),
             "direction_score_threshold": entry_cfg.get("direction_score_threshold", [0]),
         }
+
+    @staticmethod
+    def exit_rows_at_open(exit_config):
+        return {True}
 
     @staticmethod
     def build_exit_config(exit_cfg: dict) -> dict:

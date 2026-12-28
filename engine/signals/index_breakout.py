@@ -14,7 +14,10 @@ import time
 import polars as pl
 
 from engine.config_loader import get_entry_config_iterator, get_exit_config_iterator
-from engine.signals.base import register_strategy, add_next_day_values, run_scanner, finalize_orders, build_regime_filter
+from engine.signals.base import (
+    register_strategy, add_next_day_values, run_scanner, finalize_orders, build_regime_filter,
+    exit_fill_param, exit_bars, fill_exit_bar,
+)
 
 
 class IndexBreakoutSignalGenerator:
@@ -44,7 +47,7 @@ class IndexBreakoutSignalGenerator:
 
         # Phase 2: Compute next-day values on full data
         df_ind = df_tick_data.clone()
-        df_ind = add_next_day_values(df_ind)
+        df_ind = add_next_day_values(df_ind, keep_last=True)
         df_ind = df_ind.sort(["instrument", "date_epoch"])
 
         # Phase 3: Generate orders
@@ -84,8 +87,8 @@ class IndexBreakoutSignalGenerator:
                     inst_name = inst_tuple[0]
                     g = group.sort("date_epoch")
 
-                    epochs = g["date_epoch"].to_list()
-                    closes = g["close"].to_list()
+                    prices = exit_bars(g)
+                    epochs, closes = prices["epochs"], prices["closes"]
                     n_day_highs = g["n_day_high"].to_list()
                     next_epochs = g["next_epoch"].to_list()
                     next_opens = g["next_open"].to_list()
@@ -126,8 +129,6 @@ class IndexBreakoutSignalGenerator:
                             continue
 
                         # Forward iterate to find exit
-                        exit_epoch = None
-                        exit_price = None
                         trail_high = entry_price
 
                         for j in range(i + 1, len(epochs)):
@@ -143,23 +144,15 @@ class IndexBreakoutSignalGenerator:
                             if max_hold_days > 0:
                                 hold_days = (epochs[j] - entry_epoch) / 86400
                                 if hold_days >= max_hold_days:
-                                    exit_epoch = epochs[j]
-                                    exit_price = cj
                                     break
 
                             # Trailing stop-loss: position drops X% from peak
                             if trailing_stop_pct > 0:
                                 dd_pct = (trail_high - cj) / trail_high
                                 if dd_pct >= trailing_stop_pct:
-                                    exit_epoch = epochs[j]
-                                    exit_price = cj
                                     break
 
-                        # If no exit found, close at last bar
-                        if exit_epoch is None and len(epochs) > i + 1:
-                            exit_epoch = epochs[-1]
-                            exit_price = closes[-1]
-
+                        exit_epoch, exit_price, exit_at_close = fill_exit_bar(prices, exit_config, j)
                         if exit_epoch is None or exit_price is None:
                             i += 1
                             continue
@@ -170,6 +163,7 @@ class IndexBreakoutSignalGenerator:
                             "exit_epoch": exit_epoch,
                             "entry_price": entry_price,
                             "exit_price": exit_price,
+                            "exit_at_close": exit_at_close,
                             "entry_volume": entry_volume,
                             "exit_volume": 0,
                             "scanner_config_ids": scanner_ids[i],
@@ -177,12 +171,7 @@ class IndexBreakoutSignalGenerator:
                             "exit_config_ids": str(exit_config["id"]),
                         })
 
-                        # Skip to exit bar (no re-entry while in position)
-                        try:
-                            exit_idx = epochs.index(exit_epoch, i + 1)
-                            i = exit_idx + 1
-                        except ValueError:
-                            i += 1
+                        i = j + 1
 
         entry_elapsed = round(time.time() - t1, 2)
         return finalize_orders(all_order_rows, entry_elapsed)
@@ -198,6 +187,7 @@ class IndexBreakoutSignalGenerator:
     @staticmethod
     def build_exit_config(exit_cfg: dict) -> dict:
         return {
+            **exit_fill_param(exit_cfg),
             "trailing_stop_pct": exit_cfg.get("trailing_stop_pct", [5]),
             "max_hold_days": exit_cfg.get("max_hold_days", [0]),
         }
