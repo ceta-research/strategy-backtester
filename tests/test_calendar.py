@@ -430,7 +430,8 @@ def test_minute_sql_without_the_hours_filter_still_leaves_out_pending_hours():
     cfg = {"exchange": "NSE", "start_date": "2027-10-25", "end_date": "2027-11-05"}
     clause = ISQL._session_minute_filter(cfg)
     assert f"NOT IN ('{MUHURAT_2027}')" in clause and "555" not in clause
-    assert ISQL._session_minute_filter({**cfg, "end_date": "2027-10-28"}) == ""
+    # Holidays go only with the filter on, as before.
+    assert ISQL._session_minute_filter({**cfg, "start_date": "2027-04-01", "end_date": "2027-10-28"}) == ""
     # The day's volumes stay out of later days' average too.
     assert f"NOT IN ('{MUHURAT_2027}')" in ISQL.build_rvol_atr_sql(
         ["TCS.NS"], cfg["start_date"], cfg["end_date"], exchange="NSE")
