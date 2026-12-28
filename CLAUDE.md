@@ -48,10 +48,10 @@ python3.12 -m venv .venv
 
 ## Tests and CI gates
 
-There is no CI: no `.github/workflows/`, Makefile or pyproject. The gate is the test suite, run from the repo root:
+This repo has no CI workflows, Makefile or `pyproject.toml`. Before merging, run the full suite from the repo root.
 
 ```bash
-.venv/bin/python -m pytest tests -q
+.venv/bin/python -m pytest tests studies/catalog_realism -q
 ```
 
 - The default suite needs no key and makes no API calls. Use pytest so the plain `def test_*` functions run too. Tests that save sweeps should use `catalog=False` or redirect `CATALOG_PATH` to a temporary directory.
