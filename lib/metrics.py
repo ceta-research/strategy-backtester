@@ -25,6 +25,26 @@ from numbers import Real
 from operator import mul
 
 from lib.equity_curve import EquityCurve, Frequency
+from lib.trade_metrics import TradeOutcomes, portfolio_turnover, trades_from_fills
+
+
+def compute_forward_metrics(curve: EquityCurve, fills, *, risk_free_rate=0.02):
+    """Return the six backtest summary metrics for a dated curve and its fills.
+
+    Pass executions in order (symbol, BUY/SELL side, quantity, execution price
+    and optional charges) or the trades of a BacktestResult. Execution prices
+    include slippage. Each matched portion of a lot counts as one closed trade.
+    """
+    portfolio = compute_metrics_from_curve(curve, risk_free_rate=risk_free_rate)["portfolio"]
+    keys = ("total_return", "annualized_volatility", "sharpe_ratio", "max_drawdown")
+    # The legacy curve path substitutes zero returns when the starting value is zero.
+    result = {key: portfolio[key] for key in keys}
+    if curve and curve.values[0] == 0:
+        result = dict.fromkeys(keys)
+    trades = list(trades_from_fills(fills))
+    result["win_rate"] = TradeOutcomes(trades).win_rate
+    result["turnover"] = portfolio_turnover(curve.values, trades)
+    return result
 
 
 def compute_metrics_from_curve(port_curve, bench_curve=None,
@@ -130,7 +150,11 @@ def _cagr_from_curve(curve):
         return None, total_return
     if end <= 0:
         return -1.0, total_return
-    cagr = (end / start) ** (1.0 / years) - 1
+    try:
+        cagr = (end / start) ** (1.0 / years) - 1
+    except OverflowError:
+        # Annualizing even a small gain over a few minutes can exceed float range.
+        cagr = None
     return cagr, total_return
 
 
@@ -213,6 +237,14 @@ def _compute_series_metrics(returns, ppy, risk_free_rate):
     total_return = cumulative - 1
 
     return _compute_series_metrics_with_cagr(returns, ppy, risk_free_rate, cagr, total_return)
+
+
+def _finite_ratio(numerator, denominator):
+    """A finite annual return can still overflow when divided by a small risk measure."""
+    if numerator is None or denominator <= 0:
+        return None
+    ratio = numerator / denominator
+    return ratio if math.isfinite(ratio) else None
 
 
 def _compute_series_metrics_with_cagr(returns, ppy, risk_free_rate, cagr, total_return):
@@ -305,9 +337,10 @@ def _compute_series_metrics_with_cagr(returns, ppy, risk_free_rate, cagr, total_
     #               and regression snapshots.
     # sharpe_ratio_arithmetic: (ann. arithmetic excess) / vol — matches
     #                          QuantStats / textbooks for external comparison.
-    sharpe = (cagr - risk_free_rate) / vol if (vol > 0 and cagr is not None) else None
+    excess_cagr = cagr - risk_free_rate if cagr is not None else None
+    sharpe = _finite_ratio(excess_cagr, vol)
     ann_arith_mean = mean_r * ppy
-    sharpe_arithmetic = (ann_arith_mean - risk_free_rate) / vol if vol > 0 else None
+    sharpe_arithmetic = _finite_ratio(ann_arith_mean - risk_free_rate, vol)
 
     # Sortino ratio (downside deviation)
     # Denominator uses (n - 1) to match `variance` above — both are sample
@@ -323,10 +356,10 @@ def _compute_series_metrics_with_cagr(returns, ppy, risk_free_rate, cagr, total_
             downside_sq.append(0.0)
     downside_var = sum(downside_sq) / (n - 1) if n > 1 else 0
     downside_dev = math.sqrt(downside_var) * math.sqrt(ppy)
-    sortino = (cagr - risk_free_rate) / downside_dev if (downside_dev > 0 and cagr is not None) else None
+    sortino = _finite_ratio(excess_cagr, downside_dev)
 
     # Calmar ratio (None when MDD is zero or CAGR is not defined)
-    calmar = cagr / abs(max_dd) if (max_dd != 0 and cagr is not None) else None
+    calmar = _finite_ratio(cagr, abs(max_dd))
 
     # VaR 95% via lower-quantile convention (observation at sorted
     # position ceil(n*0.05)-1). Differs from numpy.percentile's default

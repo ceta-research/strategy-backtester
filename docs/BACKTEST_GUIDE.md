@@ -309,6 +309,7 @@ Cross-exchange ratios must normalize to a common currency.
     "max_consecutive_losses_trades": 5,
     "kelly_criterion": 0.30,
     "time_in_market": 0.85,
+    "turnover": 3.2,
     "final_value": 125000000,
     "peak_value": 130000000
   },
@@ -554,6 +555,37 @@ Size stays manageable because only top 20 configs get full equity curves and tra
 
 ## Metrics Reference
 
+### Compare a forward record with a backtest
+
+Pass a dated `EquityCurve` and the fills for the same period to `compute_forward_metrics`. The returned fields are `total_return`, `annualized_volatility`, `sharpe_ratio`, `max_drawdown`, `win_rate` and `turnover`. Use the same sampling frequency and annual risk-free rate as the backtest.
+
+```python
+from lib.equity_curve import EquityCurve, Frequency
+from lib.metrics import compute_forward_metrics
+
+curve = EquityCurve.from_pairs(
+    [(1704153600, 1000), (1704240000, 1020), (1704326400, 980)],
+    Frequency.DAILY_TRADING,
+)
+fills = [
+    {"symbol": "A", "side": "BUY", "quantity": 10, "price": 50, "charges": 1},
+    {"symbol": "A", "side": "SELL", "quantity": 4, "price": 55, "charges": 1},
+]
+metrics = compute_forward_metrics(curve, fills, risk_free_rate=0.02)
+```
+
+**Turnover** is the gross value traded over the whole period divided by the arithmetic mean of all sampled equity values. Count both buys and sells at execution price times filled quantity, without adding fees. The ratio isn't annualized or capped. Here the purchase of 500 and sale of 220 give turnover of 720 / 1,000 = 0.72. The six remaining shares have no sale to count.
+
+Supply fills in execution order, starting with a flat portfolio. Use a non-negative integer for `quantity` and a finite, non-negative execution `price` that includes slippage. Supply `charges` as a finite number. Missing or null `charges` count as zero. Booleans and numeric strings raise `ValueError` in these fields.
+
+Opposite sides match the oldest open lot for the symbol first. Each matched portion counts as one closed trade, with both legs' charges prorated by quantity. The hit rate (`win_rate`) is the fraction of closed trades with positive net profit after rounding to cents. The example has one winning trade. Open quantities don't affect the count.
+
+You can also pass a backtest's `trades` directly. Each row already has a matched quantity and net profit. Turnover uses the execution price for each leg in `fills`. If a leg is missing or null, it uses the corresponding price on the trade row. For exact comparisons use the original equity points. Saved JSON rounds equity to cents.
+
+With a positive mean and at least two points, no fills means zero turnover. Turnover is null if the mean is zero or the record has fewer than two points. The four return and risk fields are null with fewer than two points or zero starting equity. Volatility needs two returns. Sharpe needs nonzero volatility. Hit rate is null until a trade closes.
+
+Over short intervals, annualizing a small gain can exceed the range of a float. If CAGR overflows, Sharpe, Sortino and Calmar are null. Even when CAGR is finite, dividing by a small denominator can overflow. In that case, only the affected ratios are null.
+
 ### From lib/metrics.py (return-series level)
 
 | Metric | Key | Description |
@@ -575,7 +607,8 @@ Size stays manageable because only top 20 configs get full equity curves and tra
 
 | Metric | Key | Description |
 |--------|-----|-------------|
-| Win Rate | `win_rate` | Winning trades / total trades |
+| Win Rate | `win_rate` | Closed trades with positive net profit / all closed trades |
+| Turnover | `turnover` | [Gross value traded / mean equity](#compare-a-forward-record-with-a-backtest) |
 | Profit Factor | `profit_factor` | Gross profit / gross loss |
 | Payoff Ratio | `payoff_ratio` | Avg win % / avg loss % |
 | Expectancy | `expectancy` | Average net PnL per trade |
