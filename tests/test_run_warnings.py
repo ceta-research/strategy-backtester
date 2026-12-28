@@ -16,7 +16,7 @@ import requests
 from engine import errors
 from engine.data_provider import (BhavcopyDataProvider, CRDataProvider, NseChartingDataProvider,
                                   NseChartingRepairedProvider)
-from engine.signals import base, factor_composite
+from engine.signals import base, earnings_dip, factor_composite, forced_selling_dip, quality_dip_buy
 from lib import cr_client, provenance
 from lib.cr_client import CetaResearch, CetaResearchError
 from tests.api_stub import parquet_bytes, stub_queries
@@ -537,6 +537,20 @@ def test_reading_catches_a_polars_panic():
     with pytest.raises(errors.DataFetchError):
         with errors.reading("the price query"):
             raise pl.exceptions.PanicException("boom")
+
+
+@pytest.mark.parametrize("fetch, args, query", [
+    (base.fetch_fundamentals, (["NSE"],), "fundamentals"),
+    (earnings_dip._fetch_earnings_surprises, (["NSE"], 0, 86400), "earnings"),
+    (forced_selling_dip._fetch_sector_map, (["NSE"],), "sector"),
+    (quality_dip_buy._fetch_sector_map, (), "sector"),
+])
+def test_signal_screen_distinguishes_empty_from_failure(monkeypatch, fetch, args, query):
+    stub_queries(monkeypatch, lambda sql, format: [])
+    assert fetch(*args) == {}
+    fail_queries(monkeypatch, "query timed out")
+    with pytest.raises(errors.DataFetchError, match=f"{query} query failed .*query timed out"):
+        fetch(*args)
 
 
 def test_there_is_one_fetch_error():

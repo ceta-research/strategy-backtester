@@ -18,6 +18,7 @@ import yaml
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from engine.calendar import try_get_calendar
+from engine.errors import DataFetchError, reading
 from engine.intraday_sql_builder import (
     build_orb_signal_sql, build_rvol_atr_sql, build_vwap_mr_signal_sql,
 )
@@ -67,7 +68,8 @@ def run_intraday_pipeline(config_path: str) -> SweepResult:
         config_path: path to YAML config file
 
     Returns:
-        SweepResult with BacktestResult per config
+        One result per config, including configs with no entries. A failed
+        query stops the whole sweep and sets its no_result_reason.
     """
     with open(config_path) as f:
         raw = yaml.safe_load(f)
@@ -119,6 +121,9 @@ def run_intraday_pipeline(config_path: str) -> SweepResult:
 
     client = CetaResearch()
 
+    # US markets have 5-10x more liquid stocks, so use smaller chunks.
+    default_months = 3 if exchange in ("NASDAQ", "NYSE", "AMEX") else 6
+    months = static.get("chunk_months", default_months)
     config_num = 0
 
     for sql_idx, sql_cfg in enumerate(sql_combos):
@@ -134,29 +139,19 @@ def run_intraday_pipeline(config_path: str) -> SweepResult:
         print(f"\n  SQL config {sql_idx + 1}/{len(sql_combos)}: {sql_cfg}")
 
         try:
-            # US markets have 5-10x more liquid stocks; use smaller chunks.
-            # VWAP MR also benefits from smaller chunks (dense signal matrix).
-            default_months = 3 if exchange in ("NASDAQ", "NYSE", "AMEX") else 6
-            months = static.get("chunk_months", default_months)
-            query_data, row_count = _query_and_build_entries(
-                client, build_sql, full_sql_cfg, chunk_months=months)  # an entries_by_date dict
-        except Exception as e:
-            print(f"    Query failed: {e}")
-            config_num += len(sim_combos)
-            continue
+            with reading("the intraday signal query"):
+                query_data, row_count = _query_and_build_entries(
+                    client, build_sql, full_sql_cfg, chunk_months=months)
+            query_elapsed = round(time.time() - query_start, 1)
+            n_entries = sum(len(v) for v in query_data.values())
+            print(f"    {row_count} rows -> {n_entries} entries across {len(query_data)} days ({query_elapsed}s)")
+            query_data = _enrich_entries_rvol_atr(client, query_data, full_sql_cfg)
+        except DataFetchError as e:
+            return sweep.stop(str(e), "DataFetchError")
 
-        query_elapsed = round(time.time() - query_start, 1)
-        n_entries = sum(len(v) for v in query_data.values())
-        print(f"    {row_count} rows -> {n_entries} entries across {len(query_data)} days ({query_elapsed}s)")
-        # Second pass: enrich with RVOL + ATR (separate lightweight query)
-        query_data = _enrich_entries_rvol_atr(client, query_data, full_sql_cfg)
         n_after = sum(len(v) for v in query_data.values())
         if n_after != n_entries:
             print(f"    After RVOL filter: {n_after} entries across {len(query_data)} days")
-
-        if not query_data:
-            config_num += len(sim_combos)
-            continue
 
         for sim_cfg in sim_combos:
             config_num += 1
@@ -225,42 +220,17 @@ def _date_chunks(start_date: str, end_date: str, months: int = 12) -> list:
     """Split a date range into chunks of approximately `months` months."""
     start = datetime.strptime(start_date, "%Y-%m-%d")
     end = datetime.strptime(end_date, "%Y-%m-%d")
+    if start > end:
+        raise ValueError("start_date must be on or before end_date")
+    if months < 0:
+        raise ValueError("chunk_months can't be negative")
     chunks = []
     chunk_start = start
-    while chunk_start < end:
+    while chunk_start <= end:
         chunk_end = min(chunk_start + timedelta(days=months * 30), end)
         chunks.append((chunk_start.strftime("%Y-%m-%d"), chunk_end.strftime("%Y-%m-%d")))
         chunk_start = chunk_end + timedelta(days=1)
     return chunks
-
-
-def _query_chunked(client, build_sql, full_sql_cfg, chunk_months=12):
-    """Run SQL in date-range chunks, merging results.
-
-    v2 signal matrix queries return all bars from entry onward (~200K rows
-    per month). For multi-year ranges this exceeds memory. Chunking by year
-    keeps each query under ~2.5M rows.
-    """
-    start_date = full_sql_cfg["start_date"]
-    end_date = full_sql_cfg["end_date"]
-    chunks = _date_chunks(start_date, end_date, chunk_months)
-
-    if len(chunks) <= 1:
-        return client.query(build_sql(full_sql_cfg),
-                            memory_mb=16384, threads=6, disk_mb=40960, timeout=600)
-
-    all_rows = []
-    for i, (cs, ce) in enumerate(chunks):
-        chunk_cfg = {**full_sql_cfg, "start_date": cs, "end_date": ce}
-        sql = build_sql(chunk_cfg)
-        print(f"      chunk {i+1}/{len(chunks)}: {cs} to {ce}", end="", flush=True)
-        try:
-            rows = client.query(sql, memory_mb=16384, threads=6, disk_mb=40960, timeout=600)
-            all_rows.extend(rows)
-            print(f" -> {len(rows)} rows")
-        except Exception as e:
-            print(f" -> failed: {e}")
-    return all_rows
 
 
 def _query_and_build_entries(client, build_sql, full_sql_cfg, chunk_months=12):
@@ -286,24 +256,23 @@ def _query_and_build_entries(client, build_sql, full_sql_cfg, chunk_months=12):
 
     for i, (cs, ce) in enumerate(chunks):
         chunk_cfg = {**full_sql_cfg, "start_date": cs, "end_date": ce}
-        sql = build_sql(chunk_cfg)
-        print(f"      chunk {i+1}/{len(chunks)}: {cs} to {ce}", end="", flush=True)
-        try:
+        print(f"      chunk {i+1}/{len(chunks)}: {cs} to {ce}", flush=True)
+        with reading(f"the signal query for {cs} to {ce}"):
+            sql = build_sql(chunk_cfg)
             rows = client.query(sql, memory_mb=16384, threads=6, disk_mb=40960, timeout=600)
             total_rows += len(rows)
-            print(f" -> {len(rows)} rows")
+            print(f"        {len(rows)} rows")
 
             # Build entry signals from this chunk and merge
             chunk_entries = _build_entry_signals(rows)
             for date, entries in chunk_entries.items():
                 all_entries.setdefault(date, []).extend(entries)
             del rows, chunk_entries  # free chunk memory
-        except Exception as e:
-            print(f" -> failed: {e}")
 
     return all_entries, total_rows
 
 
+@reading("the RVOL+ATR query")
 def _enrich_entries_rvol_atr(client, all_entries: dict, full_sql_cfg: dict) -> dict:
     """Fetch RVOL + ATR in a separate lightweight query, merge into entries.
 
@@ -338,12 +307,8 @@ def _enrich_entries_rvol_atr(client, all_entries: dict, full_sql_cfg: dict) -> d
         filter_session_hours=bool(full_sql_cfg.get("filter_session_hours", False)),
     )
 
-    try:
-        rows = client.query(sql, memory_mb=16384, threads=6, disk_mb=40960, timeout=600)
-        print(f"    RVOL+ATR: {len(rows)} rows returned")
-    except Exception as e:
-        print(f"    RVOL+ATR query failed: {e} (continuing without RVOL/ATR)")
-        return all_entries
+    rows = client.query(sql, memory_mb=16384, threads=6, disk_mb=40960, timeout=600)
+    print(f"    RVOL+ATR: {len(rows)} rows returned")
 
     # Build lookup: (symbol, trade_date) -> {rvol, atr_14}
     lookup = {}

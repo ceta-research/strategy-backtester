@@ -23,6 +23,7 @@ from engine.config_loader import (
     get_entry_config_iterator,
     get_exit_config_iterator,
 )
+from engine.errors import reading
 from engine.signals.base import (
     exit_fill_param, fill_opens, exit_bars,
     register_strategy, add_next_day_values, run_scanner, walk_forward_exit, finalize_orders,
@@ -32,6 +33,7 @@ from engine.signals.base import (
 TRADING_DAYS_PER_YEAR = 252
 
 
+@reading("the sector query")
 def _fetch_sector_map(exchanges):
     """Fetch symbol -> sector mapping from FMP profile."""
     from lib.cr_client import CetaResearch
@@ -58,11 +60,7 @@ def _fetch_sector_map(exchanges):
     WHERE ({where_clause}) AND sector IS NOT NULL AND sector != ''
     """
 
-    try:
-        results = cr.query(sql, timeout=60, limit=100000, verbose=False)
-    except Exception as e:
-        print(f"  Warning: could not fetch sector data: {e}")
-        return {}
+    results = cr.query(sql, timeout=60, limit=100000, verbose=False)
 
     if not results:
         return {}

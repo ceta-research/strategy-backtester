@@ -11,7 +11,7 @@ from typing import Protocol
 import polars as pl
 
 from engine.config_loader import NEXT_OPEN, get_scanner_config_iterator
-from engine.errors import DataFetchError as DataFetchError
+from engine.errors import DataFetchError as DataFetchError, reading
 from engine.run_checks import sessions_of
 from engine.scanner import create_scanner_signals
 from engine.utils import numeric_column
@@ -668,6 +668,7 @@ def fundamentals_lag(context):
     return context["static_config"]["fundamentals_lag_days"]
 
 
+@reading("the fundamentals query")
 def fetch_fundamentals(exchanges):
     """Fetch FY fundamental ratios from fmp.financial_ratios.
 
@@ -705,14 +706,10 @@ def fetch_fundamentals(exchanges):
     """
 
     print("  Fetching fundamental ratios (FY)...")
-    try:
-        results = cr.query(
-            sql, timeout=600, limit=10000000, verbose=False,
-            memory_mb=16384, threads=6,
-        )
-    except Exception as e:
-        print(f"  WARNING: Could not fetch fundamentals: {e}")
-        return {}
+    results = cr.query(
+        sql, timeout=600, limit=10000000, verbose=False,
+        memory_mb=16384, threads=6,
+    )
 
     if not results:
         print("  WARNING: No fundamental data fetched")
