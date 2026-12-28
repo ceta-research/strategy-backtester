@@ -15,7 +15,10 @@ import time
 import polars as pl
 
 from engine.config_loader import get_entry_config_iterator, get_exit_config_iterator
-from engine.signals.base import register_strategy, add_next_day_values, compute_rsi, build_regime_filter, run_scanner
+from engine.signals.base import (
+    register_strategy, add_next_day_values, compute_rsi, build_regime_filter, run_scanner,
+    exit_fill_param, fill_opens, exit_bars, finalize_orders, walk_forward_exit,
+)
 
 TRADING_DAYS_PER_YEAR = 252
 
@@ -76,7 +79,7 @@ class QualityDipBuySignalGenerator:
 
         # Phase 2: Compute next-day values and RSI on full data
         df_ind = df_tick_data.clone()
-        df_ind = add_next_day_values(df_ind)
+        df_ind = add_next_day_values(df_ind, keep_last=True)
         df_ind = df_ind.sort(["instrument", "date_epoch"])
 
         # Compute RSI(14) once for all instruments
@@ -199,10 +202,7 @@ class QualityDipBuySignalGenerator:
             for inst_tuple, group in df_signals.group_by("instrument", maintain_order=True):
                 inst_name = inst_tuple[0]
                 g = group.sort("date_epoch")
-                exit_data[inst_name] = {
-                    "epochs": g["date_epoch"].to_list(),
-                    "closes": g["close"].to_list(),
-                }
+                exit_data[inst_name] = exit_bars(g)
 
             # Entry signals: quality + dip + optional RSI + optional regime
             entry_filter = (
@@ -260,49 +260,13 @@ class QualityDipBuySignalGenerator:
                     except ValueError:
                         continue
 
-                    # Walk forward to find exit
-                    exit_epoch = None
-                    exit_price = None
-                    trail_high = entry_price
-
-                    if trailing_stop_pct == 0:
-                        for j in range(start_idx, len(ed["epochs"])):
-                            c = ed["closes"][j]
-                            if c is None:
-                                continue
-                            hold_days = (ed["epochs"][j] - entry_epoch) / 86400
-                            if max_hold_days > 0 and hold_days >= max_hold_days:
-                                exit_epoch = ed["epochs"][j]
-                                exit_price = c
-                                break
-                            if c >= peak_price:
-                                exit_epoch = ed["epochs"][j]
-                                exit_price = c
-                                break
-                    else:
-                        reached_peak = False
-                        for j in range(start_idx, len(ed["epochs"])):
-                            c = ed["closes"][j]
-                            if c is None:
-                                continue
-                            if c > trail_high:
-                                trail_high = c
-                            hold_days = (ed["epochs"][j] - entry_epoch) / 86400
-                            if max_hold_days > 0 and hold_days >= max_hold_days:
-                                exit_epoch = ed["epochs"][j]
-                                exit_price = c
-                                break
-                            if c >= peak_price:
-                                reached_peak = True
-                            if reached_peak and c <= trail_high * (1 - trailing_stop_pct):
-                                exit_epoch = ed["epochs"][j]
-                                exit_price = c
-                                break
-
-                    if exit_epoch is None and len(ed["epochs"]) > start_idx:
-                        last_idx = len(ed["epochs"]) - 1
-                        exit_epoch = ed["epochs"][last_idx]
-                        exit_price = ed["closes"][last_idx]
+                    exit_epoch, exit_price, exit_at_close = walk_forward_exit(
+                        ed["epochs"], ed["closes"], start_idx,
+                        entry_epoch, entry_price, peak_price,
+                        trailing_stop_pct, max_hold_days,
+                        require_peak_recovery=True,
+                        opens=fill_opens(exit_config, ed["opens"]), return_at_close=True,
+                    )
 
                     if exit_epoch is None or exit_price is None:
                         continue
@@ -313,6 +277,7 @@ class QualityDipBuySignalGenerator:
                         "exit_epoch": exit_epoch,
                         "entry_price": entry_price,
                         "exit_price": exit_price,
+                        "exit_at_close": exit_at_close,
                         "entry_volume": entry["next_volume"] or 0,
                         "exit_volume": 0,
                         "scanner_config_ids": entry["scanner_config_ids"],
@@ -321,28 +286,7 @@ class QualityDipBuySignalGenerator:
                     })
 
         entry_elapsed = round(time.time() - t1, 2)
-
-        if not all_order_rows:
-            print(f"  Signal gen: {entry_elapsed}s, 0 orders")
-            column_order = [
-                "instrument", "entry_epoch", "exit_epoch",
-                "entry_price", "exit_price", "entry_volume", "exit_volume",
-                "scanner_config_ids", "entry_config_ids", "exit_config_ids",
-            ]
-            return pl.DataFrame(schema={
-                c: pl.Utf8 if c in ("instrument", "scanner_config_ids", "entry_config_ids", "exit_config_ids")
-                else pl.Float64 for c in column_order
-            })
-
-        df_orders = pl.DataFrame(all_order_rows)
-        df_orders = df_orders.select([
-            "instrument", "entry_epoch", "exit_epoch",
-            "entry_price", "exit_price", "entry_volume", "exit_volume",
-            "scanner_config_ids", "entry_config_ids", "exit_config_ids",
-        ]).sort(["instrument", "entry_epoch", "exit_epoch"])
-
-        print(f"  Signal gen: {entry_elapsed}s, {df_orders.height} orders")
-        return df_orders
+        return finalize_orders(all_order_rows, entry_elapsed)
 
     @staticmethod
     def build_entry_config(entry_cfg: dict) -> dict:
@@ -361,6 +305,7 @@ class QualityDipBuySignalGenerator:
     @staticmethod
     def build_exit_config(exit_cfg: dict) -> dict:
         return {
+            **exit_fill_param(exit_cfg),
             "trailing_stop_pct": exit_cfg.get("trailing_stop_pct", [0]),
             "max_hold_days": exit_cfg.get("max_hold_days", [0]),
         }

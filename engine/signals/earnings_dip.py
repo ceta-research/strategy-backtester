@@ -31,6 +31,7 @@ from engine.config_loader import (
     get_exit_config_iterator,
 )
 from engine.signals.base import (
+    exit_fill_param, fill_opens, exit_bars,
     register_strategy, add_next_day_values, run_scanner, walk_forward_exit, finalize_orders,
     fetch_fundamentals, fundamentals_lag, passes_fundamental_filter, build_regime_filter,
 )
@@ -249,7 +250,7 @@ class EarningsDipSignalGenerator:
 
         # ── Phase 2: Compute indicators ──
         df_ind = df_tick_data.clone()
-        df_ind = add_next_day_values(df_ind)
+        df_ind = add_next_day_values(df_ind, keep_last=True)
         df_ind = df_ind.sort(["instrument", "date_epoch"])
 
         # Build scanner lookup: set of (instrument, epoch) that pass scanner
@@ -551,10 +552,7 @@ class EarningsDipSignalGenerator:
                     if g.height == 0:
                         _exit_cache[inst] = None
                     else:
-                        _exit_cache[inst] = {
-                            "epochs": g["date_epoch"].to_list(),
-                            "closes": g["close"].to_list(),
-                        }
+                        _exit_cache[inst] = exit_bars(g)
                 return _exit_cache[inst]
 
             # Walk forward for each exit config
@@ -600,12 +598,13 @@ class EarningsDipSignalGenerator:
                     except ValueError:
                         continue
 
-                    exit_epoch, exit_price = walk_forward_exit(
+                    exit_epoch, exit_price, exit_at_close = walk_forward_exit(
                         ed["epochs"], ed["closes"], start_idx,
                         entry_epoch, entry_price, peak_price,
                         trailing_stop_pct, max_hold_days,
                         # Dip-buy on earnings miss: entry is below recent peak.
                         require_peak_recovery=True,
+                        opens=fill_opens(exit_config, ed["opens"]), return_at_close=True,
                     )
 
                     if exit_epoch is None or exit_price is None:
@@ -617,6 +616,7 @@ class EarningsDipSignalGenerator:
                         "exit_epoch": exit_epoch,
                         "entry_price": entry_price,
                         "exit_price": exit_price,
+                        "exit_at_close": exit_at_close,
                         "entry_volume": entry["entry_volume"],
                         "exit_volume": 0,
                         "scanner_config_ids": entry["scanner_config_ids"],
@@ -659,6 +659,7 @@ class EarningsDipSignalGenerator:
     @staticmethod
     def build_exit_config(exit_cfg: dict) -> dict:
         return {
+            **exit_fill_param(exit_cfg),
             "trailing_stop_pct": exit_cfg.get("trailing_stop_pct", [10]),
             "max_hold_days": exit_cfg.get("max_hold_days", [504]),
         }

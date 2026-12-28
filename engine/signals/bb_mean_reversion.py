@@ -13,7 +13,10 @@ import time
 import polars as pl
 
 from engine.config_loader import get_entry_config_iterator, get_exit_config_iterator
-from engine.signals.base import register_strategy, add_next_day_values, run_scanner
+from engine.signals.base import (
+    register_strategy, add_next_day_values, run_scanner,
+    exit_fill_param, exit_bars, fill_exit_bar, finalize_orders,
+)
 
 
 class BbMeanReversionSignalGenerator:
@@ -28,7 +31,7 @@ class BbMeanReversionSignalGenerator:
 
         # Phase 2: Compute indicators on full data
         df_ind = df_tick_data.clone()
-        df_ind = add_next_day_values(df_ind)
+        df_ind = add_next_day_values(df_ind, keep_last=True)
 
         # Phase 3: Generate orders for each entry x exit config
         t1 = time.time()
@@ -93,8 +96,7 @@ class BbMeanReversionSignalGenerator:
                     inst_name = inst_tuple[0]
                     g = group.sort("date_epoch")
                     exit_data[inst_name] = {
-                        "epochs": g["date_epoch"].to_list(),
-                        "closes": g["close"].to_list(),
+                        **exit_bars(g),
                         "bb_uppers": g["bb_upper"].to_list(),
                     }
 
@@ -117,9 +119,6 @@ class BbMeanReversionSignalGenerator:
                     except ValueError:
                         continue
 
-                    exit_epoch = None
-                    exit_price = None
-
                     for j in range(start_idx, len(ed["epochs"])):
                         c = ed["closes"][j]
                         bb_up = ed["bb_uppers"][j]
@@ -131,16 +130,9 @@ class BbMeanReversionSignalGenerator:
 
                         # Exit: close > upper BB (mean reversion complete) OR max hold days
                         if c > bb_up or hold_days >= max_hold_days:
-                            exit_epoch = ed["epochs"][j]
-                            exit_price = c
                             break
 
-                    # Fallback: exit at last available bar
-                    if exit_epoch is None and len(ed["epochs"]) > start_idx:
-                        last_idx = len(ed["epochs"]) - 1
-                        exit_epoch = ed["epochs"][last_idx]
-                        exit_price = ed["closes"][last_idx]
-
+                    exit_epoch, exit_price, exit_at_close = fill_exit_bar(ed, exit_config, j)
                     if exit_epoch is None or exit_price is None:
                         continue
 
@@ -150,6 +142,7 @@ class BbMeanReversionSignalGenerator:
                         "exit_epoch": exit_epoch,
                         "entry_price": entry_price,
                         "exit_price": exit_price,
+                        "exit_at_close": exit_at_close,
                         "entry_volume": entry["next_volume"] or 0,
                         "exit_volume": 0,
                         "scanner_config_ids": entry["scanner_config_ids"],
@@ -158,28 +151,7 @@ class BbMeanReversionSignalGenerator:
                     })
 
         entry_elapsed = round(time.time() - t1, 2)
-
-        if not all_order_rows:
-            print(f"  Signal gen: {entry_elapsed}s, 0 orders")
-            column_order = [
-                "instrument", "entry_epoch", "exit_epoch",
-                "entry_price", "exit_price", "entry_volume", "exit_volume",
-                "scanner_config_ids", "entry_config_ids", "exit_config_ids",
-            ]
-            return pl.DataFrame(schema={
-                c: pl.Utf8 if c in ("instrument", "scanner_config_ids", "entry_config_ids", "exit_config_ids")
-                else pl.Float64 for c in column_order
-            })
-
-        df_orders = pl.DataFrame(all_order_rows)
-        df_orders = df_orders.select([
-            "instrument", "entry_epoch", "exit_epoch",
-            "entry_price", "exit_price", "entry_volume", "exit_volume",
-            "scanner_config_ids", "entry_config_ids", "exit_config_ids",
-        ]).sort(["instrument", "entry_epoch", "exit_epoch"])
-
-        print(f"  Signal gen: {entry_elapsed}s, {df_orders.height} orders")
-        return df_orders
+        return finalize_orders(all_order_rows, entry_elapsed)
 
     @staticmethod
     def build_entry_config(entry_cfg: dict) -> dict:
@@ -192,6 +164,7 @@ class BbMeanReversionSignalGenerator:
     @staticmethod
     def build_exit_config(exit_cfg: dict) -> dict:
         return {
+            **exit_fill_param(exit_cfg),
             "max_hold_days": exit_cfg.get("max_hold_days", [400]),
         }
 

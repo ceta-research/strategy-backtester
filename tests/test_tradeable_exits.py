@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from engine.config_loader import ConfigError, build_config  # noqa: E402
 from engine.signals.base import (  # noqa: E402
+    _STRATEGY_REGISTRY,
     fill_at,
     fill_at_with_close_flag,
     hold_to_rebalance,
@@ -24,7 +25,8 @@ from tests import synth  # noqa: E402
 
 CLOSE_FILL = ["low_pe", "trending_value", "factor_composite", "quality_dip_tiered", "enhanced_breakout",
               "momentum_cascade"]
-NEXT_OPEN_ALREADY = ["eod_breakout", "eod_technical"]
+NEXT_OPEN_ALREADY = ["eod_breakout", "eod_technical", "momentum_top_gainers", "momentum_dip_quality",
+                     "overnight_hold"]
 
 
 def loaded(strategy, **sections):
@@ -48,11 +50,11 @@ def test_next_open_generators_default_to_exits_first(strategy):
     assert sim["exit_before_entry"] == [True]
 
 
-@pytest.mark.parametrize("strategy", ["connors_rsi", "earnings_dip", "momentum_dip_quality"])
-def test_other_generators_keep_entries_first(strategy):
-    exit_cfg, sim = loaded(strategy)
-    assert "exit_fill" not in exit_cfg
-    assert sim["exit_before_entry"] == [False]
+def test_every_eod_generator_declares_its_fill_timing():
+    for strategy, generator in _STRATEGY_REGISTRY.items():
+        exit_cfg, sim = loaded(strategy)
+        assert "exit_fill" in exit_cfg or hasattr(generator, "exit_rows_at_open"), strategy
+        assert sim["exit_before_entry"] == [strategy not in {"gap_fill", "momentum_rebalance"}], strategy
 
 
 @pytest.mark.parametrize("strategy", CLOSE_FILL)

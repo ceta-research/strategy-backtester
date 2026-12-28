@@ -140,6 +140,10 @@ class OvernightHoldSignalGenerator:
         }
 
     @staticmethod
+    def exit_rows_at_open(exit_config):
+        return {True}
+
+    @staticmethod
     def build_exit_config(exit_cfg: dict) -> dict:
         return {
             "exit_at": exit_cfg.get("exit_at", ["next_open"]),

@@ -12,7 +12,10 @@ import time
 import polars as pl
 
 from engine.config_loader import get_entry_config_iterator, get_exit_config_iterator
-from engine.signals.base import register_strategy, add_next_day_values, run_scanner
+from engine.signals.base import (
+    register_strategy, add_next_day_values, run_scanner,
+    exit_fill_param, exit_bars, fill_exit_bar, finalize_orders,
+)
 
 
 class HolpLohpSignalGenerator:
@@ -28,7 +31,7 @@ class HolpLohpSignalGenerator:
 
         # Phase 2: Compute indicators on full data
         df_ind = df_tick_data.clone()
-        df_ind = add_next_day_values(df_ind)
+        df_ind = add_next_day_values(df_ind, keep_last=True)
 
         # Phase 3: Generate orders
         t1 = time.time()
@@ -71,12 +74,9 @@ class HolpLohpSignalGenerator:
                 inst_name = inst_tuple[0]
                 g = group.sort("date_epoch")
                 inst_data[inst_name] = {
-                    "epochs": g["date_epoch"].to_list(),
-                    "opens": g["open"].to_list(),
+                    **exit_bars(g),
                     "highs": g["high"].to_list(),
                     "lows": g["low"].to_list(),
-                    "closes": g["close"].to_list(),
-                    "volumes": g["volume"].to_list(),
                     "is_low_bar": g["is_low_bar"].to_list(),
                     "scanner_ids": g["scanner_config_ids"].to_list(),
                     "next_epochs": g["next_epoch"].to_list(),
@@ -116,55 +116,23 @@ class HolpLohpSignalGenerator:
                                 i += 1
                                 continue
 
-                            # Walk forward for exit
-                            exit_epoch = None
-                            exit_price = None
-
-                            # Find entry index in full data
-                            try:
-                                entry_idx = id_["epochs"].index(entry_epoch)
-                            except ValueError:
-                                i += 1
-                                continue
-
-                            for j in range(entry_idx, n):
+                            for j in range(i + 1, n):
                                 c = id_["closes"][j]
                                 if c is None:
                                     continue
 
                                 hold_days = (id_["epochs"][j] - entry_epoch) / 86400
 
-                                # Days 1-2: only initial stop
-                                if hold_days < trailing_start_day:
-                                    if c <= stop_price:
-                                        exit_epoch = id_["epochs"][j]
-                                        exit_price = c
-                                        break
-                                else:
-                                    # Day 3+: 2-bar trailing stop
-                                    if j >= 2:
-                                        low_1 = id_["lows"][j - 1]
-                                        low_2 = id_["lows"][j - 2]
-                                        if low_1 is not None and low_2 is not None:
-                                            two_bar_stop = min(low_1, low_2)
-                                            if two_bar_stop > stop_price:
-                                                stop_price = two_bar_stop
+                                if hold_days >= trailing_start_day and j >= 2:
+                                    low_1 = id_["lows"][j - 1]
+                                    low_2 = id_["lows"][j - 2]
+                                    if low_1 is not None and low_2 is not None:
+                                        stop_price = max(stop_price, min(low_1, low_2))
 
-                                    if c <= stop_price:
-                                        exit_epoch = id_["epochs"][j]
-                                        exit_price = c
-                                        break
-
-                                if hold_days >= max_hold_days:
-                                    exit_epoch = id_["epochs"][j]
-                                    exit_price = c
+                                if c <= stop_price or hold_days >= max_hold_days:
                                     break
 
-                            if exit_epoch is None and n > entry_idx:
-                                last_idx = n - 1
-                                exit_epoch = id_["epochs"][last_idx]
-                                exit_price = id_["closes"][last_idx]
-
+                            exit_epoch, exit_price, exit_at_close = fill_exit_bar(id_, exit_config, j)
                             if exit_epoch is not None and exit_price is not None:
                                 all_order_rows.append({
                                     "instrument": inst_name,
@@ -172,6 +140,7 @@ class HolpLohpSignalGenerator:
                                     "exit_epoch": exit_epoch,
                                     "entry_price": entry_price,
                                     "exit_price": exit_price,
+                                    "exit_at_close": exit_at_close,
                                     "entry_volume": id_["next_volumes"][i] or 0,
                                     "exit_volume": 0,
                                     "scanner_config_ids": id_["scanner_ids"][i],
@@ -182,40 +151,13 @@ class HolpLohpSignalGenerator:
                             # Skip forward past this trade and reset low bar refs
                             last_low_bar_high = None
                             last_low_bar_low = None
-                            if exit_epoch is not None:
-                                try:
-                                    i = id_["epochs"].index(exit_epoch) + 1
-                                except ValueError:
-                                    i += 1
-                            else:
-                                i += 1
+                            i = j + 1
                             continue
 
                         i += 1
 
         entry_elapsed = round(time.time() - t1, 2)
-
-        if not all_order_rows:
-            print(f"  Signal gen: {entry_elapsed}s, 0 orders")
-            column_order = [
-                "instrument", "entry_epoch", "exit_epoch",
-                "entry_price", "exit_price", "entry_volume", "exit_volume",
-                "scanner_config_ids", "entry_config_ids", "exit_config_ids",
-            ]
-            return pl.DataFrame(schema={
-                c: pl.Utf8 if c in ("instrument", "scanner_config_ids", "entry_config_ids", "exit_config_ids")
-                else pl.Float64 for c in column_order
-            })
-
-        df_orders = pl.DataFrame(all_order_rows)
-        df_orders = df_orders.select([
-            "instrument", "entry_epoch", "exit_epoch",
-            "entry_price", "exit_price", "entry_volume", "exit_volume",
-            "scanner_config_ids", "entry_config_ids", "exit_config_ids",
-        ]).sort(["instrument", "entry_epoch", "exit_epoch"])
-
-        print(f"  Signal gen: {entry_elapsed}s, {df_orders.height} orders")
-        return df_orders
+        return finalize_orders(all_order_rows, entry_elapsed)
 
     @staticmethod
     def build_entry_config(entry_cfg: dict) -> dict:
@@ -226,6 +168,7 @@ class HolpLohpSignalGenerator:
     @staticmethod
     def build_exit_config(exit_cfg: dict) -> dict:
         return {
+            **exit_fill_param(exit_cfg),
             "trailing_start_day": exit_cfg.get("trailing_start_day", [3]),
             "max_hold_days": exit_cfg.get("max_hold_days", [20]),
         }

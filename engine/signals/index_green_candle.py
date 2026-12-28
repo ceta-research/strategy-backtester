@@ -12,7 +12,10 @@ import time
 import polars as pl
 
 from engine.config_loader import get_entry_config_iterator, get_exit_config_iterator
-from engine.signals.base import register_strategy, run_scanner, add_next_day_values
+from engine.signals.base import (
+    register_strategy, run_scanner, add_next_day_values,
+    exit_fill_param, exit_bars, fill_exit_bar, finalize_orders,
+)
 
 
 class IndexGreenCandleSignalGenerator:
@@ -29,7 +32,7 @@ class IndexGreenCandleSignalGenerator:
 
         # Phase 2: Compute indicators on full data
         df_ind = df_tick_data.clone()
-        df_ind = add_next_day_values(df_ind)
+        df_ind = add_next_day_values(df_ind, keep_last=True)
         df_ind = df_ind.sort(["instrument", "date_epoch"])
 
         # Green candle: close > open
@@ -70,10 +73,8 @@ class IndexGreenCandleSignalGenerator:
                     inst_name = inst_tuple[0]
                     g = group.sort("date_epoch")
 
-                    epochs = g["date_epoch"].to_list()
-                    opens = g["open"].to_list()
-                    closes = g["close"].to_list()
-                    greens = g["is_green"].to_list()
+                    prices = exit_bars(g)
+                    epochs, closes = prices["epochs"], prices["closes"]
                     green_streaks = g["green_streak"].to_list()
                     next_epochs = g["next_epoch"].to_list()
                     next_opens = g["next_open"].to_list()
@@ -105,26 +106,20 @@ class IndexGreenCandleSignalGenerator:
                         # Forward iterate to find exit
                         # Start from i+2: i is signal day, i+1 is entry day.
                         # Don't exit on entry day itself (we just bought at open).
-                        exit_epoch = None
-                        exit_price = None
                         red_count = 0
 
                         for j in range(i + 2, len(epochs)):
                             c = closes[j]
-                            o = opens[j]
+                            o = prices["opens"][j]
                             if c is None or o is None:
                                 continue
 
                             # Check take profit
                             if take_profit_pct > 0 and c >= entry_price * (1 + take_profit_pct):
-                                exit_epoch = epochs[j]
-                                exit_price = c
                                 break
 
                             # Check stop loss
                             if stop_loss_pct > 0 and c <= entry_price * (1 - stop_loss_pct):
-                                exit_epoch = epochs[j]
-                                exit_price = c
                                 break
 
                             # Check red candle count
@@ -135,15 +130,11 @@ class IndexGreenCandleSignalGenerator:
                                 red_count = 0
 
                             if red_count >= red_candles_exit:
-                                exit_epoch = epochs[j]
-                                exit_price = c
                                 break
+                        else:
+                            j = len(epochs) - 1
 
-                        # If no exit found, use last bar
-                        if exit_epoch is None and len(epochs) > i + 1:
-                            exit_epoch = epochs[-1]
-                            exit_price = closes[-1]
-
+                        exit_epoch, exit_price, exit_at_close = fill_exit_bar(prices, exit_config, j)
                         if exit_epoch is None or exit_price is None:
                             i += 1
                             continue
@@ -154,6 +145,7 @@ class IndexGreenCandleSignalGenerator:
                             "exit_epoch": exit_epoch,
                             "entry_price": entry_price,
                             "exit_price": exit_price,
+                            "exit_at_close": exit_at_close,
                             "entry_volume": entry_volume,
                             "exit_volume": 0,
                             "scanner_config_ids": scanner_ids[i],
@@ -161,37 +153,10 @@ class IndexGreenCandleSignalGenerator:
                             "exit_config_ids": str(exit_config["id"]),
                         })
 
-                        # Skip to exit bar to avoid overlapping trades
-                        # Find the index of exit_epoch
-                        try:
-                            exit_idx = epochs.index(exit_epoch, i + 1)
-                            i = exit_idx + 1
-                        except ValueError:
-                            i += 1
+                        i = j + 1
 
         entry_elapsed = round(time.time() - t1, 2)
-
-        if not all_order_rows:
-            print(f"  Signal gen: {entry_elapsed}s, 0 orders")
-            column_order = [
-                "instrument", "entry_epoch", "exit_epoch",
-                "entry_price", "exit_price", "entry_volume", "exit_volume",
-                "scanner_config_ids", "entry_config_ids", "exit_config_ids",
-            ]
-            return pl.DataFrame(schema={
-                c: pl.Utf8 if c in ("instrument", "scanner_config_ids", "entry_config_ids", "exit_config_ids")
-                else pl.Float64 for c in column_order
-            })
-
-        df_orders = pl.DataFrame(all_order_rows)
-        df_orders = df_orders.select([
-            "instrument", "entry_epoch", "exit_epoch",
-            "entry_price", "exit_price", "entry_volume", "exit_volume",
-            "scanner_config_ids", "entry_config_ids", "exit_config_ids",
-        ]).sort(["instrument", "entry_epoch", "exit_epoch"])
-
-        print(f"  Signal gen: {entry_elapsed}s, {df_orders.height} orders")
-        return df_orders
+        return finalize_orders(all_order_rows, entry_elapsed)
 
     @staticmethod
     def build_entry_config(entry_cfg: dict) -> dict:
@@ -202,6 +167,7 @@ class IndexGreenCandleSignalGenerator:
     @staticmethod
     def build_exit_config(exit_cfg: dict) -> dict:
         return {
+            **exit_fill_param(exit_cfg),
             "red_candles_exit": exit_cfg.get("red_candles_exit", [1]),
             "take_profit_pct": exit_cfg.get("take_profit_pct", [0]),
             "stop_loss_pct": exit_cfg.get("stop_loss_pct", [0]),

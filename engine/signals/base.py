@@ -114,13 +114,15 @@ def backfill_close(df_tick_data: pl.DataFrame) -> pl.DataFrame:
     )
 
 
-def add_next_day_values(df_tick_data: pl.DataFrame) -> pl.DataFrame:
-    """Add next-day epoch, open, and volume columns. Drop last row per instrument."""
+def add_next_day_values(df_tick_data: pl.DataFrame, *, keep_last: bool = False) -> pl.DataFrame:
+    """Add next-day entry fields. Keep the final bar when exit walks need its open and close."""
     df_tick_data = df_tick_data.sort(["instrument", "date_epoch"]).with_columns([
         pl.col("date_epoch").shift(-1).over("instrument").alias("next_epoch"),
         pl.col("open").shift(-1).over("instrument").alias("next_open"),
         pl.col("volume").shift(-1).over("instrument").alias("next_volume"),
     ])
+    if keep_last:
+        return df_tick_data
     return df_tick_data.filter(pl.col("next_epoch").is_not_null())
 
 
@@ -351,6 +353,15 @@ def run_scanner(context: dict, df_tick_data: pl.DataFrame) -> tuple[dict[str, se
     return shortlist_tracker, df_trimmed
 
 
+def exit_bars(group: pl.DataFrame) -> dict:
+    """Aligned prices for an exit walk on one instrument sorted by date."""
+    return {
+        "epochs": group["date_epoch"].to_list(),
+        "closes": group["close"].to_list(),
+        "opens": group["open"].to_list(),
+    }
+
+
 def exit_fill_param(exit_cfg: dict) -> dict:
     """exit_fill for a generator whose close-triggered exits can fill at the next open; config_loader
     derives exit_before_entry's default from it."""
@@ -360,6 +371,12 @@ def exit_fill_param(exit_cfg: dict) -> dict:
 def fill_opens(exit_config: dict, opens: list):
     """The opens an exit walk fills at, or None to fill at the trigger close."""
     return opens if exit_config["exit_fill"] == NEXT_OPEN else None
+
+
+def fill_exit_bar(bars: dict, exit_config: dict, j: int) -> tuple:
+    """Fill a custom walk's trigger, or its last close if the walk ran to the end."""
+    opens = fill_opens(exit_config, bars["opens"])
+    return fill_at_with_close_flag(bars["epochs"], bars["closes"], opens, j)
 
 
 def fill_at_with_close_flag(epochs, closes, opens, j, keep_close_on=None):
