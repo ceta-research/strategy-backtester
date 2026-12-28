@@ -266,7 +266,8 @@ def process(context, df_orders, epoch_wise_instrument_stats, current_snapshot, s
     """Run the simulation state machine for a single config combination.
 
     Args:
-        context: dict with start_margin, start_epoch, end_epoch
+        context: dict with start_margin, start_epoch, end_epoch. Set record_positions=False
+            when the caller only consumes equity and trades.
         df_orders: DataFrame of orders (filtered and ranked for this config)
         epoch_wise_instrument_stats: {epoch: {instrument: {close, avg_txn}}}
         current_snapshot: dict (empty on first run, carries state across chunks)
@@ -391,6 +392,7 @@ def process(context, df_orders, epoch_wise_instrument_stats, current_snapshot, s
     day_wise_log = []
     config_order_ids = []
     day_wise_positions = {}
+    record_positions = context.get("record_positions", True)
     trade_log = []
 
     for simulation_date_epoch in processing_dates:
@@ -530,7 +532,8 @@ def process(context, df_orders, epoch_wise_instrument_stats, current_snapshot, s
             # day_wise_positions still shows the positions held at that mark.
             # For the positions remaining after settlement, read
             # snapshot["current_positions"].
-            day_wise_positions[simulation_date_epoch] = copy.deepcopy(current_positions)
+            if record_positions:
+                day_wise_positions[simulation_date_epoch] = copy.deepcopy(current_positions)
 
     # ── End-of-simulation policy: close any remaining open positions ─────
     #

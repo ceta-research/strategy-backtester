@@ -7,7 +7,7 @@ import pytest
 from polars.testing import assert_frame_equal
 
 from engine import benchmark as B
-from engine import pipeline
+from engine import pipeline, simulator
 from engine.errors import DataFetchError
 from engine.signals import earnings_dip, factor_composite, forced_selling_dip
 from engine.signals.base import build_regime_filter, combine_regimes
@@ -409,7 +409,7 @@ def pipeline_warnings(tmp_path, monkeypatch, simulate=None, bars=None, symbols=(
     path = tmp_path / "config.json"
     path.write_text(json.dumps(cfg))
     if simulate:
-        monkeypatch.setattr(pipeline.simulator, "process", simulate)
+        monkeypatch.setattr(simulator, "process", simulate)
     sweep = pipeline.run_pipeline(str(path), data_provider=synth.Provider(synth.bars() if bars is None else bars))
     assert len(sweep.configs) == 2
     return {w["code"]: w["count"] for w in sweep.provenance.to_dict()["warnings"]}
@@ -426,7 +426,7 @@ def test_a_run_counts_the_listed_symbols_it_got_no_prices_for(tmp_path, monkeypa
 
 
 def test_orders_placed_without_their_liquidity_cap_are_counted_over_the_sweep(tmp_path, monkeypatch):
-    real, runs = pipeline.simulator.process, []
+    real, runs = simulator.process, []
 
     def simulate(*args):
         log, ids, snapshot, positions, trades = real(*args)
@@ -435,7 +435,7 @@ def test_orders_placed_without_their_liquidity_cap_are_counted_over_the_sweep(tm
         if len(runs) == 2:
             snapshot["missing_avg_txn_events"] = [{}, {}, {}]
         return log, ids, snapshot, positions, trades
-    assert pipeline_warnings(tmp_path, monkeypatch, simulate) == {"liquidity_cap_skipped": 3}
+    assert pipeline_warnings(tmp_path, monkeypatch, simulate, multiprocessing_workers=1) == {"liquidity_cap_skipped": 3}
 
 
 def test_an_unreadable_benchmark_is_reported_once_for_a_sweep(tmp_path, monkeypatch):

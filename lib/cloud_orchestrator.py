@@ -22,6 +22,7 @@ from lib.cr_client import TERMINAL_STATUSES
 EOD_ENGINE_FILES = [
     "engine/__init__.py",
     "engine/pipeline.py",
+    "engine/sweep.py",
     "engine/walk_forward.py",
     "engine/config_loader.py",
     "engine/config_sweep.py",

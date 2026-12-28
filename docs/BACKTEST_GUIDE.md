@@ -380,6 +380,10 @@ Cross-exchange ratios must normalize to a common currency.
 
 ### Config Sweep (`type: "sweep"`)
 
+EOD sweeps share price ranks across combinations with the same scanner universe, sorting method and lookback. Each simulation starts with its own cash and positions. The grid order still breaks ties, even when workers finish out of order.
+
+Local runs use up to `static.multiprocessing_workers` processes (default 4). Set it to 1 to run simulations in the calling process. Single configurations always simulate there. Parallel simulations use the system temporary directory for shared inputs. If you call `run_pipeline` from a Python script, put the call inside `if __name__ == "__main__":` so spawned workers can import the script safely.
+
 ```json
 {
   "version": "1.0",

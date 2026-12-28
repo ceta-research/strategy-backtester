@@ -24,7 +24,7 @@ if ROOT not in sys.path:
 
 import polars as pl  # noqa: E402
 
-from engine import data_provider, pipeline, simulator  # noqa: E402
+from engine import data_provider, pipeline  # noqa: E402
 from lib import provenance  # noqa: E402
 from lib.backtest_result import SweepResult  # noqa: E402
 from lib.cr_client import CetaResearch  # noqa: E402
@@ -57,9 +57,12 @@ class Recorder:
             spent = t1 - frame["t0"]
             if self._stack:
                 self._stack[-1]["inner"] += spent
-            self.events.append({"stage": stage, "t0": frame["t0"], "t1": t1, "exclusive": spent - frame["inner"]})
-            if self.on_event:
-                self.on_event()
+            self.record(stage, frame["t0"], t1, spent - frame["inner"])
+
+    def record(self, stage, start, end, exclusive):
+        self.events.append({"stage": stage, "t0": start, "t1": end, "exclusive": exclusive})
+        if self.on_event:
+            self.on_event()
 
 
 def is_cut(rows, limit, row_cap, task=None):
@@ -93,11 +96,9 @@ def _wrap(owner, name, wrapper_for, undo):
     undo.append(lambda: setattr(owner, name, original) if had_own else delattr(owner, name))
 
 
-def _timed(rec, stage, on_call=None):
+def _timed(rec, stage):
     def wrapper_for(fn):
         def timed(*args, **kwargs):
-            if on_call:
-                on_call(*args, **kwargs)
             with rec.span(stage):
                 return fn(*args, **kwargs)
         return timed
@@ -114,9 +115,14 @@ def install(rec, provider_classes=None, query_tier_limits=None, row_cap=None):
     _wrap(pipeline, "create_epoch_wise_instrument_stats", _timed(rec, "stats"), undo)
     _wrap(pipeline, "sort_orders", _timed(rec, "rank"), undo)
 
-    def count_empty(context, orders, *args, **kwargs):
-        rec.empty_orders += int(orders.is_empty())
-    _wrap(simulator, "process", _timed(rec, "simulate", on_call=count_empty), undo)
+    def record_simulation(build):
+        def recorded(sweep, context, config_id, outcome, benchmark):
+            # Worker spans can overlap. stages.simulation_window measures elapsed wall time.
+            rec.empty_orders += int(outcome.orders == 0)
+            rec.record("simulate", outcome.start, outcome.end, outcome.end - outcome.start)
+            return build(sweep, context, config_id, outcome, benchmark)
+        return recorded
+    _wrap(pipeline, "_build_result", record_simulation, undo)
     _wrap(SweepResult, "save", _timed(rec, "save"), undo)
     wrapped_generators = set()
 

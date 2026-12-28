@@ -13,7 +13,9 @@ or when the user interprets results as "portfolio in mixed local currencies."
 import sys
 import os
 import time
+from contextlib import closing
 from functools import cache
+from itertools import product
 
 import polars as pl
 
@@ -34,7 +36,8 @@ from engine.config_loader import (
 )
 from engine.constants import SECONDS_IN_ONE_DAY
 from engine.data_provider import CRDataProvider, resolve_provider
-from engine import run_checks, simulator, walk_forward
+from engine import run_checks, walk_forward
+from engine.sweep import simulate
 from engine.benchmark import Benchmark
 from engine.errors import DataFetchError
 from engine.execution import DEFAULT_SLIPPAGE_RATE
@@ -177,8 +180,6 @@ def _run_window(config, df_tick_data, sweep, get_benchmark):
     """Generate orders and simulate one date range, starting each config in cash."""
     context = build_context(config)
     strategy_type = sweep.meta["strategy_name"]
-    exchange = sweep.meta["exchange"]
-    start_margin = context["start_margin"]
     total_configs = combinations(config)
     signal_gen = get_signal_generator(strategy_type)
     try:
@@ -199,96 +200,101 @@ def _run_window(config, df_tick_data, sweep, get_benchmark):
 
     benchmark = get_benchmark() if get_benchmark else None
 
-    # Build config ID lookup for 3-way intersection
-    scanner_masks, entry_masks, exit_masks = config_masks(df_orders)
-
-    # Simulate each config combination sequentially
     print(f"\n--- Simulation ({total_configs} configs) ---")
-    config_num = 0
+    groups = _ranked_groups(context, df_tick_data, df_orders)
+    results = {}
+    with closing(simulate(context, groups, total_configs)) as outcomes:
+        for i, (config_id, combo, outcome) in enumerate(outcomes, 1):
+            result = _build_result(sweep, context, config_id, outcome, benchmark)
+            summary = result.to_dict()["summary"]
+            print(f"  config {i}/{total_configs}: {config_id} | "
+                  f"{outcome.orders} orders, {len(outcome.days)} days | "
+                  f"CAGR={(summary.get('cagr') or 0) * 100:.1f}% "
+                  f"MaxDD={(summary.get('max_drawdown') or 0) * 100:.1f}% | "
+                  f"{round(outcome.end - outcome.start, 2)}s")
+            results[tuple(c["id"] for c in combo)] = (combo, result)
 
-    # Stats also define the portfolio's valuation dates. Reuse them only for the same universe.
-    previous_instruments = None
-    for scanner_cfg in get_scanner_config_iterator(config):
-        instruments = scanner_cfg["instruments"]
-        if instruments != previous_instruments:
-            scanner_bars = df_tick_data
-            if not fetch_matches_scanner(config):
-                scanner_bars = filter_instruments(df_tick_data, instruments)
-                # A scanner with no bars stays in cash on the sweep's calendar.
-                if scanner_bars.is_empty() or scanner_bars["date_epoch"].max() < context["start_epoch"]:
-                    scanner_bars = df_tick_data
-            epoch_wise_instrument_stats = create_epoch_wise_instrument_stats(scanner_bars)
-            previous_instruments = instruments
-
-        for entry_cfg in get_entry_config_iterator(config):
-            for exit_cfg in get_exit_config_iterator(config):
-                for sim_cfg in get_simulation_config_iterator(config):
-                    config_num += 1
-                    config_id = (
-                        f"{scanner_cfg['id']}_{entry_cfg['id']}_{exit_cfg['id']}_{sim_cfg['id']}"
-                    )
-
-                    df_config_orders = df_orders.filter(
-                        scanner_masks.get(scanner_cfg["id"], False),
-                        entry_masks.get(entry_cfg["id"], False),
-                        exit_masks.get(exit_cfg["id"], False),
-                    )
-
-                    # Rank/sort orders
-                    if len(df_config_orders) > 0:
-                        df_config_orders = sort_orders(
-                            df_config_orders, sim_cfg, scanner_bars, epoch_wise_instrument_stats
-                        )
-
-                    # Run simulator
-                    sim_start = time.time()
-                    day_wise_log, config_order_ids, snapshot, day_wise_positions, trade_log = simulator.process(
-                        context, df_config_orders, epoch_wise_instrument_stats,
-                        {}, sim_cfg, config_id
-                    )
-                    provenance.warn("liquidity_cap_skipped", len(snapshot.get("missing_avg_txn_events", ())))
-                    sim_elapsed = round(time.time() - sim_start, 2)
-
-                    # Build BacktestResult
-                    params = {"config_id": config_id}
-                    br = BacktestResult(strategy_type, params, "PORTFOLIO", exchange, start_margin,
-                                        slippage_bps=sweep.meta["slippage_bps"])
-                    if "execution_profile" in sweep.meta:
-                        br.strategy["execution_profile"] = sweep.meta["execution_profile"]
-
-                    # Anchor equity curve at simulation start so the first
-                    # period return captures inception-to-first-MTM-day.
-                    start_epoch = context["start_epoch"]
-                    if day_wise_log and day_wise_log[0]["log_date_epoch"] > start_epoch:
-                        br.add_equity_point(start_epoch, start_margin)
-
-                    for day in day_wise_log:
-                        br.add_equity_point(day["log_date_epoch"],
-                                            day["invested_value"] + day["margin_available"])
-
-                    if benchmark is not None and br.equity_curve:
-                        benchmark.attach(sweep, br)
-
-                    for t in trade_log:
-                        total_charges = t.get("entry_charges", 0) + t.get("sell_charges", 0)
-                        br.add_trade(t["entry_epoch"], t["exit_epoch"],
-                                     t["entry_price"], t["exit_price"],
-                                     t["quantity"], charges=total_charges,
-                                     slippage=t.get("slippage", 0),
-                                     symbol=t.get("instrument", ""),
-                                     exit_reason=t.get("exit_reason", ""),
-                                     fills=t.get("fills"))
-
-                    values = row_values(scanner_cfg, entry_cfg, exit_cfg, sim_cfg)
-                    sweep.add_config(params, br, provenance.json_copy(values))
-
-                    s = br.to_dict().get("summary", {})
-                    cagr_pct = (s.get("cagr") or 0) * 100
-                    max_dd_pct = (s.get("max_drawdown") or 0) * 100
-                    print(
-                        f"  config {config_num}/{total_configs}: {config_id} | "
-                        f"{len(df_config_orders)} orders, {len(day_wise_log)} days | "
-                        f"CAGR={cagr_pct:.1f}% MaxDD={max_dd_pct:.1f}% | {sim_elapsed}s"
-                    )
-
+    # Sweep order breaks ties in both the leaderboard and walk-forward selection.
+    for key in sorted(results):
+        combo, result = results[key]
+        sweep.add_config(result.strategy["params"], result, provenance.json_copy(row_values(*combo)))
     return sweep
+
+
+def _ranked_groups(context, bars, orders):
+    """Reuse tick ranks within one universe and lookback, and sorted orders across sizing choices."""
+    scanner_masks, entry_masks, exit_masks = config_masks(orders)
+    by_window = _simulation_groups(context)
+    for scanners in _scanner_groups(context):
+        scanner_bars = bars
+        if not fetch_matches_scanner(context):
+            scanner_bars = filter_instruments(bars, scanners[0]["instruments"])
+            # A scanner with no bars stays in cash on the sweep's calendar.
+            if scanner_bars.is_empty() or scanner_bars["date_epoch"].max() < context["start_epoch"]:
+                scanner_bars = bars
+        stats = create_epoch_wise_instrument_stats(scanner_bars)
+        for sorts in by_window.values():
+            rank_cache = {}
+            selections = product(scanners, get_entry_config_iterator(context), get_exit_config_iterator(context))
+            for scanner, entry, exit_cfg in selections:
+                selected = orders.filter(
+                    scanner_masks.get(scanner["id"], False),
+                    entry_masks.get(entry["id"], False),
+                    exit_masks.get(exit_cfg["id"], False),
+                )
+                for sims in sorts.values():
+                    ranked = selected
+                    if not selected.is_empty():
+                        ranked = sort_orders(selected, sims[0], scanner_bars, stats, rank_cache=rank_cache)
+                    prefix = f"{scanner['id']}_{entry['id']}_{exit_cfg['id']}"
+                    configs = [(f"{prefix}_{sim['id']}", (scanner, entry, exit_cfg, sim)) for sim in sims]
+                    yield stats, ranked, configs
+
+
+def _scanner_groups(context):
+    """The same universe can recur with its symbols listed in another order."""
+    groups = {}
+    for scanner in get_scanner_config_iterator(context):
+        universe = frozenset((inst["exchange"], frozenset(inst["symbols"] or ()))
+                             for inst in scanner["instruments"])
+        groups.setdefault(universe, []).append(scanner)
+    # The last scanner supplies the sweep's benchmark coverage.
+    return sorted(groups.values(), key=lambda group: group[-1]["id"])
+
+
+def _simulation_groups(context):
+    """Keep only one lookback's tick ranks in memory. Null placement affects the final sort only."""
+    by_window = {}
+    for sim in get_simulation_config_iterator(context):
+        window = sim["order_ranking_window_days"]
+        sorts = by_window.setdefault((type(window), window), {})
+        key = (sim["order_sorting_type"], sim["default_sorting_type"], sim["ranking_nulls_last"])
+        sorts.setdefault(key, []).append(sim)
+    return by_window
+
+
+def _build_result(sweep, context, config_id, outcome, benchmark):
+    """Apply warnings and benchmark coverage in the parent, including for worker results."""
+    provenance.warn("liquidity_cap_skipped", outcome.missing_liquidity)
+    meta = sweep.meta
+    start_margin = context["start_margin"]
+    br = BacktestResult(meta["strategy_name"], {"config_id": config_id}, "PORTFOLIO", meta["exchange"],
+                        start_margin, slippage_bps=meta["slippage_bps"])
+    if "execution_profile" in meta:
+        br.strategy["execution_profile"] = meta["execution_profile"]
+
+    # Anchor the first return at inception even when the first mark comes later.
+    start_epoch = context["start_epoch"]
+    if outcome.days and outcome.days[0]["log_date_epoch"] > start_epoch:
+        br.add_equity_point(start_epoch, start_margin)
+    for day in outcome.days:
+        br.add_equity_point(day["log_date_epoch"], day["invested_value"] + day["margin_available"])
+    if benchmark is not None and br.equity_curve:
+        benchmark.attach(sweep, br)
+
+    for t in outcome.trades:
+        total_charges = t.get("entry_charges", 0) + t.get("sell_charges", 0)
+        br.add_trade(t["entry_epoch"], t["exit_epoch"], t["entry_price"], t["exit_price"],
+                     t["quantity"], charges=total_charges, slippage=t.get("slippage", 0),
+                     symbol=t.get("instrument", ""), exit_reason=t.get("exit_reason", ""), fills=t.get("fills"))
+    return br

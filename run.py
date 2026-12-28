@@ -55,6 +55,20 @@ def list_strategies():
         print("No strategies found.")
 
 
+def _hosted_eod(config_path):
+    # Spawn reimports __main__. The hosted launcher calls main() unconditionally,
+    # so let workers import this guarded entry point during both EOD pools.
+    launcher = sys.modules["__main__"]
+    if not hasattr(launcher, "__file__") or launcher.__spec__ is not None:
+        return run_pipeline(config_path)
+    original = launcher.__file__
+    launcher.__file__ = __file__
+    try:
+        return run_pipeline(config_path)
+    finally:
+        launcher.__file__ = original
+
+
 def main():
     parser = argparse.ArgumentParser(description="Strategy Backtester")
     parser.add_argument("--strategy", type=str, help="Strategy name (from strategies/ directory)")
@@ -107,7 +121,7 @@ def main():
             from engine.python_pipeline import run_python_pipeline
             sweep = run_python_pipeline(config_path)
         else:
-            sweep = run_pipeline(config_path)
+            sweep = _hosted_eod(config_path) if is_hosted else run_pipeline(config_path)
     except (BrokenProcessPool, DataFetchError, SignalError) as e:
         if not is_hosted:
             raise

@@ -77,11 +77,19 @@ from engine.constants import SECONDS_IN_ONE_DAY
 from engine.utils import create_epoch_wise_instrument_stats
 
 
-def sort_orders(df_config_orders: pl.DataFrame, sim_config: dict, df_tick_data: pl.DataFrame, epoch_wise_instrument_stats=None) -> pl.DataFrame:
-    """Dispatch to the correct ranking function based on sim_config.
+def _tick_ranks(build, bars, window, cache):
+    """Only price ranks are shared. The caller scopes the cache to one universe and lookback."""
+    if cache is None:
+        return build(bars, window)
+    key = (build, type(window), window)
+    if key not in cache:
+        cache[key] = build(bars, window)
+    return cache[key]
 
-    Ported from simulate_step_loader.py lines 167-186.
-    """
+
+def sort_orders(df_config_orders: pl.DataFrame, sim_config: dict, df_tick_data: pl.DataFrame,
+                epoch_wise_instrument_stats=None, *, rank_cache=None) -> pl.DataFrame:
+    """Rank one order set, optionally reusing tick ranks for these same bars."""
     if df_config_orders.is_empty():
         return df_config_orders
 
@@ -98,11 +106,13 @@ def sort_orders(df_config_orders: pl.DataFrame, sim_config: dict, df_tick_data: 
 
     if order_sorting_type == "top_average_txn" or default_sorting_type == "top_average_txn":
         df_config_orders = sort_orders_by_highest_avg_txn(
-            df_config_orders, df_tick_data, order_ranking_window_days, nulls_last=nulls_last
+            df_config_orders, df_tick_data, order_ranking_window_days, nulls_last=nulls_last,
+            rank_cache=rank_cache,
         )
     elif order_sorting_type == "top_gainer" or default_sorting_type == "top_gainer":
         df_config_orders = sort_orders_by_highest_gainer(
-            df_config_orders, df_tick_data, order_ranking_window_days, nulls_last=nulls_last
+            df_config_orders, df_tick_data, order_ranking_window_days, nulls_last=nulls_last,
+            rank_cache=rank_cache,
         )
 
     # NOTE: this mirrors the original dispatcher exactly (simulate_step_loader.py
@@ -119,7 +129,8 @@ def sort_orders(df_config_orders: pl.DataFrame, sim_config: dict, df_tick_data: 
         )
     elif order_sorting_type == "top_dipper":
         df_config_orders = sort_orders_by_deepest_dip(
-            df_config_orders, df_tick_data, order_ranking_window_days, nulls_last=nulls_last
+            df_config_orders, df_tick_data, order_ranking_window_days, nulls_last=nulls_last,
+            rank_cache=rank_cache,
         )
 
     return df_config_orders
@@ -133,7 +144,9 @@ def _sort_ranked_orders(orders: pl.DataFrame, nulls_last: bool, rank_keys=("rank
     return orders.sort(keys, nulls_last=nulls_last)
 
 
-def sort_orders_by_highest_avg_txn(df_orders: pl.DataFrame, df_tick_data: pl.DataFrame, order_ranking_window_days: int, nulls_last: bool = True) -> pl.DataFrame:
+def sort_orders_by_highest_avg_txn(df_orders: pl.DataFrame, df_tick_data: pl.DataFrame,
+                                   order_ranking_window_days: int, nulls_last: bool = True,
+                                   *, rank_cache=None) -> pl.DataFrame:
     """Rank orders by rolling average transaction volume.
 
     Uses PREV-DAY (shifted by 1) volume and average_price, matching ATO's
@@ -144,6 +157,12 @@ def sort_orders_by_highest_avg_txn(df_orders: pl.DataFrame, df_tick_data: pl.Dat
     SAME-DAY for a universe filter / liquidity cap (different purpose, so
     different convention). See docs/archive/audit-2026-04/archive/audit-2026-04/AUDIT_FINDINGS.md entry P3.1.
     """
+    rank_df = _tick_ranks(_turnover_ranks, df_tick_data, order_ranking_window_days, rank_cache)
+    df_orders = df_orders.join(rank_df, on=["instrument", "entry_epoch"], how="inner")
+    return _sort_ranked_orders(df_orders, nulls_last)
+
+
+def _turnover_ranks(df_tick_data, order_ranking_window_days):
     df_tick_data = df_tick_data.with_columns(pl.col("instrument").cast(pl.Utf8))
     df_tick_data = df_tick_data.sort(["instrument", "date_epoch"])
 
@@ -166,17 +185,16 @@ def sort_orders_by_highest_avg_txn(df_orders: pl.DataFrame, df_tick_data: pl.Dat
         pl.col("avg_txn").rank(descending=True).over("date_epoch").alias("rank")
     )
 
-    rank_df = df_tick_data.select([
+    return df_tick_data.select([
         pl.col("date_epoch").alias("entry_epoch"),
         "instrument",
         "rank",
     ])
 
-    df_orders = df_orders.join(rank_df, on=["instrument", "entry_epoch"], how="inner")
-    return _sort_ranked_orders(df_orders, nulls_last)
 
-
-def sort_orders_by_highest_gainer(df_orders: pl.DataFrame, df_tick_data: pl.DataFrame, order_ranking_window_days: int, nulls_last: bool = True) -> pl.DataFrame:
+def sort_orders_by_highest_gainer(df_orders: pl.DataFrame, df_tick_data: pl.DataFrame,
+                                  order_ranking_window_days: int, nulls_last: bool = True,
+                                  *, rank_cache=None) -> pl.DataFrame:
     """Rank orders by n-day return percentage.
 
     Instruments with fewer bars than the window get NULL gain/rank.
@@ -184,6 +202,12 @@ def sort_orders_by_highest_gainer(df_orders: pl.DataFrame, df_tick_data: pl.Data
     nulls_last=False reproduces the pre-2026-10-09 regression, which sorted
     them FIRST and handed every young listing top slot priority.
     """
+    rank_df = _tick_ranks(_gainer_ranks, df_tick_data, order_ranking_window_days, rank_cache)
+    df_orders = df_orders.join(rank_df, on=["instrument", "entry_epoch"], how="inner")
+    return _sort_ranked_orders(df_orders, nulls_last)
+
+
+def _gainer_ranks(df_tick_data, order_ranking_window_days):
     df_tick_data = df_tick_data.with_columns(pl.col("instrument").cast(pl.Utf8))
     _df = df_tick_data.select(["date_epoch", "instrument", "close"])
     _df = _df.sort(["instrument", "date_epoch"])
@@ -201,14 +225,11 @@ def sort_orders_by_highest_gainer(df_orders: pl.DataFrame, df_tick_data: pl.Data
         pl.col("gain").rank(descending=True).over("date_epoch").alias("rank")
     )
 
-    rank_df = _df.select([
+    return _df.select([
         pl.col("date_epoch").alias("entry_epoch"),
         "instrument",
         "rank",
     ])
-
-    df_orders = df_orders.join(rank_df, on=["instrument", "entry_epoch"], how="inner")
-    return _sort_ranked_orders(df_orders, nulls_last)
 
 
 def calculate_daywise_instrument_score(df_orders: pl.DataFrame, instrument_day_wise_close: dict, window_size: int) -> pl.DataFrame:
@@ -296,7 +317,9 @@ def calculate_daywise_instrument_score(df_orders: pl.DataFrame, instrument_day_w
     return _sort_ranked_orders(df_score, nulls_last=True)
 
 
-def sort_orders_by_deepest_dip(df_orders: pl.DataFrame, df_tick_data: pl.DataFrame, order_ranking_window_days: int, nulls_last: bool = True) -> pl.DataFrame:
+def sort_orders_by_deepest_dip(df_orders: pl.DataFrame, df_tick_data: pl.DataFrame,
+                               order_ranking_window_days: int, nulls_last: bool = True,
+                               *, rank_cache=None) -> pl.DataFrame:
     """Rank orders by dip depth from rolling peak (deepest first).
 
     For dip-buy strategies, deepest dips = most mispriced = best entries.
@@ -316,6 +339,12 @@ def sort_orders_by_deepest_dip(df_orders: pl.DataFrame, df_tick_data: pl.DataFra
         return _sort_ranked_orders(df_orders, nulls_last)
 
     # Fallback: compute dip from tick data
+    rank_df = _tick_ranks(_dip_ranks, df_tick_data, order_ranking_window_days, rank_cache)
+    df_orders = df_orders.join(rank_df, on=["instrument", "entry_epoch"], how="left")
+    return _sort_ranked_orders(df_orders, nulls_last)
+
+
+def _dip_ranks(df_tick_data, order_ranking_window_days):
     df_tick_data = df_tick_data.with_columns(pl.col("instrument").cast(pl.Utf8))
     _df = df_tick_data.select(["date_epoch", "instrument", "close"]).sort(["instrument", "date_epoch"])
 
@@ -335,14 +364,11 @@ def sort_orders_by_deepest_dip(df_orders: pl.DataFrame, df_tick_data: pl.DataFra
         pl.col("dip_pct").rank(descending=True).over("date_epoch").alias("rank")
     )
 
-    rank_df = _df.select([
+    return _df.select([
         pl.col("date_epoch").alias("entry_epoch"),
         "instrument",
         "rank",
     ])
-
-    df_orders = df_orders.join(rank_df, on=["instrument", "entry_epoch"], how="left")
-    return _sort_ranked_orders(df_orders, nulls_last)
 
 
 def sort_orders_by_top_performer(df_orders: pl.DataFrame, instrument_day_wise_close: dict, order_ranking_window_days: int, nulls_last: bool = True) -> pl.DataFrame:
