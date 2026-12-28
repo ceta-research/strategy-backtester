@@ -441,30 +441,32 @@ def fill_at(epochs, closes, opens, j, keep_close_on=None):
 
 
 def hold_to_rebalance(epochs, closes, opens, first_idx, exit_date, entry_price, stop_loss_pct,
-                      *, return_at_close=False):
-    """(epoch, price) a position held from bar first_idx exits at: its stop, or the close of exit_date, the
-    next rebalance. A close at or below entry_price * (1 - stop_loss_pct) stops it when stop_loss_pct > 0,
-    filled through fill_at. A missing exit_date bar exits at the last close before it; (None, None) when
-    there is none.
+                      *, stop_on_entry=True, return_at_close=False):
+    """Exit at the stop or the last close from entry (first_idx) through the next rebalance.
 
-    When return_at_close is True, returns (epoch, price, exit_at_close).
+    With stop_on_entry=False the entry close can price the exit, but stops start on the next bar.
+    Return (epoch, price), or (None, None) if the holding has no close. With return_at_close=True
+    the third value says whether the exit filled at a close.
     """
     stop_price = entry_price * (1 - stop_loss_pct) if stop_loss_pct > 0 else 0
+    last_idx = None
     for j in range(first_idx, len(epochs)):
         if epochs[j] > exit_date:
             break
         c = closes[j]
         if c is None:
             continue
-        if stop_price > 0 and c <= stop_price:
+        if stop_price > 0 and c <= stop_price and (stop_on_entry or j > first_idx):
             ep, px, at_close = fill_at_with_close_flag(epochs, closes, opens, j, keep_close_on=exit_date)
             return (ep, px, at_close) if return_at_close else (ep, px)
+        last_idx = j
         if epochs[j] == exit_date:
-            return (exit_date, c, True) if return_at_close else (exit_date, c)
-    for j in range(len(epochs) - 1, -1, -1):
-        if epochs[j] <= exit_date and closes[j] is not None:
-            return (epochs[j], closes[j], True) if return_at_close else (epochs[j], closes[j])
-    return (None, None, False) if return_at_close else (None, None)
+            break
+    if last_idx is None:
+        warn("position_dropped")
+        return (None, None, False) if return_at_close else (None, None)
+    ep, px = epochs[last_idx], closes[last_idx]
+    return (ep, px, True) if return_at_close else (ep, px)
 
 
 def walk_forward_exit(

@@ -176,7 +176,6 @@ def test_a_rebalance_day_with_no_bar_exits_at_the_last_close_before_it():
 
 
 def test_the_walk_starts_where_the_caller_says():
-    # factor_composite starts on the entry bar, low_pe on the bar after it
     path = [85.0, 95.0, 96.0, 97.0]
     assert hold_to_rebalance([1, 2, 3, 4], path, [100.0, 86.0, 95.0, 96.0], 0, 4, 100.0, 0.1) == (2, 86.0)
     assert hold_to_rebalance([1, 2, 3, 4], path, [100.0, 86.0, 95.0, 96.0], 1, 4, 100.0, 0.1) == (4, 97.0)
@@ -190,6 +189,12 @@ def test_a_stop_before_a_missing_rebalance_bar_fills_at_the_next_bar_past_it():
 
 def test_no_close_by_the_rebalance_gives_none():
     assert hold_to_rebalance([1, 2], [None, None], None, 0, 5, 100.0, 0.1) == (None, None)
+
+
+def test_a_rebalance_cant_use_a_close_outside_the_holding_period():
+    args = ([1, 2, 3, 5], [100.0, None, None, 110.0], None, 1, 4, 100.0, 0)
+    assert hold_to_rebalance(*args) == (None, None)
+    assert hold_to_rebalance(*args, return_at_close=True) == (None, None, False)
 
 
 # --- each generator on synthetic bars ------------------------------------------------------------
