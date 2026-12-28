@@ -468,12 +468,27 @@ def test_measure_peak_exit_and_cpus(tmp_path):
 
 
 @pytest.mark.skipif(not LINUX, reason="reads /proc")
-def test_measure_counts_forked_workers():
-    code = (f"import os, time\nif os.fork() == 0:\n    {ALLOC.format(mib=200)}\n    time.sleep(1.5)\n    os._exit(0)\n"
-            f"{ALLOC.format(mib=200)}\ntime.sleep(1.5)\nos.wait()")
+@pytest.mark.parametrize("shared", [False, True], ids=["private", "shared"])
+def test_measure_counts_forked_workers(shared):
+    alloc = ALLOC.format(mib=200)
+    fork = "pid = os.fork()"
+    setup = [alloc, fork] if shared else [fork, alloc]
+    code = "\n".join([
+        "import os, time",
+        *setup,
+        "time.sleep(1.5)",
+        "if pid:",
+        "    _, status = os.wait()",
+        "    raise SystemExit(os.waitstatus_to_exitcode(status))",
+    ])
     m = measure.measure([sys.executable, "-c", code], timeout=60)
-    assert m["peak_pss_gib"] >= 0.38  # both processes, where ru_maxrss sees one
-    assert m["maxrss_gib"] < 0.3
+    assert m["exit"] == 0 and not m["timed_out"]
+    # ru_maxrss can include pytest's RSS at launch. Tree PSS should count the
+    # 200 MiB once if allocated before the fork and twice if allocated after.
+    if shared:
+        assert 0.19 <= m["peak_pss_gib"] < 0.3
+    else:
+        assert m["peak_pss_gib"] >= 0.38
 
 
 @pytest.mark.skipif(not LINUX, reason="reads /proc")
