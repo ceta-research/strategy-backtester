@@ -180,6 +180,7 @@ def test_daily_paper_proposal_and_ledger_match_an_independent_backtest(tmp_path,
     assert first["execution_profile"] == result["meta"]["execution_profile"]
     assert first["capital"] == cfg["static"]["start_margin"]
     assert first["signals_last_bar"] == ["HIGH", "NEXT"]
+    assert (first["data_last"], first["next_session"]) == ("2019-01-18", "2019-01-21")  # over a weekend
     proposal, = first["proposals"]
     assert proposal["symbol"] == "NEXT"
     assert proposal["estimated_fill"] == nxt["fills"]["entry"]
