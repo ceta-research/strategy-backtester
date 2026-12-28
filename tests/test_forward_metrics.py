@@ -1,6 +1,7 @@
 """Portfolio turnover and the six metrics shared by forward records and backtests."""
 
 import json
+import math
 
 import pytest
 
@@ -94,6 +95,36 @@ def test_two_points_and_an_open_position():
     assert got["turnover"] == pytest.approx(50 / 95)
 
 
+def test_null_fill_legs_fall_back_to_trade_prices_independently():
+    trades = [
+        dict(entry_price=10, exit_price=12, quantity=2, net_pnl=2,
+             fills={"entry": None, "exit": {"price": 11}}),
+        dict(entry_price=20, exit_price=None, quantity=3, net_pnl=None,
+             fills={"entry": {"price": 21}, "exit": None}),
+    ]
+    got = metrics.compute_forward_metrics(curve(100, 100), trades)
+    assert got["turnover"] == pytest.approx((2 * (10 + 11) + 3 * 21) / 100)
+    assert got["win_rate"] == 1
+
+
+def test_null_and_omitted_charges_default_to_zero():
+    buy = fill("BUY", 1, 10, charges=None)
+    sell = fill("SELL", 1, 11)
+    del sell["charges"]
+    got = metrics.compute_forward_metrics(curve(100, 101), [buy, sell])
+    assert got["win_rate"] == 1
+    assert got["turnover"] == pytest.approx(21 / 100.5)
+
+
+@pytest.mark.parametrize("price, charges", [
+    (None, 0), (True, 0), ("10", 0), (-1, 0), (math.inf, 0), (math.nan, 0),
+    (10, False), (10, "1"), (10, math.inf), (10, math.nan),
+])
+def test_invalid_fill_price_or_charges_raise_value_error(price, charges):
+    with pytest.raises(ValueError):
+        metrics.compute_forward_metrics(curve(100, 101), [fill("BUY", 1, price, charges)])
+
+
 def test_partial_sale_across_lots_allocates_both_fees_and_leaves_the_remainder_open():
     # Four shares from the first lot earn 4 after fees. The next two break even.
     fills = [fill("BUY", 4, 10, 4), fill("BUY", 6, 11, 6), fill("SELL", 6, 13, 6)]
@@ -122,6 +153,24 @@ def test_an_unrepresentable_annual_return_only_loses_sharpe():
     assert got["annualized_volatility"] > 0
     assert got["total_return"] == pytest.approx(0.01)
     assert got["max_drawdown"] == pytest.approx(-1 / 102)
+
+
+def test_finite_annual_return_can_overflow_sharpe():
+    equity = EquityCurve([0, 60, 120], [100, 100.2, 100.27], Frequency.INTRADAY_1MIN)
+    assert math.isfinite(metrics.compute_metrics_from_curve(equity)["portfolio"]["cagr"])
+    got = metrics.compute_forward_metrics(equity, [])
+    assert 0 < got["annualized_volatility"] < 1
+    assert got["sharpe_ratio"] is None
+    json.dumps(got, allow_nan=False)
+
+
+def test_overflowing_sortino_and_calmar_leave_finite_sharpe_intact():
+    equity = EquityCurve([0, 60, 120], [100, 100.28, 100.27], Frequency.INTRADAY_1MIN)
+    got = metrics.compute_metrics_from_curve(equity)["portfolio"]
+    assert math.isfinite(got["sharpe_ratio"])
+    assert got["max_drawdown"] < 0
+    assert got["sortino_ratio"] is got["calmar_ratio"] is None
+    json.dumps(got, allow_nan=False)
 
 
 @pytest.mark.parametrize("profile", ["delivery_v1", "stress_v1"])

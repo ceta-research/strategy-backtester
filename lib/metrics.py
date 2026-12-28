@@ -239,6 +239,14 @@ def _compute_series_metrics(returns, ppy, risk_free_rate):
     return _compute_series_metrics_with_cagr(returns, ppy, risk_free_rate, cagr, total_return)
 
 
+def _finite_ratio(numerator, denominator):
+    """A finite annual return can still overflow when divided by a small risk measure."""
+    if numerator is None or denominator <= 0:
+        return None
+    ratio = numerator / denominator
+    return ratio if math.isfinite(ratio) else None
+
+
 def _compute_series_metrics_with_cagr(returns, ppy, risk_free_rate, cagr, total_return):
     """Compute all series metrics given an externally-supplied CAGR.
 
@@ -329,9 +337,10 @@ def _compute_series_metrics_with_cagr(returns, ppy, risk_free_rate, cagr, total_
     #               and regression snapshots.
     # sharpe_ratio_arithmetic: (ann. arithmetic excess) / vol — matches
     #                          QuantStats / textbooks for external comparison.
-    sharpe = (cagr - risk_free_rate) / vol if (vol > 0 and cagr is not None) else None
+    excess_cagr = cagr - risk_free_rate if cagr is not None else None
+    sharpe = _finite_ratio(excess_cagr, vol)
     ann_arith_mean = mean_r * ppy
-    sharpe_arithmetic = (ann_arith_mean - risk_free_rate) / vol if vol > 0 else None
+    sharpe_arithmetic = _finite_ratio(ann_arith_mean - risk_free_rate, vol)
 
     # Sortino ratio (downside deviation)
     # Denominator uses (n - 1) to match `variance` above — both are sample
@@ -347,10 +356,10 @@ def _compute_series_metrics_with_cagr(returns, ppy, risk_free_rate, cagr, total_
             downside_sq.append(0.0)
     downside_var = sum(downside_sq) / (n - 1) if n > 1 else 0
     downside_dev = math.sqrt(downside_var) * math.sqrt(ppy)
-    sortino = (cagr - risk_free_rate) / downside_dev if (downside_dev > 0 and cagr is not None) else None
+    sortino = _finite_ratio(excess_cagr, downside_dev)
 
     # Calmar ratio (None when MDD is zero or CAGR is not defined)
-    calmar = cagr / abs(max_dd) if (max_dd != 0 and cagr is not None) else None
+    calmar = _finite_ratio(cagr, abs(max_dd))
 
     # VaR 95% via lower-quantile convention (observation at sorted
     # position ceil(n*0.05)-1). Differs from numpy.percentile's default

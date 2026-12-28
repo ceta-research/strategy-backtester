@@ -33,8 +33,8 @@ class TradeOutcomes:
 def _traded_value(trade):
     # Several trades can share an order's fill. Only the matched shares belong to this row.
     fills = trade.get("fills") or {}
-    entry = fills.get("entry", {}).get("price", trade["entry_price"])
-    exit_price = fills.get("exit", {}).get("price", trade["exit_price"])
+    entry = (fills.get("entry") or {}).get("price", trade["entry_price"])
+    exit_price = (fills.get("exit") or {}).get("price", trade["exit_price"])
     return trade["quantity"] * (entry if exit_price is None else entry + exit_price)
 
 
@@ -83,11 +83,15 @@ def trades_from_fills(fills):
             continue
 
         side, quantity = fill["side"], fill["quantity"]
-        price, charges = fill["price"], fill.get("charges", 0)
+        price, charges = fill["price"], fill.get("charges")
+        if charges is None:
+            charges = 0
         if side not in ("BUY", "SELL") or type(quantity) is not int or quantity < 0:
             raise ValueError("a fill needs a BUY or SELL side and a non-negative whole quantity")
-        if not isfinite(price) or price < 0 or not isfinite(charges):
-            raise ValueError("a fill needs a finite non-negative price and finite charges")
+        if type(price) not in (int, float) or not isfinite(price) or price < 0:
+            raise ValueError("a fill needs a finite non-negative price")
+        if type(charges) not in (int, float) or not isfinite(charges):
+            raise ValueError("fill charges must be finite numbers")
         lots = positions[fill["symbol"]]
         remaining = quantity
         if lots and lots[0].side != side:
