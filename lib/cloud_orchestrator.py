@@ -60,6 +60,7 @@ EOD_ENGINE_FILES = [
 INTRADAY_ENGINE_FILES = [
     "engine/__init__.py",
     "engine/intraday_pipeline.py",
+    "engine/errors.py",
     "engine/intraday_sql_builder.py",
     "engine/intraday_simulator_v2.py",
     "engine/charges.py",

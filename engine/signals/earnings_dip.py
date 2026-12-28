@@ -30,6 +30,7 @@ from engine.config_loader import (
     get_entry_config_iterator,
     get_exit_config_iterator,
 )
+from engine.errors import reading
 from engine.signals.base import (
     exit_fill_param, fill_opens, exit_bars,
     register_strategy, add_next_day_values, run_scanner, walk_forward_exit, finalize_orders,
@@ -39,6 +40,7 @@ from engine.signals.base import (
 TRADING_DAYS_PER_YEAR = 252
 
 
+@reading("the earnings query")
 def _fetch_earnings_surprises(exchanges, start_epoch, end_epoch):
     """Fetch deduplicated earnings surprises from fmp.earnings_surprises.
 
@@ -127,14 +129,10 @@ def _fetch_earnings_surprises(exchanges, start_epoch, end_epoch):
     """
 
     print("  Fetching earnings surprises...")
-    try:
-        results = cr.query(
-            sql, timeout=600, limit=10000000, verbose=False,
-            memory_mb=16384, threads=6,
-        )
-    except Exception as e:
-        print(f"  WARNING: Could not fetch earnings: {e}")
-        return {}
+    results = cr.query(
+        sql, timeout=600, limit=10000000, verbose=False,
+        memory_mb=16384, threads=6,
+    )
 
     if not results:
         print("  WARNING: No earnings data fetched")

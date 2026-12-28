@@ -2,7 +2,12 @@
 
 from contextlib import contextmanager
 
-from polars.exceptions import PanicException
+try:
+    from polars.exceptions import PanicException
+except ImportError:  # Intraday cloud sweeps read JSON and don't install Polars.
+    _READ_ERRORS = (Exception,)
+else:
+    _READ_ERRORS = (Exception, PanicException)
 
 
 class DataFetchError(RuntimeError):
@@ -16,6 +21,6 @@ def reading(what):
         yield
     except DataFetchError:
         raise
-    except (Exception, PanicException) as e:
+    except _READ_ERRORS as e:
         first_line = (str(e).splitlines() or [""])[0][:120]
         raise DataFetchError(f"{what} failed ({type(e).__name__}: {first_line})") from e

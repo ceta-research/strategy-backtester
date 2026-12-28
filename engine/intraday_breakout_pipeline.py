@@ -31,6 +31,7 @@ sys.path.insert(0, PROJECT_ROOT)
 
 from engine.calendar import try_get_calendar
 from engine.charges import intraday_round_trip_charges
+from engine.errors import DataFetchError, reading
 from engine.internal_regime import compute_internal_regime_epochs_hysteresis, compute_internal_regime_epochs
 from lib import provenance
 from lib.backtest_result import BacktestResult, SweepResult
@@ -129,14 +130,10 @@ def fetch_minute_bars(client: CetaResearch, symbols: list[str],
       AND EXTRACT(HOUR FROM date) < {close_hour}
     ORDER BY symbol, date
     """
-    try:
+    with reading(f"the minute query for {date_str}"):
         rows = client.query(sql, memory_mb=4096, threads=4, timeout=120,
                             format="parquet")
-        df = pl.DataFrame(rows) if isinstance(rows, list) else rows
-        return df
-    except Exception as e:
-        print(f"    Minute fetch failed for {date_str}: {e}")
-        return pl.DataFrame()
+        return pl.DataFrame(rows) if isinstance(rows, list) else rows
 
 
 def fetch_minute_bars_batch(client: CetaResearch,
@@ -187,7 +184,7 @@ def fetch_minute_bars_batch(client: CetaResearch,
     ORDER BY symbol, dateEpoch
     """
     print(f"    Fetching minute bars: {len(all_symbols)} symbols, {month_start} to {month_end}")
-    try:
+    with reading(f"the minute query for {month_start} to {month_end}"):
         rows = client.query(sql, memory_mb=8192, threads=6, timeout=300,
                             format="parquet")
         if isinstance(rows, bytes):
@@ -207,9 +204,6 @@ def fetch_minute_bars_batch(client: CetaResearch,
                 result[str(date_val)] = day_df
 
         return result
-    except Exception as e:
-        print(f"    Minute batch fetch failed: {e}")
-        return {}
 
 
 # ── Universe selection ───────────────────────────────────────────────────
@@ -614,9 +608,12 @@ def run_intraday_breakout_pipeline(config_path: str) -> SweepResult:
             fetch_end = max(month_end, max(d for _, d in exec_plan))
 
             # Phase 3: Fetch minute data for eligible stocks
-            minute_data = fetch_minute_bars_batch(
-                client, signals, month_start, fetch_end, exchange=exchange
-            )
+            try:
+                minute_data = fetch_minute_bars_batch(
+                    client, signals, month_start, fetch_end, exchange=exchange
+                )
+            except DataFetchError as e:
+                return sweep.stop(str(e), "DataFetchError")
 
             # Phase 4: Simulate each day
             month_trades = 0
@@ -787,7 +784,7 @@ if __name__ == "__main__":
 
     sweep = run_intraday_breakout_pipeline(config_path)
 
-    if output_path:
+    if output_path and sweep.configs:
         os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
         sweep.save(output_path)
         print(f"  Saved {output_path}")

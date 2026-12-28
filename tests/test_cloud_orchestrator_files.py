@@ -2,8 +2,10 @@
 
 import ast
 import os
+import subprocess
 import sys
 import unittest
+from textwrap import dedent
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -31,6 +33,23 @@ def _imported_modules(path):
 
 
 class TestDiscoverFiles(unittest.TestCase):
+
+    def test_intraday_cloud_imports_without_polars(self):
+        # cloud_sweep.py installs only requests and PyYAML.
+        check = dedent("""
+            import sys
+            from unittest import TestCase
+
+            sys.modules["polars"] = None
+            from engine.errors import DataFetchError, reading
+            import engine.intraday_pipeline
+            import scripts.cloud_main
+
+            with TestCase().assertRaisesRegex(DataFetchError, "signal query failed .*TimeoutError"):
+                with reading("signal query"):
+                    raise TimeoutError("timed out")
+        """)
+        subprocess.run([sys.executable, "-c", check], cwd=ROOT, check=True)
 
     def test_standalone_scripts_can_import_implementation_shortfall(self):
         files = CloudOrchestrator(cr=None).discover_files("all")

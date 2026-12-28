@@ -25,6 +25,8 @@ def main():
     start = time.time()
 
     sweep = run_intraday_pipeline(config_path)
+    if sweep.data_fetch_failed:
+        sys.exit(1)
 
     elapsed = round(time.time() - start, 1)
     print(f"\nSweep complete: {len(sweep.configs)} configs in {elapsed}s")

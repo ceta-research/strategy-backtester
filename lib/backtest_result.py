@@ -554,16 +554,23 @@ class SweepResult:
         }
         self.configs = []  # [(params_dict, BacktestResult)]
         self.no_result_kind = "NoResultError"
-        self.no_result_reason = None  # set when the pipeline stops before any config runs
+        self.no_result_reason = None  # set when the pipeline stops without a result
         self.provenance = None  # a lib.provenance.Run, written as "provenance" when set
         self.param_values = {}  # config_id -> each sweep section's values, written beside params
 
     def stop(self, reason, kind="NoResultError"):
         """End the run with no configs, saying why. A hosted run's last stderr line opens with kind."""
         print(f"No result: {reason}. Aborting.")
+        # A later read can fail after earlier configs have finished.
+        self.configs.clear()
+        self.param_values.clear()
         self.no_result_kind = kind
         self.no_result_reason = reason
         return self
+
+    @property
+    def data_fetch_failed(self):
+        return self.no_result_kind == "DataFetchError"
 
     def record_profile(self, profile):
         """Note a run's slippage, and its engine.execution profile when that has a name. The default rate stays 5, not 5.0."""
@@ -634,12 +641,16 @@ class SweepResult:
     def save(self, path="result.json", top_n=20, sort_by="calmar_ratio", catalog=True):
         """Save consolidated sweep result.
 
+        A sweep stopped by a data fetch failure raises ValueError before any write.
+
         Args:
             path: Output file path. Missing parent directories are created.
             top_n: Number of configs to include full detail for.
             sort_by: Metric key to sort configs by (descending).
             catalog: Also append the top summaries to results/catalog.jsonl in the repo.
         """
+        if self.data_fetch_failed:
+            raise ValueError(f"Can't save a sweep because {self.no_result_reason}")
         output = self._to_dict(top_n, sort_by)
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         with open(path, "w") as f:

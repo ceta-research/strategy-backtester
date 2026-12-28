@@ -15,6 +15,7 @@ import time
 import polars as pl
 
 from engine.config_loader import get_entry_config_iterator, get_exit_config_iterator
+from engine.errors import reading
 from engine.signals.base import (
     register_strategy, add_next_day_values, compute_rsi, build_regime_filter, run_scanner,
     exit_fill_param, fill_opens, exit_bars, finalize_orders, walk_forward_exit,
@@ -23,30 +24,27 @@ from engine.signals.base import (
 TRADING_DAYS_PER_YEAR = 252
 
 
+@reading("the sector query")
 def _fetch_sector_map():
     """Fetch symbol -> sector mapping from FMP profile for NSE stocks."""
     from lib.cr_client import CetaResearch
     cr = CetaResearch()
-    try:
-        results = cr.query(
-            "SELECT symbol, sector FROM fmp.profile WHERE symbol LIKE '%.NS'",
-            timeout=60, limit=100000, verbose=False, format="json"
-        )
-        if not results:
-            return {}
-        sector_map = {}
-        for row in results:
-            fmp_sym = row.get("symbol", "")
-            sector = row.get("sector") or "Unknown"
-            if fmp_sym.endswith(".NS"):
-                bare = fmp_sym[:-3]
-                sector_map[bare] = sector
-        print(f"  Sector data: {len(sector_map)} stocks, "
-              f"{len(set(sector_map.values()))} sectors")
-        return sector_map
-    except Exception as e:
-        print(f"  Warning: could not fetch sector data: {e}")
+    results = cr.query(
+        "SELECT symbol, sector FROM fmp.profile WHERE symbol LIKE '%.NS'",
+        timeout=60, limit=100000, verbose=False, format="json"
+    )
+    if not results:
         return {}
+    sector_map = {}
+    for row in results:
+        fmp_sym = row.get("symbol", "")
+        sector = row.get("sector") or "Unknown"
+        if fmp_sym.endswith(".NS"):
+            bare = fmp_sym[:-3]
+            sector_map[bare] = sector
+    print(f"  Sector data: {len(sector_map)} stocks, "
+          f"{len(set(sector_map.values()))} sectors")
+    return sector_map
 
 
 class QualityDipBuySignalGenerator:
