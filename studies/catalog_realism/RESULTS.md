@@ -13,7 +13,7 @@ Two engine champions outside the catalog have their own section: [Two engine cha
 - **Configs.** Each default is what the platform's form sends (`scripts/benchmark/configs/`).
 - **Data.** `nse_charting`, NSE, end 2026-03-19, read once on 2026-12-03 into a snapshot that every arm replays.
 - **Environment.** Python 3.13.12, polars 1.37.1, pandas 3.1.2, numpy 2.5.5, pyarrow 26.0.1.
-- **Runs.** 88 for the seven defaults, one per arm and strategy, plus one read of the split calendar. Full tables with each run's checks are in [TABLES.md](TABLES.md); arm definitions are in `arms.py`.
+- **Runs.** The original study covered the seven defaults in 88 runs and read the split calendar once. The later `eod_technical` WMIN replay also passed the slippage check, separately from the nine runs counted in [TABLES.md](TABLES.md). See `arms.py` for the arm definitions.
 
 **Checks that held on every run of the seven defaults:**
 - Each baseline equals an earlier run of the same engine and defaults inside the platform's backtest image, trade for trade.
@@ -58,6 +58,7 @@ quality_dip_tiered and trending_value move 2 to 3 pp of CAGR when the start move
 - **The raw-era warm-up arm can't test this.** It runs the 2011 window's dates on a fetch reaching back into the raw era. Every look-back at that start already falls after 2011, so it equals the 2011 window for five strategies; factor_composite's differs by 0.34 pp.
 - **The 2011 window itself costs years.** The starts move to 2012-05 (eod_*), 2012-08 (momentum_cascade), 2012-12 (factor_composite), 2013-03 (trending_value) and 2015-02 (quality_dip_tiered).
   - Trimming the prefetch to what the signals read (`arms.WARMUP`) gives back 2011-08 to 2013-02.
+  - For `eod_technical`, the scanner fills every calendar day before measuring the 360-day gain. The 30 trading rows for ranking fit inside that window. With the study's 30-day margin, WMIN replays W's 2011-01-01 fetch with 390 days of prefetch and starts on 2012-01-26, 110 days earlier than W. Its first trade opened on 2012-02-01.
   - The window's numbers differ from the baseline's mostly through the years and the starting portfolio.
 
 **Fundamentals lag.**
@@ -123,6 +124,7 @@ quality_dip_tiered and trending_value move 2 to 3 pp of CAGR when the start move
 
 ## Rerun
 - **The engine has moved.** Since 2026-12 its defaults are what arms N, NX and A turn on (next-open fills, exits first, a 120-day lag), and its catalog defaults fetch from 2011. To repeat these tables, check out `8338623`; on later engines `run_arm.py` refuses those arms ([CLAUDE.md](CLAUDE.md)).
+  - To reproduce the later `eod_technical` WMIN row, bring its `WARMUP` entry in `arms.py` into that checkout and run `eod_technical WMIN` with `--replay-only` against W's cache.
 - **Commands** are in [CLAUDE.md](CLAUDE.md). Run the baselines, the 2011 windows and one R cold, and replay the rest with `--replay-only`. Every R and RX run replays that R's full-table read and its split calendar.
 - **Order.** Each next-open and lag run compares its orders with the baseline's (`--compare-orders`), so the baseline runs first.
 - **The champions alone.** Some of their runs lean on the seven's:

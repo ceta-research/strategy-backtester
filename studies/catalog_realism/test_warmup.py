@@ -1,9 +1,24 @@
-"""enhanced_breakout's warm-up, read off the engine: no entry before its quality screen has 756 rows of history."""
+"""Check the study's warm-up windows against the engine on synthetic bars."""
 import polars as pl
 
 import arms
 import harness
+from engine import scanner
+from engine.config_loader import build_config
 from tests import synth
+
+
+def test_eod_technical_gain_counts_calendar_days_even_when_bars_are_missing():
+    cfg = arms.base("eod_technical")
+    rows, days = arms.WARMUP["eod_technical"]
+    assert rows == cfg["simulation"]["order_ranking_window_days"][0] == 30
+    assert days == cfg["scanner"]["n_day_gain_threshold"][0]["n"] == 360
+
+    # Only three real bars. The gain first exists on the 360th calendar day.
+    bars = synth.bars(n_days=days).filter(
+        (pl.col("symbol") == "S0") & pl.col("date_epoch").is_in([synth.day(i) for i in (0, 358, 359)]))
+    scanned = scanner.process(build_config(cfg), bars)
+    assert scanned["scanner_config_ids"].is_not_null().to_list() == [False, False, True]
 
 
 def test_first_entry_waits_for_the_quality_screens_756_rows(tmp_path):

@@ -62,10 +62,10 @@ NEXT_OPEN = {c for c in CASES if "exit_fill" in get_signal_generator(strategy_ty
 
 # The longest look-back each case's signals, scanner and ranking read, as (trading rows, calendar days).
 # W-min fetches from 2011 with only that much warm-up; W fetches from 2011 with at least that much.
-# eod_technical is absent: its scanner's 360-row n-day gain (engine/scanner.py) needs more than the form's
-# 500-day prefetch already gives.
 WARMUP = {
     "eod_breakout": (180, 0),        # simulation.order_ranking_window_days: a row shift (engine/ranking.py)
+    # scanner.process fills every calendar day before the 360-day gain shift. Ranking uses 30 trading rows.
+    "eod_technical": (30, 360),
     "factor_composite": (126, 350),  # momentum_lookback_days in calendar days; vol_lookback_days in rows
     "momentum_cascade": (360, 0),    # order_ranking_window_days
     "quality_dip_tiered": (504, 0),  # two positive years of 252 rows each (signals/quality_dip_tiered.py)
