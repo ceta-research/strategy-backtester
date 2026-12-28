@@ -13,6 +13,7 @@ Based on O'Shaughnessy "What Works on Wall Street" (Trending Value).
 """
 
 import time
+from bisect import bisect_right
 from datetime import datetime, timezone
 
 import polars as pl
@@ -395,7 +396,7 @@ class TrendingValueSignalGenerator:
                     for inst in rebalance_exits:
                         pos = held.pop(inst)
                         # Exit at close on rebalance day
-                        exit_px = _get_close(inst_daily, inst, reb_epoch)
+                        exit_px = _get_close(inst_daily, inst, reb_epoch, since=pos["entry_epoch"])
                         if exit_px is None:
                             warn("position_dropped")
                             continue
@@ -446,7 +447,7 @@ class TrendingValueSignalGenerator:
                     exit_at_close = True
 
                     for j, ep in enumerate(daily["epochs"]):
-                        if ep <= last_reb:
+                        if ep <= last_reb or ep < pos["entry_epoch"]:
                             continue
                         if ep > end_epoch:
                             break
@@ -471,13 +472,10 @@ class TrendingValueSignalGenerator:
                         exit_at_close = True
 
                     if exit_ep is None or exit_px is None:
-                        # Use last available price
-                        for j in range(len(daily["epochs"]) - 1, -1, -1):
-                            if daily["closes"][j] is not None:
-                                exit_ep = daily["epochs"][j]
-                                exit_px = daily["closes"][j]
-                                exit_at_close = True
-                                break
+                        exit_ep, exit_px = _last_close(daily, end_epoch, since=pos["entry_epoch"])
+                        if exit_px is None:
+                            warn("position_dropped")
+                            continue
 
                     if exit_ep and exit_px:
                         scanner_ids = scanner_ids_by_epoch[pos["reb_epoch"]].get(inst) or "0"
@@ -543,8 +541,8 @@ def _get_open(inst_daily: dict, inst: str, epoch: int) -> float | None:
         return None
 
 
-def _get_close(inst_daily: dict, inst: str, epoch: int) -> float | None:
-    """Look up close price for an instrument at a specific epoch."""
+def _get_close(inst_daily: dict, inst: str, epoch: int, *, since=None) -> float | None:
+    """Use an earlier close only when the entire bar is missing."""
     daily = inst_daily.get(inst)
     if not daily:
         return None
@@ -552,11 +550,18 @@ def _get_close(inst_daily: dict, inst: str, epoch: int) -> float | None:
         idx = epoch_index(daily["epochs"], epoch)
         return daily["closes"][idx]
     except ValueError:
-        # Find closest earlier date
-        for j in range(len(daily["epochs"]) - 1, -1, -1):
-            if daily["epochs"][j] <= epoch and daily["closes"][j] is not None:
-                return daily["closes"][j]
-        return None
+        return _last_close(daily, epoch, since=since)[1]
+
+
+def _last_close(daily, end_epoch, *, since):
+    """Last close through end_epoch, bounded by the entry date for exits."""
+    epochs = daily["epochs"]
+    for j in range(bisect_right(epochs, end_epoch) - 1, -1, -1):
+        if since is not None and epochs[j] < since:
+            break
+        if daily["closes"][j] is not None:
+            return epochs[j], daily["closes"][j]
+    return None, None
 
 
 register_strategy("trending_value", TrendingValueSignalGenerator)

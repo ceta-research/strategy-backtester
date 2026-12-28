@@ -276,8 +276,8 @@ class LowPeSignalGenerator:
                             continue
 
                         actual_exit_epoch, actual_exit_price, exit_at_close = hold_to_rebalance(
-                            epochs, closes, fill_opens(exit_config, opens), entry_idx + 1, exit_date,
-                            entry_price, stop_loss_pct, return_at_close=True)
+                            epochs, closes, fill_opens(exit_config, opens), entry_idx, exit_date,
+                            entry_price, stop_loss_pct, stop_on_entry=False, return_at_close=True)
                         if actual_exit_price is None:
                             continue
 

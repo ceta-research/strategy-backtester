@@ -4,6 +4,7 @@ import json
 
 import polars as pl
 import pytest
+from polars.testing import assert_frame_equal
 
 from engine import benchmark as B
 from engine import pipeline
@@ -307,6 +308,64 @@ def test_eod_technical_counts_each_entry_and_exit_config_it_loses(copies, monkey
 def test_trending_value_counts_a_holding_it_sells_on_a_day_with_no_close(monkeypatch):
     _, said = generate("trending_value", without_close(synth.bars(), [547], ["S6"]), monkeypatch)  # 1 Jul 2020
     assert said == {"position_dropped": 1}
+
+
+@pytest.mark.parametrize("strategy,entry_day,exit_config", [
+    ("low_pe", 548, {"stop_loss_pct": [0.0, 0.1]}),
+    ("factor_composite", 671, {"stop_loss_pct": [0.0, 0.3]}),
+    # Keep the holding through the final rebalance so the end-of-run exit has to price it.
+    ("trending_value", 366, {"min_hold_days": [365, 730]}),
+])
+def test_only_positions_with_no_close_since_entry_are_dropped(strategy, entry_day, exit_config, monkeypatch):
+    # A 20% drop would trigger low_pe's 10% stop if it checked the entry bar.
+    bars = synth.bars({("S6", entry_day): 0.8})
+    whole, said = generate(strategy, bars, monkeypatch, exit=exit_config)
+    position = (pl.col("instrument") == "NSE:S6") & (pl.col("entry_epoch") == day(entry_day))
+    assert said == {} and whole.filter(position).height == 2
+
+    # An entry-day close still counts, even when stops start the following day.
+    last = without_close(bars, range(entry_day + 1, N_DAYS), ["S6"])
+    kept, said = generate(strategy, last, monkeypatch, exit=exit_config)
+    exits = kept.filter(position).select("exit_epoch", "exit_price", "exit_at_close")
+    assert exits.rows() == [(day(entry_day), synth.at(bars, "S6", entry_day, "close"), True)] * 2
+    assert said == {}
+
+    left, lost = generate(strategy, without_close(last, [entry_day], ["S6"]), monkeypatch, exit=exit_config)
+    assert (left["exit_epoch"] >= left["entry_epoch"]).all()
+    assert_frame_equal(left, whole.filter(~position), check_row_order=False, check_exact=True)
+    assert lost == {"position_dropped": 2}
+
+
+def test_trending_value_cant_price_a_missing_rebalance_bar_from_before_entry(monkeypatch):
+    bars = synth.bars().filter(~((pl.col("symbol") == "S6") & (pl.col("date_epoch") == day(456))))
+    position = (pl.col("instrument") == "NSE:S6") & (pl.col("entry_epoch") == day(366))
+    last = without_close(bars, range(367, 456), ["S6"])
+    kept, said = generate("trending_value", last, monkeypatch)
+    exits = kept.filter(position).select("exit_epoch", "exit_price")
+    assert exits.rows() == [(day(456), synth.at(bars, "S6", 366, "close"))]
+    assert said == {}
+
+    orders, said = generate("trending_value", without_close(last, [366], ["S6"]), monkeypatch)
+    assert orders.filter(position).is_empty()
+    assert said == {"position_dropped": 1}
+
+
+def test_trending_value_ignores_a_partial_bar_before_the_final_entry(monkeypatch):
+    # S6 stops out at the last rebalance (day 639). Missing opens delay re-entry
+    # until day 641, but the daily price history still has day 640's close.
+    bars = synth.bars({("S6", 639): 0.7}).with_columns(
+        pl.when(pl.col("date_epoch") == day(640)).then(None).otherwise(pl.col("open")).alias("open")
+    )
+    exit_config = {"min_hold_days": [30, 60]}
+    whole, said = generate("trending_value", bars, monkeypatch, exit=exit_config)
+    position = (pl.col("instrument") == "NSE:S6") & (pl.col("entry_epoch") == day(641))
+    assert said == {} and whole.filter(position).height == 2
+
+    missing = without_close(bars, range(641, N_DAYS), ["S6"])
+    left, lost = generate("trending_value", missing, monkeypatch, exit=exit_config)
+    assert left.filter(position).is_empty()
+    assert_frame_equal(left, whole.filter(~position), check_row_order=False, check_exact=True)
+    assert lost == {"position_dropped": 2}
 
 
 # --- the simulation and the benchmark ------------------------------------------------------------
