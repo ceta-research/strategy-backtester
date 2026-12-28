@@ -1,8 +1,17 @@
 """Point-in-time inputs and long-only target weights for authored strategies."""
 
 import math
-from collections.abc import Collection
-from dataclasses import dataclass
+from collections import defaultdict
+from collections.abc import Collection, Iterable
+from dataclasses import dataclass, field
+from typing import NamedTuple
+
+MAX_HISTORY = 64  # 63 close-to-close returns, about one trading quarter
+
+
+class HistoryPoint(NamedTuple):
+    available_epoch: int
+    value: float
 
 
 @dataclass(frozen=True)
@@ -10,6 +19,14 @@ class Observation:
     instrument: str
     available_epoch: int
     value: float
+    # Existing signals compare observations by instrument and latest reading.
+    history: tuple[HistoryPoint, ...] = field(default=(), compare=False, repr=False)
+
+    @classmethod
+    def from_history(cls, instrument: str, points: Iterable[HistoryPoint]) -> "Observation":
+        history = tuple(points)
+        latest = history[-1]
+        return cls(instrument, latest.available_epoch, latest.value, history)
 
 
 @dataclass(frozen=True)
@@ -29,14 +46,13 @@ def is_finite_number(value) -> bool:
 
 
 def build_snapshot(data: dict) -> AsOfInputs:
-    """Keep the latest visible observation per instrument, in instrument order."""
+    """Group visible readings by instrument and keep each window in time order."""
     if not isinstance(data, dict) or type(data.get("as_of_epoch")) is not int:
         raise ValueError("as_of_epoch must be an integer Unix timestamp in seconds")
     cutoff = data["as_of_epoch"]
     if not isinstance(data.get("observations"), list):
         raise ValueError("observations must be a list")
-    latest = {}
-    seen = set()
+    readings = defaultdict(dict)
     for index, row in enumerate(data["observations"]):
         field = f"observations[{index}]"
         if not isinstance(row, dict) or type(row.get("available_epoch")) is not int:
@@ -49,13 +65,15 @@ def build_snapshot(data: dict) -> AsOfInputs:
             raise ValueError(f"{field}.instrument must be a nonempty string")
         if not is_finite_number(row.get("value")):
             raise ValueError(f"{field}.value must be a finite number")
-        key = (instrument, available)
-        if key in seen:
+        if available in readings[instrument]:
             raise ValueError(f"{field} duplicates {instrument} at available_epoch {available}")
-        seen.add(key)
-        if instrument not in latest or available > latest[instrument].available_epoch:
-            latest[instrument] = Observation(instrument, available, row["value"])
-    return AsOfInputs(cutoff, tuple(latest[key] for key in sorted(latest)))
+        readings[instrument][available] = row["value"]
+
+    observations = []
+    for instrument, values in sorted(readings.items()):
+        points = (HistoryPoint(at, values[at]) for at in sorted(values)[-MAX_HISTORY:])
+        observations.append(Observation.from_history(instrument, points))
+    return AsOfInputs(cutoff, tuple(observations))
 
 
 def validate_weights(targets: list[TargetWeight]) -> None:

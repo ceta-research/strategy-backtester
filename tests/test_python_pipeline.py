@@ -142,6 +142,58 @@ def test_every_input_is_that_days_close_known_by_the_decision(execution, market,
             if (name, at) in closes]
 
 
+def test_weekly_history_includes_intervening_closes_and_stops_at_each_decision(market, run_rule, seen):  # noqa: F811
+    market(small_market().reverse())
+    run_rule(request(RECORDER, "2025-03-03", "2025-03-12", rebalance=MONDAYS))
+    first, second = seen
+    assert [row.instrument for row in first.observations] == ["US:AAA", "US:BBB"]
+    assert [row.instrument for row in second.observations] == ["US:AAA", "US:BBB", "US:CCC"]
+    calendar = get_calendar("NYSE")
+    times = [calendar.session_close_epoch(f"2025-03-{day:02d}") for day in (3, 4, 5, 6, 7, 10)]
+    for inputs, dates, expected in [
+        (first, times[:1], [[290], [690]]),
+        (second, times, [[290, 310, 310, 310, 310, 310], [690, 710, 710, 710, 710, 710], [50]]),
+    ]:
+        for row, values in zip(inputs.observations, expected, strict=True):
+            assert isinstance(row.history, tuple)
+            assert [point.value for point in row.history] == values
+            assert [point.available_epoch for point in row.history] == dates[-len(values):]
+            assert row.history[-1].available_epoch == row.available_epoch == inputs.as_of_epoch
+            assert row.history[-1].value == row.value
+
+
+def test_history_rolls_over_at_64_closes_including_warmup_and_a_half_day(market, run_rule, seen):  # noqa: F811
+    df = us_market().filter(pl.col("symbol") == "SPY").sort("date_epoch")
+    market(df)
+    run_rule(request(RECORDER, "2025-11-28", "2025-12-01", symbols=["SPY"]))
+    friday, monday = seen
+    values = df.filter(pl.col("date_epoch") <= epoch("2025-12-01"))["close"].to_list()
+    assert [p.value for p in friday.observations[0].history] == values[-65:-1]
+    assert [p.value for p in monday.observations[0].history] == values[-64:]
+    assert monday.observations[0].history[-2].available_epoch == get_calendar("NYSE").session_close_epoch("2025-11-28")
+
+
+def test_carry_doesnt_repeat_closes_and_reentry_skips_unusable_bars(market, run_rule, seen):  # noqa: F811
+    days = weekdays("2025-03-03", 8)
+    prices = [10, None, 0, -1, float("nan"), float("inf"), None, 12]
+    market(frame({"AAA": [(at, 10, price) for at, price in zip(days, prices)],
+                  "BBB": [(at, 20, 20) for at in days]}, exchange="US"))
+    run_rule(request(RECORDER, "2025-03-03", "2025-03-12"))
+    windows = [[p.value for row in inputs.observations if row.instrument == "US:AAA" for p in row.history]
+               for inputs in seen]
+    assert windows == [[10]] * 6 + [[], [10, 12]]
+
+
+def test_momentum_signal_buys_the_larger_five_bar_return_at_the_next_open(market, run_rule):  # noqa: F811
+    market(small_market())
+    guide = (ROOT / "docs" / "PYTHON_SIGNALS.md").read_text()
+    source = guide.split("```python\n")[1].split("```")[0]
+    got = detail(run_rule(request(source, "2025-03-03", "2025-03-12", rebalance=MONDAYS)))
+    # On 10 March, 310 / 290 beats 710 / 690. CCC has only one close.
+    assert [(t["symbol"], t["entry_date"], t["entry_price"]) for t in got["trades"]] == [
+        ("US:AAA", "2025-03-11", 320)]
+
+
 @pytest.mark.parametrize("execution", ["close", "next_open"])
 def test_later_prices_change_nothing_decided_before_them(execution, market, run_rule, seen):  # noqa: F811
     """Every bar after 6 March is tripled."""
@@ -154,7 +206,8 @@ def test_later_prices_change_nothing_decided_before_them(execution, market, run_
         market(data)
         seen.clear()
         got = detail(run_rule(cfg, name))
-        runs.append((list(seen[:4]), [p for p in got["equity_curve"] if p["epoch"] <= cut],
+        before = [(inputs, [row.history for row in inputs.observations]) for inputs in seen[:4]]
+        runs.append((before, [p for p in got["equity_curve"] if p["epoch"] <= cut],
                      {(t["symbol"], t["entry_epoch"], t["entry_price"]) for t in got["trades"] if t["entry_epoch"] <= cut}))
     assert runs[0] == runs[1] and runs[0][2]
 
@@ -168,6 +221,7 @@ def test_a_close_that_later_proves_bad_is_still_shown_that_day(market, run_rule,
     market(df.with_columns(pl.when(spike).then(900.0).otherwise(pl.col("close")).alias("close")))
     trades = detail(run_rule(cfg))["trades"]
     assert [inputs.observations[0].value for inputs in seen] == [900.0, 310.0]
+    assert [point.value for point in seen[1].observations[0].history[-2:]] == [900.0, 310.0]
     assert [t["entry_date"] for t in trades] == ["2025-03-07"]
 
 

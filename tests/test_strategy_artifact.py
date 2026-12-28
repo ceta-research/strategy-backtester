@@ -96,6 +96,21 @@ def signal(inputs):
         assert result == [TargetWeight("A", 0.4), TargetWeight("B", 0.3)]
 
 
+def test_offline_history_keeps_the_last_64_visible_values_per_instrument():
+    artifact = package_strategy(IMPORTS + """
+def signal(inputs):
+    a, b = inputs.observations
+    assert a == Observation("A", 70, 140)
+    assert [point.available_epoch for point in a.history] == list(range(7, 71))
+    assert [point.value for point in a.history] == list(range(14, 141, 2))
+    assert [(point.available_epoch, point.value) for point in b.history] == [(12, -1)]
+    return [TargetWeight(a.instrument, a.history[0].value / a.value)]
+""")
+    rows = [{"instrument": "A", "available_epoch": at, "value": 2 * at} for at in range(72, 0, -1)]
+    rows.append({"instrument": "B", "available_epoch": 12, "value": -1})
+    assert run_signal(artifact, {"as_of_epoch": 70, "observations": rows}) == [TargetWeight("A", 0.1)]
+
+
 def test_example_changes_only_when_scores_become_available():
     artifact = package_strategy((EXAMPLE / "signal.py").read_text())
     assert run_signal(artifact, dict(INPUTS, as_of_epoch=1704202999)) == []

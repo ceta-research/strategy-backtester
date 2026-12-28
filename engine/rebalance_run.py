@@ -162,8 +162,11 @@ def _priced(column):
     return pl.col(column).is_finite() & (pl.col(column) > 0)
 
 
-def snapshots(signals, sessions, due, members, carry):
-    """Stream same-day members and the symbols whose last reading stays usable across sessions."""
+def snapshots(signals, sessions, due, members, carry, *, on_reading=None):
+    """Stream same-day members and the symbols whose last reading stays usable across sessions.
+
+    on_reading sees each new row for a carried symbol, including sessions between decisions.
+    """
     rows = signals.sort("date_epoch").iter_rows(named=True)
     row = next(rows, None)
     dates = set(due)
@@ -173,6 +176,8 @@ def snapshots(signals, sessions, due, members, carry):
         while row is not None and row["date_epoch"] == at:
             symbol = row["symbol"]
             if symbol in carry:
+                if on_reading is not None:
+                    on_reading(row)
                 last[symbol] = (i, row)
             if at in dates and symbol in members:
                 current[symbol] = row

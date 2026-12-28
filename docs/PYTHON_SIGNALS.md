@@ -1,6 +1,6 @@
 # Backtest a Python signal
 
-A Python signal is one function that looks at the latest closes and returns target weights. [Package a Python signal](../templates/python_signal/README.md) covers how to write one and try it offline. This guide covers running it over a date range. Set `static.strategy_type` to `python_package`:
+A Python signal is one function that reads daily closes and returns target weights. [Package a Python signal](../templates/python_signal/README.md) covers how to write one and try it offline. This guide covers running it over a date range. Set `static.strategy_type` to `python_package`:
 
 ```json
 {
@@ -52,6 +52,25 @@ No later price is passed in. Closes are adjusted for splits, later ones included
 The file is loaded afresh for each call, so its global variables don't carry over from one rebalance to the next. It is also loaded once before any data is fetched, so a failed import ends the run early.
 
 Fills, whole shares, costs and the last session also work as they do for a rule. With `next_open`, a decision on the last session doesn't fill.
+
+## Price history
+
+For each `row` in `inputs.observations`, `row.history` is an immutable tuple of up to **64** `HistoryPoint(available_epoch, value)` pairs, oldest first. Each point gives the session close time in Unix seconds and the closing price. The last point matches `row.available_epoch` and `row.value`. It includes the decision session's close when available. No point comes after `inputs.as_of_epoch`.
+
+The window includes sessions between rebalances and can start before the run. The engine requests 120 calendar days of warm-up data. It skips missing, nonpositive and nonfinite closes. Carrying a close forward doesn't add a point. A new listing or a gap can leave you with fewer than 64 closes, so check the length before indexing.
+
+This momentum signal picks the instrument with the highest return over its last five price changes. It stays in cash until at least one instrument has six closes.
+
+```python
+from engine.signal_contract import TargetWeight
+
+def signal(inputs):
+    ready = [row for row in inputs.observations if len(row.history) >= 6]
+    if not ready:
+        return []
+    winner = max(ready, key=lambda row: row.value / row.history[-6].value)
+    return [TargetWeight(winner.instrument, 1.0)]
+```
 
 ## When it fails
 

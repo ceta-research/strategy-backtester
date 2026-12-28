@@ -41,6 +41,10 @@ def signal(inputs: AsOfInputs) -> list[TargetWeight]:
   contains each instrument's latest observation available at or before
   the decision. Two visible rows for the same instrument and second are
   ambiguous and fail validation.
+- For each `row` in that tuple, `row.history` holds the instrument's recent
+  readings through the cutoff. Supply one observation per reading in the
+  JSON. The [window and momentum example](../../docs/PYTHON_SIGNALS.md#price-history)
+  use daily closes. Offline, the values can be any finite scores.
 - Return a list of `TargetWeight(instrument, weight)` objects. Choose each
   instrument from the snapshot at most once. Weights are finite fractions
   from 0 to 1 with a total of at most 1. The remainder stays in cash.
