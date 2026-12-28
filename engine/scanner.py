@@ -58,25 +58,33 @@ def fill_missing_dates(
 
 
 def _fill_grid(df_tick_data, epoch_df):
-    instruments = df_tick_data.select("instrument").unique()
+    # US:<symbol> identifies the instrument across feeds but doesn't encode its listing venue.
+    fields = ("exchange", "symbol")
+    present = [name for name in fields if name in df_tick_data.columns]
+    instruments = df_tick_data.select("instrument", *present).unique(subset="instrument", keep="first")
 
-    # Cross join: all instruments x all dates
-    full_grid = instruments.join(epoch_df, how="cross")
+    # Keep the full grid narrow. Only missing rows need their metadata attached.
+    full_grid = instruments.select("instrument").join(epoch_df, how="cross")
 
     # Anti-join to find missing combos
     existing = df_tick_data.select("instrument", "date_epoch")
     missing = full_grid.join(existing, on=["instrument", "date_epoch"], how="anti")
 
     if missing.height > 0:
-        # Add exchange/symbol from instrument
-        missing = missing.with_columns([
-            pl.col("instrument").str.split(":").list.get(0).alias("exchange"),
-            pl.col("instrument").str.split(":").list.get(1).alias("symbol"),
-        ])
+        missing = missing.join(instruments, on="instrument", how="left")
+        for i, name in enumerate(fields):
+            if name not in present:
+                missing = missing.with_columns(pl.col("instrument").str.split(":").list.get(i).alias(name))
         df_tick_data = pl.concat([df_tick_data, missing], how="diagonal")
         df_tick_data = df_tick_data.sort(["instrument", "date_epoch"])
 
     return df_tick_data
+
+
+def fetch_matches_scanner(config):
+    """The fetch uses one symbol list across exchanges. Holdouts reuse the training sweep's bars."""
+    groups = config["scanner_config_input"]["instruments"]
+    return "walk_forward" not in config and len(groups) == 1 and len(groups[0]) == 1
 
 
 def filter_instruments(bars, instruments):

@@ -7,7 +7,9 @@ import polars as pl
 import pytest
 
 from engine import pipeline
+from engine.config_loader import build_config
 from engine.data_provider import CRDataProvider
+from engine.signals.base import apply_liquidity_filter
 from tests import synth
 from tests.api_stub import parquet_bytes, stub_queries
 
@@ -64,6 +66,53 @@ def test_a_listed_sweep_doesnt_use_another_scanners_market_breadth(tmp_path):
         (_, alone), = run(tmp_path, cfg, provider).configs
         assert alone.trades and result.trades == alone.trades
         assert result.equity_curve == alone.equity_curve
+
+
+@pytest.mark.parametrize("bse_symbols", [[], ["S1"]])
+def test_one_scanner_limits_breadth_and_dates_to_symbols_per_exchange(tmp_path, bse_symbols):
+    cfg = synth.default_config("eod_breakout")
+    cfg["entry"].update(internal_regime_sma_period=[0], direction_score=[{"n_day_ma": 3, "score": 0.8}])
+    cfg["static"]["data_provider"] = "cr"
+    cfg["scanner"]["instruments"] = [[
+        {"exchange": "NSE", "symbols": ["S0"]}, {"exchange": "BSE", "symbols": bse_symbols},
+    ]]
+    bars = synth.bars()
+    nse = bars.filter(pl.col("symbol") == "S0")
+    s1 = bars.filter(pl.col("symbol") == "S1")
+    bse = s1.with_columns(exchange=pl.lit("BSE"), instrument=pl.lit("BSE:S1"))
+    selected = pl.concat([nse, bse]).filter(pl.col("date_epoch") < synth.day(724))
+    # The shared fetch also returns NSE:S1. Its flat close would suppress entries
+    # and its later bars would extend the portfolio's valuation dates.
+    extra = s1.with_columns(close=pl.lit(100.0))
+    (_, expected), = run(tmp_path, cfg, ListedProvider(selected)).configs
+    (_, result), = run(tmp_path, cfg, ListedProvider(pl.concat([selected, extra]))).configs
+    assert expected.trades and result.trades == expected.trades
+    assert result.equity_curve == expected.equity_curve
+
+
+def test_eod_technical_uses_calendar_days_for_nasdaq_gain(tmp_path):
+    cfg = synth.default_config("eod_technical")
+    cfg["static"].update(start_epoch=synth.day(400), end_epoch=synth.day(460), prefetch_days=400, data_provider="cr")
+    cfg["scanner"] = {"instruments": [[{"exchange": "NASDAQ", "symbols": []}]]}
+    # Even at the end of the run there are fewer than 360 weekday bars.
+    bars = synth.bars(n_days=461).filter(pl.from_epoch("date_epoch").dt.weekday() <= 5).with_columns(
+        exchange=pl.lit("NASDAQ"), instrument=pl.lit("US:") + pl.col("symbol")
+    )
+    (_, result), = run(tmp_path, cfg, ListedProvider(bars)).configs
+    assert result.trades
+
+
+def test_nyse_turnover_window_excludes_friday_on_monday():
+    cfg = synth.default_config("eod_technical")
+    cfg["static"]["start_epoch"] = synth.day(6)
+    cfg["scanner"].update(instruments=[[{"exchange": "NYSE", "symbols": ["S0"]}]],
+                          avg_day_transaction_threshold=[{"period": 3, "threshold": 200_000_000}],
+                          n_day_gain_threshold=[{"n": 1, "threshold": -1}])
+    bars = synth.bars(n_days=7).filter(pl.col("symbol") == "S0")[[3, 6]].with_columns(
+        exchange=pl.lit("NYSE"), instrument=pl.lit("US:S0"), volume=pl.Series([1.0, 3_000_000.0])
+    )
+    scanned = apply_liquidity_filter(bars, build_config(cfg))
+    assert scanned["scanner_config_ids"].to_list() == ["1"]
 
 
 @pytest.mark.parametrize("exchange", ["NASDAQ", "NYSE", "AMEX"])

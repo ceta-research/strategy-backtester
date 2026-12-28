@@ -15,7 +15,7 @@ import polars as pl
 from engine.config_loader import NEXT_OPEN, get_scanner_config_iterator
 from engine.errors import DataFetchError as DataFetchError, reading
 from engine.run_checks import sessions_of
-from engine.scanner import create_scanner_signals, filter_instruments
+from engine.scanner import create_scanner_signals, fetch_matches_scanner, fill_missing_dates, filter_instruments
 from engine.utils import numeric_column
 from lib.provenance import warn
 
@@ -60,57 +60,6 @@ def get_signal_generator(strategy_type: str) -> SignalGenerator:
 # ---------------------------------------------------------------------------
 # Shared utilities (extracted from scanner.py / order_generator.py)
 # ---------------------------------------------------------------------------
-
-def fill_missing_dates(
-    df_tick_data: pl.DataFrame,
-    *,
-    exchange: str | None = None,
-    calendar_only: bool = False,
-    provider: str | None = None,
-    clock_shift: int | None = None,
-) -> pl.DataFrame:
-    """Fill missing trading dates per instrument so rolling windows work correctly.
-
-    When `calendar_only=True`, fills only trading days from the shared exchange calendar
-    (honoring provider `clock_shift`) instead of every UTC calendar day.
-    """
-    from engine.calendar import date_grid_epochs
-
-    min_epoch = df_tick_data["date_epoch"].min()
-    max_epoch = df_tick_data["date_epoch"].max()
-
-    resolved_exchange = exchange
-    if resolved_exchange is None and calendar_only and "exchange" in df_tick_data.columns:
-        exchanges = df_tick_data["exchange"].drop_nulls().unique().to_list()
-        if len(exchanges) == 1:
-            resolved_exchange = exchanges[0]
-
-    all_epochs = date_grid_epochs(
-        min_epoch,
-        max_epoch,
-        exchange=resolved_exchange,
-        calendar_only=calendar_only,
-        provider=provider,
-        clock_shift=clock_shift,
-    )
-    epoch_df = pl.DataFrame({"date_epoch": all_epochs}).cast({"date_epoch": pl.Int64})
-
-    instruments = df_tick_data.select("instrument").unique()
-    full_grid = instruments.join(epoch_df, how="cross")
-
-    existing = df_tick_data.select("instrument", "date_epoch")
-    missing = full_grid.join(existing, on=["instrument", "date_epoch"], how="anti")
-
-    if missing.height > 0:
-        missing = missing.with_columns([
-            pl.col("instrument").str.split(":").list.get(0).alias("exchange"),
-            pl.col("instrument").str.split(":").list.get(1).alias("symbol"),
-        ])
-        df_tick_data = pl.concat([df_tick_data, missing], how="diagonal")
-        df_tick_data = df_tick_data.sort(["instrument", "date_epoch"])
-
-    return df_tick_data
-
 
 def backfill_close(df_tick_data: pl.DataFrame) -> pl.DataFrame:
     """Backward-fill close prices within each instrument group."""
@@ -241,8 +190,7 @@ def rank_by_score(scores: dict[str, float]) -> list[str]:
 
 def generate_by_scanner(context, bars, generate):
     """Keep rankings, regime calculations and holdings local to each scanner."""
-    # A walk-forward holdout has one chosen scanner but still receives the training sweep's bars.
-    if "walk_forward" not in context and all(len(values) == 1 for values in context["scanner_config_input"].values()):
+    if fetch_matches_scanner(context) and all(len(values) == 1 for values in context["scanner_config_input"].values()):
         return generate(context, bars)
 
     frames = []

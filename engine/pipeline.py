@@ -39,7 +39,7 @@ from engine.benchmark import Benchmark
 from engine.errors import DataFetchError
 from engine.execution import DEFAULT_SLIPPAGE_RATE
 from engine.ranking import sort_orders
-from engine.scanner import filter_instruments
+from engine.scanner import fetch_matches_scanner, filter_instruments
 from engine.utils import config_masks, create_epoch_wise_instrument_stats
 from lib import provenance
 from lib.backtest_result import BacktestResult, SweepResult
@@ -212,7 +212,7 @@ def _run_window(config, df_tick_data, sweep, get_benchmark):
         instruments = scanner_cfg["instruments"]
         if instruments != previous_instruments:
             scanner_bars = df_tick_data
-            if len(config["scanner_config_input"]["instruments"]) > 1 or "walk_forward" in config:
+            if not fetch_matches_scanner(config):
                 scanner_bars = filter_instruments(df_tick_data, instruments)
                 # A scanner with no bars stays in cash on the sweep's calendar.
                 if scanner_bars.is_empty() or scanner_bars["date_epoch"].max() < context["start_epoch"]:
