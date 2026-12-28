@@ -37,6 +37,7 @@ from lib import provenance
 from lib.backtest_result import BacktestResult, SweepResult
 from lib.cr_client import CetaResearch
 from lib.equity_curve import Frequency
+from lib.trade_metrics import gross_trade_pnl
 
 SECONDS_IN_ONE_DAY = 86400
 
@@ -470,18 +471,18 @@ def simulate_intraday_day(
 
         # Compute P&L with intraday charges
         charges = charges_fn(order_value)
-        pnl = (exit_price - entry_price) / entry_price * order_value - charges
+        pnl = gross_trade_pnl(entry_price, exit_price, order_value=order_value) - charges
 
         trades.append({
             "symbol": inst,
-            "entry_price": round(entry_price, 2),
-            "exit_price": round(exit_price, 2),
+            "entry_price": entry_price,
+            "exit_price": exit_price,
             "entry_minute": entry_minute,
             "exit_type": exit_type,
             "pnl": round(pnl, 2),
             "pnl_pct": round((exit_price - entry_price) / entry_price * 100, 4),
             "charges": round(charges, 2),
-            "order_value": round(order_value, 2),
+            "order_value": order_value,
         })
 
         day_pnl += pnl
@@ -657,9 +658,8 @@ def run_intraday_breakout_pipeline(config_path: str) -> SweepResult:
         for t in all_trades:
             trade_epoch = int(datetime.strptime(t["trade_date"], "%Y-%m-%d")
                               .replace(tzinfo=timezone.utc).timestamp())
-            qty = max(int(t["order_value"] / t["entry_price"]), 1) if t["entry_price"] > 0 else 1
-            br.add_trade(trade_epoch, trade_epoch, t["entry_price"],
-                         t["exit_price"], qty, charges=t["charges"])
+            br.add_trade(trade_epoch, trade_epoch, t["entry_price"], t["exit_price"],
+                         order_value=t["order_value"], charges=t["charges"], symbol=t["symbol"])
 
         sweep.add_config(params, br)
 

@@ -45,7 +45,10 @@ def _allocate(trade, quantity, remaining):
         if available is None:
             missing.append(leg)
         else:
-            available //= legs_per_bar
+            if "order_value" in trade:
+                available = Decimal(available) / legs_per_bar
+            else:
+                available = int(available // legs_per_bar)
             filled = min(filled, available)
         capacities[f"{leg}_capacity"] = available
     for key in keys.values():
@@ -65,7 +68,11 @@ def _estimate_trade(trade, remaining, slippage_rate, fee_rate):
     if not isinstance(trade, dict):
         raise ValueError("expected a recorded trade object")
     quantity = trade.get("quantity")
-    if type(quantity) is not int or quantity <= 0:
+    if "order_value" in trade:
+        quantity = _amount(quantity, "quantity")
+        if not quantity or not _amount(trade["order_value"], "order_value"):
+            raise ValueError("quantity and order_value must be positive")
+    elif type(quantity) is not int or quantity <= 0:
         raise ValueError("quantity must be a positive whole number")
     side = trade.get("side", "LONG")
     if side not in ("LONG", "SHORT"):
@@ -86,6 +93,9 @@ def _estimate_trade(trade, remaining, slippage_rate, fee_rate):
     fees = round(fees, 2)
     slippage = round(turnover * slippage_rate, 2)
     opportunity = round(move * (quantity - filled), 2)
+    for field, value in row.items():
+        if isinstance(value, Decimal):
+            row[field] = float(value)
     return {
         **row, "side": side, "turnover": float(round(turnover, 2)),
         "estimated_fees": float(fees), "slippage": float(slippage),
@@ -97,8 +107,8 @@ def estimate_shortfall(trades, *, participation_pct, slippage_bps, volumes=(), f
     """Estimate implementation shortfall against the recorded quantities at reference prices.
 
     Supply BacktestResult trades and optional rows of symbol, epoch and volume in shares.
-    Trades consume whole shares in list order. Unknown volume leaves that leg uncapped
-    and flagged. Prorate recorded charges unless fee_bps replaces them. Both rates
+    Only trades sized by order_value can consume fractional shares. Unknown volume
+    leaves that leg uncapped and flagged. Prorate charges unless fee_bps replaces them. Both rates
     apply to filled turnover. Forgone gross P&L can be negative for a losing trade.
     """
     participation = _amount(participation_pct, "participation_pct") / 100

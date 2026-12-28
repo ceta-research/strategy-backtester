@@ -192,10 +192,8 @@ def run_intraday_pipeline(config_path: str) -> SweepResult:
                     exit_epoch = _date_to_epoch(t["trade_date"], exchange=exchange, event="square_off")
                 else:
                     entry_epoch = exit_epoch = _date_to_epoch(t["trade_date"])
-                ov = t.get("order_value") or full_sim_cfg.get("order_value", initial_capital)
-                qty = max(int(ov / t["entry_price"]), 1) if t["entry_price"] > 0 else 1
                 br.add_trade(entry_epoch, exit_epoch, t["entry_price"], t["exit_price"],
-                             qty, charges=t.get("charges", 0))
+                             order_value=t["order_value"], charges=t["charges"], symbol=t["symbol"])
 
             sweep.add_config(params, br)
 

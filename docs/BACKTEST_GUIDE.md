@@ -249,13 +249,19 @@ Omitting the profile keeps full fills, delivery charges on the reference
 value and the configured `static.slippage_rate` (5 bps by default). The result's
 `slippage_bps` states the rate used.
 
-### Integer Quantities
+### Trade quantities
 
-No fractional shares.
+EOD, rule and Python signal runs trade whole shares.
 
 ```python
 qty = int(cash_to_invest / price)  # not cash_to_invest / price
 ```
+
+Both intraday pipelines invest the full `order_value`. Each trade records its
+`symbol`, the amount invested and the original entry and exit prices. The
+`quantity` is the order value divided by the entry price. For example, an
+order of 50,000 at 125,000 represents 0.4 shares. A rise of 100 earns 40
+before charges.
 
 ### Currency Normalization
 
@@ -369,7 +375,8 @@ Cross-exchange ratios must normalize to a common currency.
 
 - `benchmark` and `comparison` are `null` unless `set_benchmark_values()` was given a value for each equity-curve point, on the curve's own epochs (it refuses any other series). Each `equity_curve` point then carries the benchmark's `benchmark` value too. `beta`, `alpha` and `correlation` need 20 periods. See [Benchmark selection](#benchmark-selection) for the daily pipelines.
 - A trade's `charges` and `slippage` each cover its entry and exit, `net_pnl` is `gross_pnl` less both, and `costs` sums them over the trades.
-- An EOD, rule or Python signal run sells what it still holds on the last day, and the curve's last point is the cash after that sale. Without payouts, `final_value` is the capital plus every trade's `net_pnl`, within rounding.
+- An EOD, rule or Python signal run sells what it still holds on the last day, and the curve's last point is the cash after that sale.
+- Without payouts, `final_value` equals starting capital plus the sum of the trades' `net_pnl`, within rounding. Intraday runs use unrounded P&L to update cash. They round each trade's P&L and each equity point to cents for the report.
 
 ### Config Sweep (`type: "sweep"`)
 
@@ -493,7 +500,7 @@ for cap, bps in [(10, 5), (25, 5), (25, 10)]:
 
 At 10% participation the exit allows 40 shares. Fees are 3.20 and slippage is 4.20 on 8,400 of turnover. The remaining 60 shares would have earned 600, so shortfall is 607.40. At 25% all 100 shares fit. Shortfall falls to 18.50 at 5 bps and rises to 29 at 10 bps.
 
-- Each symbol and epoch gets a whole-share allowance rounded down from its volume. Trades use it in list order. Both legs must fit, so a round trip on the same bar spends two shares of allowance per share filled.
+- Each symbol and epoch gets a whole-share allowance rounded down from its volume. Trades use it in list order. Intraday trades with an `order_value` can use fractions of that allowance. Both legs must fit, so a round trip on the same bar spends two shares of allowance per share filled.
 - Zero volume allows no fill. An absent bar, null volume or missing symbol leaves that leg uncapped. The report lists those legs in `missing_volume`. The trade's `liquidity_limited` is null unless the other leg proves a limit. The two counts can overlap. Without `--volumes`, all trades have unknown liquidity.
 - The estimate prorates recorded `charges` by filled quantity. It won't recalculate brokerage caps. Use `--fee-bps` to replace those charges or supply a rate when they're absent. Each basis point costs 0.0001 of filled entry plus exit value. The assumed slippage replaces recorded slippage.
 - `shortfall` adds estimated fees, slippage and the signed gross profit forgone on unfilled shares. Missing a loss reduces shortfall. Costs use the trade's currency and round to two decimals per trade. Compare trades in one currency.
