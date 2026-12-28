@@ -24,7 +24,6 @@ number of entry configs in the run. Suitable for the 8-config Phase 2 regime
 sweep (~2-3 min/run × 8 ≈ 20 min); not for sweeps with hundreds of configs.
 """
 
-import copy
 import math
 import time
 
@@ -34,7 +33,9 @@ from engine import scanner, order_generator
 from engine.config_loader import get_entry_config_iterator, get_exit_config_iterator
 from engine.constants import SECONDS_IN_ONE_DAY
 from engine.internal_regime import compute_internal_regime_epochs
-from engine.signals.base import register_strategy, build_regime_filter, combine_regimes
+from engine.signals.base import (
+    OrderBuffer, build_regime_filter, combine_regimes, epoch_index, instrument_bars, register_strategy,
+)
 
 
 def _entry_has_regime(entry_config: dict) -> bool:
@@ -219,28 +220,10 @@ class EodTechnicalSignalGenerator:
         for ec in get_exit_config_iterator(context):
             min_hold_by_id[str(ec["id"])] = ec.get("min_hold_time_days", 0)
 
-        # Build per-instrument forward-walk arrays
-        df_walk = df_tick_data.sort(["instrument", "date_epoch"]).with_columns([
-            pl.col("date_epoch").shift(-1).over("instrument").alias("next_epoch_w"),
-            pl.col("open").shift(-1).over("instrument").alias("next_open_w"),
-            pl.col("volume").shift(-1).over("instrument").alias("next_volume_w"),
-        ])
-
-        by_inst: dict = {}
-        for inst_tuple, group in df_walk.group_by("instrument", maintain_order=True):
-            inst = inst_tuple[0]
-            g = group.sort("date_epoch")
-            by_inst[inst] = {
-                "epochs": g["date_epoch"].to_list(),
-                "closes": g["close"].to_list(),
-                "next_opens": g["next_open_w"].to_list(),
-                "next_epochs": g["next_epoch_w"].to_list(),
-                "next_volumes": g["next_volume_w"].to_list(),
-            }
-
-        new_rows = []
+        by_inst = instrument_bars(df_tick_data, "volume")
+        new_rows = OrderBuffer(df_orders.schema)
         flip_count = 0
-        for row in df_orders.to_dicts():
+        for row in df_orders.iter_rows(named=True):
             inst = row["instrument"]
             ed = by_inst.get(inst)
             if ed is None:
@@ -248,7 +231,7 @@ class EodTechnicalSignalGenerator:
                 continue
 
             try:
-                start_idx = ed["epochs"].index(row["entry_epoch"])
+                start_idx = epoch_index(ed["epochs"], row["entry_epoch"])
             except ValueError:
                 new_rows.append(row)
                 continue
@@ -279,13 +262,11 @@ class EodTechnicalSignalGenerator:
 
                 # Regime is OFF on this bar; exit at next-day open if
                 # available, else current close (last bar).
-                no = ed["next_opens"][j]
-                ne = ed["next_epochs"][j]
-                if (j + 1 < len(ed["epochs"]) and no is not None and math.isfinite(no) and no > 0
-                        and ne is not None):
-                    flip_exit_epoch = ne
+                no = ed["opens"][j + 1] if j + 1 < len(ed["epochs"]) else None
+                if no is not None and math.isfinite(no) and no > 0:
+                    flip_exit_epoch = ed["epochs"][j + 1]
                     flip_exit_price = no
-                    flip_exit_volume = ed["next_volumes"][j] or 0
+                    flip_exit_volume = ed["volumes"][j + 1] or 0
                     flip_exit_at_close = False
                 else:
                     c = ed["closes"][j]
@@ -305,7 +286,6 @@ class EodTechnicalSignalGenerator:
                 )
             )
             if flip_is_earlier:
-                row = copy.copy(row)
                 row["exit_epoch"] = flip_exit_epoch
                 row["exit_price"] = flip_exit_price
                 row["exit_volume"] = flip_exit_volume
@@ -318,9 +298,7 @@ class EodTechnicalSignalGenerator:
 
         print(f"    Force-exit on regime flip: {flip_count} orders rerouted")
 
-        # Preserve original column order/schema.
-        out = pl.DataFrame(new_rows, schema=df_orders.schema)
-        return out
+        return new_rows.finish()
 
     @staticmethod
     def build_entry_config(entry_cfg: dict) -> dict:

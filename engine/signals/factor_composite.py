@@ -30,7 +30,8 @@ from engine.config_loader import (
 from engine.data_provider import _frame
 from engine.errors import DataFetchError, reading
 from engine.signals.base import (
-    exit_fill_param, fill_opens, fundamentals_lag, hold_to_rebalance, rank_by_score, register_strategy, run_scanner,
+    OrderBuffer, epoch_index, finalize_orders, instrument_bars,
+    exit_fill_param, fill_opens, fundamentals_lag, hold_to_rebalance, rank_by_score, register_strategy, scanned_bars,
 )
 from lib.cr_client import CetaResearch
 from lib.provenance import warn
@@ -375,13 +376,24 @@ def compute_composite_scores(
 # Signal generator
 # -----------------------------------------------------------------------
 
+def rebalance_scanner_ids(scanned, epochs):
+    """Only keep scanner tags for dates that can start a position."""
+    by_epoch = {epoch: {} for epoch in epochs}
+    passed = scanned.select("date_epoch", "instrument", "scanner_config_ids").filter(
+        pl.col("date_epoch").is_in(epochs) & pl.col("scanner_config_ids").is_not_null()
+    )
+    for epoch, inst, ids in passed.iter_rows():
+        by_epoch[epoch][inst] = ids
+    return by_epoch
+
+
 def _ranked_entry(inst, inst_daily, entry_date):
     """Keep a missing entry's rank until each exit has sized its portfolio."""
     daily = inst_daily.get(inst)
     if daily is None:
         return None
     try:
-        index = daily["epochs"].index(entry_date)
+        index = epoch_index(daily["epochs"], entry_date)
     except ValueError:
         return None
 
@@ -404,7 +416,7 @@ class FactorCompositeSignalGenerator:
         end_epoch = context.get("end_epoch", context["static_config"]["end_epoch"])
 
         # Phase 1: Scanner (liquidity filter)
-        _, df_trimmed = run_scanner(context, df_tick_data)
+        df_trimmed = scanned_bars(context, df_tick_data)
 
         # Phase 2: Identify rebalance dates (first trading day of each month)
         # Use two dates per month: exit_date (1st trading day) and entry_date (2nd trading day)
@@ -460,28 +472,14 @@ class FactorCompositeSignalGenerator:
 
         # Phase 5: Generate orders per entry x exit config
         t2 = time.time()
-        all_order_rows = []
+        all_order_rows = OrderBuffer()
         coverage = Coverage()
         lag_days = fundamentals_lag(context)
 
         # Precompute per-instrument daily price series for stop-loss walk
-        inst_daily = {}
-        for inst_tuple, group in df_tick_data.group_by("instrument", maintain_order=True):
-            inst_name = inst_tuple[0]
-            g = group.sort("date_epoch")
-            inst_daily[inst_name] = {
-                "epochs": g["date_epoch"].to_list(),
-                "opens": g["open"].to_list(),
-                "closes": g["close"].to_list(),
-            }
+        inst_daily = instrument_bars(df_tick_data)
 
-        # Only the scanner tags on rebalance dates can appear in orders.
-        scanner_ids_by_epoch = {epoch: {} for epoch in rebalance_epochs}
-        passed = df_mkt.select("date_epoch", "instrument", "scanner_config_ids").filter(
-            pl.col("date_epoch").is_in(rebalance_epochs)
-        )
-        for epoch, inst, ids in passed.iter_rows():
-            scanner_ids_by_epoch[epoch][inst] = ids
+        scanner_ids_by_epoch = rebalance_scanner_ids(df_mkt, rebalance_epochs)
 
         first_epoch = df_tick_data["date_epoch"].min()
         max_vol_scale = context.get("max_vol_scale", 1.5)
@@ -596,15 +594,7 @@ class FactorCompositeSignalGenerator:
             print(f"  Signal gen: {elapsed}s, 0 orders")
             return _empty_orders()
 
-        df_orders = pl.DataFrame(all_order_rows)
-        df_orders = df_orders.select([
-            "instrument", "entry_epoch", "exit_epoch",
-            "entry_price", "exit_price", "entry_volume", "exit_volume",
-            "scanner_config_ids", "entry_config_ids", "exit_config_ids",
-            "exit_at_close",
-        ]).sort(["instrument", "entry_epoch", "exit_epoch"])
-
-        print(f"  Signal gen: {elapsed}s, {df_orders.height} orders")
+        df_orders = finalize_orders(all_order_rows, elapsed)
         total = round(time.time() - t0, 2)
         print(f"  Total signal gen: {total}s")
         return df_orders

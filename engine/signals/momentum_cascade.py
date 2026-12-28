@@ -36,7 +36,9 @@ from engine.config_loader import (
     get_exit_config_iterator,
 )
 from engine.signals.base import (
-    register_strategy, run_scanner, add_next_day_values, build_regime_filter, exit_fill_param,
+    OrderBuffer, attach_scanner_ids, epoch_index, instrument_bars,
+    EXIT_ORDERS_SCHEMA, add_next_day_values, build_regime_filter, exit_fill_param,
+    finalize_orders, register_strategy, scanned_bars,
 )
 from lib.provenance import warn
 
@@ -176,14 +178,13 @@ class MomentumCascadeSignalGenerator:
         start_epoch = context.get("start_epoch", context["static_config"]["start_epoch"])
 
         # Scanner phase: liquidity filter
-        _, df_trimmed = run_scanner(context, df_tick_data)
-        uid_to_signals = dict(zip(df_trimmed["uid"].to_list(), df_trimmed["scanner_config_ids"].to_list()))
-
-        # Add next-day values for MOC execution
-        df_ind = df_tick_data.clone()
-        df_ind = add_next_day_values(df_ind)
-        df_ind = df_ind.sort(["instrument", "date_epoch"])
-        inst_data = build_inst_data(df_ind)
+        df_trimmed = scanned_bars(context, df_tick_data)
+        df_ind = attach_scanner_ids(add_next_day_values(df_tick_data), df_trimmed)
+        extra = ["next_epoch", "next_open", "next_volume", "scanner_config_ids"]
+        if "low" in df_ind.columns:
+            extra.append("low")
+        inst_data = instrument_bars(df_ind, *extra)
+        del df_ind, df_trimmed
 
         # Pre-build regime filters
         regime_cache = {}
@@ -193,15 +194,9 @@ class MomentumCascadeSignalGenerator:
             if ri and rp > 0 and (ri, rp) not in regime_cache:
                 regime_cache[(ri, rp)] = build_regime_filter(df_tick_data, ri, rp, start_epoch=start_epoch)
 
-        # Build scanner pass set for quick lookup
-        scanner_pass = set()
-        for uid, sids in uid_to_signals.items():
-            if sids:
-                scanner_pass.add(uid)
-
         # Generate orders
         t1 = time.time()
-        all_order_rows = []
+        all_order_rows = OrderBuffer()
 
         for entry_config in get_entry_config_iterator(context):
             fast_lb = entry_config["fast_lookback_days"]
@@ -216,7 +211,8 @@ class MomentumCascadeSignalGenerator:
             use_regime = bool(bull_epochs)
 
             lookback_needed = max(slow_lb, fast_lb * 2, breakout_window) + 10
-            entry_signals = []
+            signal_count = 0
+            exits = [(cfg, exit_knobs(cfg)) for cfg in get_exit_config_iterator(context)]
 
             for inst_name, d in inst_data.items():
                 closes = d["closes"]
@@ -232,8 +228,8 @@ class MomentumCascadeSignalGenerator:
                         continue
 
                     # Scanner check
-                    uid = f"{inst_name}:{ep}"
-                    if uid not in scanner_pass:
+                    scanner_ids = d["scanner_config_ids"][i]
+                    if not scanner_ids:
                         continue
 
                     # Regime check
@@ -251,110 +247,63 @@ class MomentumCascadeSignalGenerator:
                     if next_ep is None or next_op is None or next_op <= 0:
                         continue
 
-                    scanner_ids = uid_to_signals.get(uid, "0")
-
-                    entry_signals.append({
-                        "instrument": inst_name,
-                        "signal_epoch": ep,
-                        "entry_epoch": next_ep,
-                        "entry_price": next_op,
-                        "entry_volume": next_vol or 0,
-                        "peak_price": closes[i],
-                        "acceleration": acceleration,
-                        "scanner_config_ids": scanner_ids,
-                    })
-
-            print(f"  Entry[{entry_config['id']}] f={fast_lb}d a>{accel_thresh*100:.0f}% "
-                  f"m>{min_mom*100:.0f}%: {len(entry_signals)} signals")
-
-            # Walk forward for each exit config
-            for exit_config in get_exit_config_iterator(context):
-                trailing_stop_pct = exit_config["trailing_stop_pct"] / 100.0
-                max_hold_days = exit_config["max_hold_days"]
-                knobs = exit_knobs(exit_config)
-
-                for entry in entry_signals:
-                    inst = entry["instrument"]
-                    if inst not in inst_data:
-                        continue
-
-                    d = inst_data[inst]
-                    entry_epoch = entry["entry_epoch"]
-                    entry_price = entry["entry_price"]
-                    peak_price = entry["peak_price"]
-
+                    signal_count += 1
                     try:
-                        start_idx = d["epochs"].index(entry_epoch)
+                        start_idx = epoch_index(epochs, next_ep)
                     except ValueError:
                         continue
 
-                    w = walk_exit(d, start_idx, entry_price, peak_price, trailing_stop_pct,
-                                  max_hold_days, **knobs)
-                    exit_epoch, exit_price = w["exit_epoch"], w["exit_price"]
-                    exit_at_close = bool(w.get("exit_at_close", False))
+                    for exit_config, knobs in exits:
+                        trailing_stop_pct = exit_config["trailing_stop_pct"] / 100.0
+                        max_hold_days = exit_config["max_hold_days"]
+                        w = walk_exit(d, start_idx, next_op, closes[i], trailing_stop_pct,
+                                      max_hold_days, **knobs)
+                        exit_epoch, exit_price = w["exit_epoch"], w["exit_price"]
+                        exit_at_close = bool(w.get("exit_at_close", False))
 
-                    if exit_epoch is None:
-                        if w.get("trigger_epoch") is not None:
-                            tc = w.get("trigger_close")
-                            if tc is not None and math.isfinite(tc) and tc > 0:
-                                exit_epoch = w["trigger_epoch"]
-                                exit_price = tc
+                        if exit_epoch is None:
+                            if w.get("trigger_epoch") is not None:
+                                tc = w.get("trigger_close")
+                                if tc is not None and math.isfinite(tc) and tc > 0:
+                                    exit_epoch = w["trigger_epoch"]
+                                    exit_price = tc
+                                    exit_at_close = True
+                            elif len(d["epochs"]) > start_idx:
+                                last_idx = len(d["epochs"]) - 1
+                                exit_epoch = d["epochs"][last_idx]
+                                exit_price = d["closes"][last_idx]
                                 exit_at_close = True
-                        elif len(d["epochs"]) > start_idx:
-                            last_idx = len(d["epochs"]) - 1
-                            exit_epoch = d["epochs"][last_idx]
-                            exit_price = d["closes"][last_idx]
-                            exit_at_close = True
 
-                    if exit_epoch is None or exit_price is None:
-                        warn("position_dropped")
-                        continue
+                        if exit_epoch is None or exit_price is None:
+                            warn("position_dropped")
+                            continue
 
-                    all_order_rows.append({
-                        "instrument": inst,
-                        "entry_epoch": entry_epoch,
-                        "exit_epoch": exit_epoch,
-                        "entry_price": entry_price,
-                        "exit_price": exit_price,
-                        "entry_volume": entry["entry_volume"],
-                        "exit_volume": 0,
-                        "scanner_config_ids": entry["scanner_config_ids"],
-                        "entry_config_ids": str(entry_config["id"]),
-                        "exit_config_ids": str(exit_config["id"]),
-                        # Propagated by the simulator into the trade log; "end_of_data" marks
-                        # a position still open at the last bar (the live runner's book).
-                        "exit_reason": w["reason"] or "end_of_data",
-                        "exit_at_close": exit_at_close,
-                    })
+                        all_order_rows.append({
+                            "instrument": inst_name,
+                            "entry_epoch": next_ep,
+                            "exit_epoch": exit_epoch,
+                            "entry_price": next_op,
+                            "exit_price": exit_price,
+                            "entry_volume": next_vol or 0,
+                            "exit_volume": 0,
+                            "scanner_config_ids": scanner_ids,
+                            "entry_config_ids": str(entry_config["id"]),
+                            "exit_config_ids": str(exit_config["id"]),
+                            # Propagated by the simulator into the trade log; "end_of_data" marks
+                            # a position still open at the last bar (the live runner's book).
+                            "exit_reason": w["reason"] or "end_of_data",
+                            "exit_at_close": exit_at_close,
+                        })
+
+            print(f"  Entry[{entry_config['id']}] f={fast_lb}d a>{accel_thresh*100:.0f}% "
+                  f"m>{min_mom*100:.0f}%: {signal_count} signals")
 
         entry_elapsed = round(time.time() - t1, 2)
 
         if not all_order_rows:
             print(f"  Signal gen: {entry_elapsed}s, 0 orders")
-            column_order = [
-                "instrument", "entry_epoch", "exit_epoch",
-                "entry_price", "exit_price", "entry_volume", "exit_volume",
-                "scanner_config_ids", "entry_config_ids", "exit_config_ids", "exit_reason",
-                "exit_at_close",
-            ]
-            return pl.DataFrame(schema={
-                c: (pl.Boolean if c == "exit_at_close"
-                    else pl.Utf8 if c in ("instrument", "scanner_config_ids",
-                                          "entry_config_ids", "exit_config_ids", "exit_reason")
-                    else pl.Float64)
-                for c in column_order
-            })
-
-        df_orders = pl.DataFrame(all_order_rows)
-        df_orders = df_orders.select([
-            "instrument", "entry_epoch", "exit_epoch",
-            "entry_price", "exit_price", "entry_volume", "exit_volume",
-            "scanner_config_ids", "entry_config_ids", "exit_config_ids", "exit_reason",
-            "exit_at_close",
-        ]).sort(["instrument", "entry_epoch", "exit_epoch"])
-
-        print(f"  Signal gen: {entry_elapsed}s, {df_orders.height} orders")
-        return df_orders
+            return pl.DataFrame(schema=EXIT_ORDERS_SCHEMA)
+        return finalize_orders(all_order_rows, entry_elapsed)
 
     @staticmethod
     def build_entry_config(entry_cfg: dict) -> dict:

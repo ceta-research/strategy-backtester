@@ -17,6 +17,9 @@ from engine.calendar import date_grid_epochs
 from engine.config_loader import get_scanner_config_iterator
 
 
+_SCAN_BATCH_SIZE = 256
+
+
 def fill_missing_dates(
     df_tick_data: pl.DataFrame,
     *,
@@ -50,6 +53,10 @@ def fill_missing_dates(
     )
     epoch_df = pl.DataFrame({"date_epoch": all_epochs}).cast({"date_epoch": pl.Int64})
 
+    return _fill_grid(df_tick_data, epoch_df)
+
+
+def _fill_grid(df_tick_data, epoch_df):
     instruments = df_tick_data.select("instrument").unique()
 
     # Cross join: all instruments x all dates
@@ -73,18 +80,14 @@ def fill_missing_dates(
 
 def create_scanner_signals(df: pl.DataFrame, signal_dict: dict) -> pl.DataFrame:
     """Add scanner_config_ids column based on which scanner configs shortlisted each row."""
-    signal_sets = {k: set(v) for k, v in signal_dict.items()}
-
-    # Build uid -> config_ids mapping
-    uid_to_signals = {}
-    uids = df["uid"].to_list()
-    for uid in uids:
-        signals = [str(k) for k, v in signal_sets.items() if uid in v]
-        uid_to_signals[uid] = ",".join(sorted(signals)) if signals else None
-
-    signal_series = pl.Series("scanner_config_ids", [uid_to_signals.get(u) for u in uids], dtype=pl.Utf8)
-    df = df.with_columns(signal_series)
-    return df
+    matches = []
+    for key in sorted(signal_dict, key=str):
+        uids = signal_dict[key]
+        if not isinstance(uids, pl.Series):
+            uids = pl.Series(list(uids), dtype=pl.String)
+        matches.append(pl.when(pl.col("uid").is_in(uids.implode())).then(pl.lit(str(key))))
+    tags = pl.concat_str(matches, separator=",", ignore_nulls=True) if matches else pl.lit("")
+    return df.with_columns(tags.replace("", None).alias("scanner_config_ids"))
 
 
 def process(context: dict, df_tick_data_original: pl.DataFrame) -> pl.DataFrame:
@@ -98,7 +101,29 @@ def process(context: dict, df_tick_data_original: pl.DataFrame) -> pl.DataFrame:
     Returns:
         pl.DataFrame with scanner_config_ids column added.
     """
-    df_tick_data_original = fill_missing_dates(df_tick_data_original)
+    df = df_tick_data_original
+    dates = df["date_epoch"]
+    grid = pl.DataFrame({"date_epoch": date_grid_epochs(dates.min(), dates.max())}, schema={"date_epoch": pl.Int64})
+    count = df["instrument"].n_unique()
+    # The sparse grid sorts by instrument and date. Keep the same global dates for
+    # every batch, including instruments that start late or stop trading early.
+    # Audit summaries aggregate across the universe and need a single pass.
+    if context.get("audit_mode") or count <= _SCAN_BATCH_SIZE or count * grid.height <= df.height:
+        return _scan_batch(context, _fill_grid(df, grid))
+
+    df = df.sort(["instrument", "date_epoch"])
+    sizes = df["instrument"].rle().struct.field("len")
+    batches = []
+    offset = 0
+    for start in range(0, count, _SCAN_BATCH_SIZE):
+        length = sizes.slice(start, _SCAN_BATCH_SIZE).sum()
+        batch = _fill_grid(df.slice(offset, length), grid)
+        batches.append(_scan_batch(context, batch))
+        offset += length
+    return pl.concat(batches)
+
+
+def _scan_batch(context, df_tick_data_original):
     df_tick_data_original = df_tick_data_original.with_columns(
         pl.col("close").backward_fill().over("instrument").alias("close")
     )
@@ -207,7 +232,7 @@ def process(context: dict, df_tick_data_original: pl.DataFrame) -> pl.DataFrame:
         uid_series = df_tick_data.select(
             (pl.col("instrument").cast(pl.Utf8) + pl.lit(":") + pl.col("date_epoch").cast(pl.Utf8)).alias("uid")
         )["uid"]
-        shortlist_tracker[scanner_config["id"]] = set(uid_series.to_list())
+        shortlist_tracker[scanner_config["id"]] = uid_series
 
     # Remove prefetch data - keep only data within simulation range
     start_epoch = context.get("start_epoch", context["static_config"]["start_epoch"])
