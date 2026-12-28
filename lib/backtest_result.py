@@ -88,18 +88,21 @@ class BacktestResult:
         self.equity_curve.append((int(epoch), float(value)))
 
     def add_trade(self, entry_epoch, exit_epoch, entry_price, exit_price,
-                  quantity, side="LONG", charges=0.0, slippage=0.0,
-                  symbol="", exit_reason="", fills=None, rule=None):
+                  quantity=None, side="LONG", charges=0.0, slippage=0.0,
+                  symbol="", exit_reason="", fills=None, rule=None, *, order_value=None):
         """Record a completed trade.
 
         Args:
+            quantity: Number of shares filled. Supply either quantity or order_value.
+            order_value: Amount invested at entry by a simulator that allows fractional shares.
             symbol: Instrument symbol (e.g. "INFY", "TCS").
             fills: Optional per-leg execution details. Their costs are already in charges and slippage.
             rule: The rebalance dates and allocation nodes behind each leg, when a rule made the trade.
             exit_reason: Why the trade was closed ("tsl", "max_hold", "end_of_sim",
                          "peak_recovery", etc.).
         """
-        gross_pnl, net_pnl = trade_pnl(entry_price, exit_price, quantity, side, charges, slippage)
+        gross_pnl, net_pnl = trade_pnl(entry_price, exit_price, quantity, side, charges, slippage,
+                                       order_value=order_value)
         if side == "LONG":
             pnl_pct = (exit_price / entry_price - 1) * 100 if entry_price > 0 else 0
         else:
@@ -107,14 +110,21 @@ class BacktestResult:
 
         hold_days = (exit_epoch - entry_epoch) / 86400
 
+        if order_value is not None:
+            quantity = order_value / entry_price
+        else:
+            entry_price = round(entry_price, 4)
+            exit_price = round(exit_price, 4)
+            quantity = int(quantity)
+
         trade = {
             "entry_epoch": int(entry_epoch),
             "exit_epoch": int(exit_epoch),
             "entry_date": _epoch_to_date(entry_epoch),
             "exit_date": _epoch_to_date(exit_epoch),
-            "entry_price": round(entry_price, 4),
-            "exit_price": round(exit_price, 4),
-            "quantity": int(quantity),
+            "entry_price": entry_price,
+            "exit_price": exit_price,
+            "quantity": quantity,
             "side": side,
             "gross_pnl": round(gross_pnl, 2),
             "net_pnl": net_pnl,
@@ -123,6 +133,8 @@ class BacktestResult:
             "charges": round(charges, 2),
             "slippage": round(slippage, 2),
         }
+        if order_value is not None:
+            trade["order_value"] = order_value
         if symbol:
             trade["symbol"] = symbol
         if exit_reason:

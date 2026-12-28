@@ -88,6 +88,17 @@ def test_shared_volume_is_spent_once_per_leg_in_list_order():
     assert summary["filled_quantity"] + summary["unfilled_quantity"] == summary["quantity"] == 27
 
 
+def test_order_value_trades_share_a_same_bar_allowance():
+    trade = {"symbol": "NSE:A", "entry_epoch": 1, "exit_epoch": 1, "entry_price": 100,
+             "exit_price": 110, "quantity": 0.4, "order_value": 40, "charges": 1}
+    # One share of capacity covers two legs of 0.4, then two legs of 0.1.
+    report = scenario([trade, trade, recorded_trade()], [volume(1, 10)])
+    first, second, whole = json.loads(json.dumps(report))["trades"]
+    assert [first["filled_quantity"], second["filled_quantity"], whole["filled_quantity"]] == [0.4, 0.1, 0]
+    assert second["estimated_fees"] == 0.25
+    assert second["opportunity_cost"] == 3
+
+
 def test_unknown_volume_is_visible_even_when_the_other_leg_limits_the_trade():
     trades = [recorded_trade(), recorded_trade(symbol="NSE:B"), recorded_trade(symbol="")]
     report = scenario(trades, [volume(1, None), volume(2, 50), volume(1, 2000, "NSE:B")])

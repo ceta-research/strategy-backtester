@@ -101,6 +101,23 @@ class TestPeriodReturns(unittest.TestCase):
 
 # ── P7.2: trade metrics ─────────────────────────────────────────────────
 
+@pytest.mark.parametrize("entry, size", [
+    (40, {}),
+    (40, {"quantity": 3, "order_value": 120}),
+    (40, {"order_value": 0}),
+    (40, {"order_value": True}),
+    (40, {"order_value": float("inf")}),
+    (0, {"order_value": 120}),
+    (-1, {"order_value": 120}),
+    (float("nan"), {"order_value": 120}),
+])
+def test_order_value_needs_one_positive_size_and_a_positive_entry(entry, size):
+    result = _fresh()
+    with pytest.raises(ValueError, match="order_value"):
+        result.add_trade(1, 2, entry, 42, **size)
+    assert result.trades == []
+
+
 class TestTradeMetrics(unittest.TestCase):
     """Hand-compute win_rate, profit_factor, payoff, Kelly on a known
     trade set."""

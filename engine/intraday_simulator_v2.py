@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 
 from engine.calendar import get_calendar, try_get_calendar
 from engine.charges import lse_intraday_charges, nse_intraday_charges, us_intraday_charges
+from lib.trade_metrics import gross_trade_pnl
 
 
 def _get_charges_fn(exchange: str):
@@ -215,7 +216,7 @@ def simulate_intraday_v2(signal_matrix: list, config: dict) -> dict:
             exit_result = _resolve_exit(entry, day_exit_config)
             exit_price = exit_result["exit_price"]
 
-            pnl = (exit_price - entry_price) / entry_price * ov - charges
+            pnl = gross_trade_pnl(entry_price, exit_price, order_value=ov) - charges
             daily_pnl += pnl
             trade_count += 1
             if pnl > 0:
@@ -231,13 +232,13 @@ def simulate_intraday_v2(signal_matrix: list, config: dict) -> dict:
                 "symbol": symbol,
                 "trade_date": d,
                 "entry_bar": entry.get("entry_bar"),
-                "entry_price": round(entry_price, 4),
-                "exit_price": round(exit_price, 4),
+                "entry_price": entry_price,
+                "exit_price": exit_price,
                 "exit_type": exit_result["exit_type"],
                 "pnl": round(pnl, 2),
                 "pnl_pct": round((exit_price - entry_price) / entry_price * 100, 4),
                 "charges": round(charges, 2),
-                "order_value": round(ov, 2),
+                "order_value": ov,
                 "signal_strength": entry.get("signal_strength"),
             })
 

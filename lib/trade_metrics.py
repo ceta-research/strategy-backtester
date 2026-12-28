@@ -5,10 +5,22 @@ from dataclasses import dataclass
 from math import fsum, isfinite
 
 
-def trade_pnl(entry_price, exit_price, quantity, side, charges, slippage):
-    """Return gross profit and the cent-rounded net profit used to classify a trade."""
+def gross_trade_pnl(entry_price, exit_price, quantity=None, side="LONG", *, order_value=None):
+    """Use the simulator's order of operations so half-cent ties round the same way."""
+    if (quantity is None) == (order_value is None):
+        raise ValueError("supply either quantity or order_value")
+    if order_value is not None:
+        for value in (order_value, entry_price):
+            if type(value) not in (int, float) or not isfinite(value) or value <= 0:
+                raise ValueError("order_value and entry_price must be finite and positive")
     move = exit_price - entry_price if side == "LONG" else entry_price - exit_price
-    gross = move * quantity
+    return move * quantity if order_value is None else move / entry_price * order_value
+
+
+def trade_pnl(entry_price, exit_price, quantity=None, side="LONG", charges=0.0, slippage=0.0, *,
+              order_value=None):
+    """Return gross profit and the cent-rounded net profit used to classify a trade."""
+    gross = gross_trade_pnl(entry_price, exit_price, quantity, side, order_value=order_value)
     return gross, round(gross - charges - slippage, 2)
 
 
