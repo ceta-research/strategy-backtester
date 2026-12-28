@@ -31,8 +31,8 @@ _IN_CALL = re.compile(r"\b(?:EXTRACT|SUBSTRING|TRIM|OVERLAY)\s*\([^()]*$", re.I)
 
 WARNING_CODES = (
     "api_retried", "fetch_truncated", "fetch_unrecorded", "symbols_missing", "prices_start_late",
-    "prices_end_early", "prices_have_gaps", "thin_session", "regime_instrument_missing", "regime_filter_dropped",
-    "regime_sessions_missing", "exit_regime_empty", "fundamentals_uncovered", "position_dropped",
+    "prices_end_early", "prices_have_gaps", "thin_session", "regime_instrument_missing",
+    "regime_sessions_missing", "fundamentals_uncovered", "position_dropped",
     "liquidity_cap_skipped", "benchmark_unreadable", "benchmark_sessions_empty",
 )
 

@@ -45,7 +45,7 @@ from engine.config_loader import (
     get_exit_config_iterator,
 )
 from engine.signals.base import (
-    register_strategy, run_scanner, finalize_orders, build_regime_filter, rank_by_momentum,
+    register_strategy, run_scanner, finalize_orders, regime_lookup, rank_by_momentum,
 )
 
 
@@ -66,18 +66,7 @@ class MomentumRebalanceSignalGenerator:
             "start_epoch", context["static_config"]["start_epoch"]
         )
 
-        # Collect regime configs across all entry configs
-        regime_configs = set()
-        for entry_config in get_entry_config_iterator(context):
-            ri = entry_config.get("regime_instrument", "")
-            rp = entry_config.get("regime_sma_period", 0)
-            if ri and rp > 0:
-                regime_configs.add((ri, rp))
-
-        # Pre-build regime filters
-        regime_cache = {}
-        for ri, rp in regime_configs:
-            regime_cache[(ri, rp)] = build_regime_filter(df_tick_data, ri, rp)
+        get_regime = regime_lookup(df_tick_data, start_epoch)
 
         # -- Phase 1: Scanner (per-day liquidity filter) --
         shortlist_tracker, df_trimmed = run_scanner(context, df_tick_data)
@@ -107,10 +96,8 @@ class MomentumRebalanceSignalGenerator:
             # new backtests should set this to 1.
             moc_signal_lag_days = entry_config.get("moc_signal_lag_days", 0)
 
-            bull_epochs = regime_cache.get(
-                (regime_instrument, regime_sma_period), set()
-            )
-            use_regime = bool(bull_epochs)
+            bull_epochs = get_regime(regime_instrument, regime_sma_period).bullish
+            use_regime = bull_epochs is not None
 
             # Compute trailing momentum return.
             # The numerator is `close` under the legacy default, or

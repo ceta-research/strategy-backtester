@@ -15,7 +15,7 @@ import polars as pl
 
 from engine.config_loader import get_entry_config_iterator, get_exit_config_iterator
 from engine.signals.base import (
-    register_strategy, add_next_day_values, run_scanner, finalize_orders, build_regime_filter,
+    register_strategy, add_next_day_values, run_scanner, finalize_orders, regime_lookup,
     exit_fill_param, exit_bars, fill_exit_bar,
 )
 
@@ -29,18 +29,7 @@ class IndexBreakoutSignalGenerator:
 
         start_epoch = context.get("start_epoch", context["static_config"]["start_epoch"])
 
-        # Check if any entry config needs regime filter
-        regime_configs = set()
-        for entry_config in get_entry_config_iterator(context):
-            ri = entry_config.get("regime_instrument", "")
-            rp = entry_config.get("regime_sma_period", 0)
-            if ri and rp > 0:
-                regime_configs.add((ri, rp))
-
-        # Pre-build regime filters
-        regime_cache = {}
-        for ri, rp in regime_configs:
-            regime_cache[(ri, rp)] = build_regime_filter(df_tick_data, ri, rp)
+        get_regime = regime_lookup(df_tick_data, start_epoch)
 
         # Phase 1: Scanner (liquidity filter)
         shortlist_tracker, df_trimmed = run_scanner(context, df_tick_data)
@@ -60,8 +49,8 @@ class IndexBreakoutSignalGenerator:
             regime_sma_period = entry_config.get("regime_sma_period", 0)
 
             # Get regime filter
-            bull_epochs = regime_cache.get((regime_instrument, regime_sma_period), set())
-            use_regime = bool(bull_epochs)
+            bull_epochs = get_regime(regime_instrument, regime_sma_period).bullish
+            use_regime = bull_epochs is not None
 
             # Compute rolling N-day high (over the previous lookback_days closes, NOT including current bar)
             df_signals = df_ind.clone().with_columns(

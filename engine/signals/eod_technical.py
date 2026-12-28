@@ -34,7 +34,7 @@ from engine.config_loader import get_entry_config_iterator, get_exit_config_iter
 from engine.constants import SECONDS_IN_ONE_DAY
 from engine.internal_regime import compute_internal_regime_epochs
 from engine.signals.base import (
-    OrderBuffer, build_regime_filter, combine_regimes, epoch_index, instrument_bars, register_strategy,
+    OrderBuffer, regime_lookup, epoch_index, instrument_bars, register_strategy,
 )
 
 
@@ -85,6 +85,7 @@ class EodTechnicalSignalGenerator:
         print(f"\n--- Regime mode: per-config order generation "
               f"({len(entry_configs)} entry configs) ---")
 
+        get_regime = regime_lookup(df_tick_data, context.get("start_epoch"))
         bull_cache: dict = {}
         per_config_orders = []
         original_entry_input = context["entry_config_input"]
@@ -99,16 +100,7 @@ class EodTechnicalSignalGenerator:
                 ir_sma = ec.get("internal_regime_sma_period", 0)
                 ir_thr = ec.get("internal_regime_threshold", 0.5)
 
-                # External regime (NIFTYBEES etc.)
-                if ri and rp > 0:
-                    cache_key = ("ext", ri, rp)
-                    if cache_key not in bull_cache:
-                        bull_cache[cache_key] = build_regime_filter(
-                            df_tick_data, ri, rp, start_epoch=context.get("start_epoch")
-                        )
-                    bull_epochs = bull_cache[cache_key]
-                else:
-                    bull_epochs = set()
+                regime = get_regime(ri, rp)
 
                 # Override context with a single-config entry input.
                 context["entry_config_input"] = self._single_entry_input(ec)
@@ -125,8 +117,9 @@ class EodTechnicalSignalGenerator:
                         bull_cache[cache_key] = compute_internal_regime_epochs(
                             df_scanned, sma_period=ir_sma, threshold=ir_thr
                         )
-                    bull_epochs = combine_regimes(bull_epochs, bull_cache[cache_key])
-                use_regime = bool(bull_epochs)
+                    regime = regime.with_internal(bull_cache[cache_key])
+                bull_epochs = regime.bullish
+                use_regime = bull_epochs is not None
 
                 # Apply regime entry gate by nullifying scanner_config_ids on
                 # off-regime signal days. add_entry_signal_inplace's
@@ -152,7 +145,7 @@ class EodTechnicalSignalGenerator:
 
                 if use_regime and fe and df_orders.height > 0:
                     df_orders = self._apply_force_exit_on_flip(
-                        df_orders, df_tick_data, bull_epochs, context
+                        df_orders, df_tick_data, regime.hold_epochs, context
                     )
 
                 # Relabel entry_config_ids to the ORIGINAL entry config's id.

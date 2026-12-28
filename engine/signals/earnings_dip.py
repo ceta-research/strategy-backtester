@@ -34,7 +34,7 @@ from engine.errors import reading
 from engine.signals.base import (
     exit_fill_param, fill_opens, exit_bars,
     register_strategy, add_next_day_values, run_scanner, walk_forward_exit, finalize_orders,
-    fetch_fundamentals, fundamentals_lag, passes_fundamental_filter, build_regime_filter,
+    fetch_fundamentals, fundamentals_lag, passes_fundamental_filter, regime_lookup,
 )
 
 TRADING_DAYS_PER_YEAR = 252
@@ -203,7 +203,6 @@ class EarningsDipSignalGenerator:
 
         # Determine what features are needed across all entry configs
         needs_fundamentals = False
-        regime_configs = set()
         exchanges = set()
 
         for entry_config in get_entry_config_iterator(context):
@@ -213,10 +212,6 @@ class EarningsDipSignalGenerator:
                 or entry_config.get("de_threshold", 0) > 0
             ):
                 needs_fundamentals = True
-            ri = entry_config.get("regime_instrument", "")
-            rp = entry_config.get("regime_sma_period", 0)
-            if ri and rp > 0:
-                regime_configs.add((ri, rp))
 
         for scanner_config in get_scanner_config_iterator(context):
             for inst in scanner_config["instruments"]:
@@ -236,12 +231,7 @@ class EarningsDipSignalGenerator:
             list(exchanges), earnings_start, end_epoch
         )
 
-        # Pre-build regime filters
-        regime_cache = {}
-        for ri, rp in regime_configs:
-            regime_cache[(ri, rp)] = build_regime_filter(
-                df_tick_data, ri, rp
-            )
+        get_regime = regime_lookup(df_tick_data, start_epoch)
 
         # ── Phase 1: Scanner (per-day liquidity filter) ──
         shortlist_tracker, df_trimmed = run_scanner(context, df_tick_data)
@@ -280,10 +270,8 @@ class EarningsDipSignalGenerator:
             regime_sma_period = entry_config.get("regime_sma_period", 0)
             volume_ratio_max = entry_config.get("volume_ratio_max", 0)
 
-            bull_epochs = regime_cache.get(
-                (regime_instrument, regime_sma_period), set()
-            )
-            use_regime = bool(bull_epochs)
+            bull_epochs = get_regime(regime_instrument, regime_sma_period).bullish
+            use_regime = bull_epochs is not None
 
             df_signals = df_ind.clone()
 

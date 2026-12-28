@@ -38,7 +38,7 @@ from engine.signals.base import (
     run_scanner,
     walk_forward_exit,
     finalize_orders,
-    build_regime_filter,
+    regime_lookup,
     compute_direction_score,
 )
 
@@ -63,15 +63,10 @@ class MomentumTopGainersSignalGenerator:
         )
 
         # Collect what features are needed across all entry configs
-        regime_configs = set()
         direction_ma_periods = set()
         exchanges = set()
 
         for entry_config in get_entry_config_iterator(context):
-            ri = entry_config.get("regime_instrument", "")
-            rp = entry_config.get("regime_sma_period", 0)
-            if ri and rp > 0:
-                regime_configs.add((ri, rp))
             ds_ma = entry_config.get("direction_score_n_day_ma", 0)
             if ds_ma > 0:
                 direction_ma_periods.add(ds_ma)
@@ -80,10 +75,7 @@ class MomentumTopGainersSignalGenerator:
             for inst in scanner_config["instruments"]:
                 exchanges.add(inst["exchange"])
 
-        # Pre-build regime filters
-        regime_cache = {}
-        for ri, rp in regime_configs:
-            regime_cache[(ri, rp)] = build_regime_filter(df_tick_data, ri, rp)
+        get_regime = regime_lookup(df_tick_data, start_epoch)
 
         # Pre-compute direction scores
         direction_score_cache = {}
@@ -121,10 +113,8 @@ class MomentumTopGainersSignalGenerator:
             direction_n_day_ma = entry_config.get("direction_score_n_day_ma", 0)
             direction_threshold = entry_config.get("direction_score_threshold", 0)
 
-            bull_epochs = regime_cache.get(
-                (regime_instrument, regime_sma_period), set()
-            )
-            use_regime = bool(bull_epochs)
+            bull_epochs = get_regime(regime_instrument, regime_sma_period).bullish
+            use_regime = bull_epochs is not None
 
             direction_scores = direction_score_cache.get(direction_n_day_ma, {})
             use_direction = bool(direction_scores) and direction_threshold > 0

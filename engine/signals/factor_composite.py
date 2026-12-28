@@ -405,6 +405,25 @@ def _ranked_entry(inst, inst_daily, entry_date):
     return inst, index, price
 
 
+def _market_index(scanned):
+    """Compound the equal-weight return of scanner-passed stocks at each close."""
+    returns = (
+        scanned.filter(pl.col("scanner_config_ids").is_not_null())
+        .sort(["instrument", "date_epoch"])
+        .with_columns((pl.col("close") / pl.col("close").shift(1).over("instrument") - 1.0).alias("daily_ret"))
+        .drop_nulls("daily_ret")
+        .group_by("date_epoch", maintain_order=True)
+        .agg(pl.col("daily_ret").mean().alias("mkt_ret"))
+        .sort("date_epoch")
+    )
+    index = {}
+    level = 100.0
+    for epoch, change in returns.iter_rows():
+        level *= 1 + change
+        index[epoch] = level
+    return index
+
+
 class FactorCompositeSignalGenerator:
     """Multi-factor composite with monthly rebalancing."""
 
@@ -415,8 +434,11 @@ class FactorCompositeSignalGenerator:
         start_epoch = context.get("start_epoch", context["static_config"]["start_epoch"])
         end_epoch = context.get("end_epoch", context["static_config"]["end_epoch"])
 
-        # Phase 1: Scanner (liquidity filter)
-        df_trimmed = scanned_bars(context, df_tick_data)
+        # Warm up the market index with the same scanner rules, without moving any rebalance.
+        periods = {p for p in context["entry_config_input"]["regime_filter_sma"] if p > 0}
+        scan_start = df_tick_data["date_epoch"].min() if periods else start_epoch
+        scanned = scanned_bars({**context, "start_epoch": scan_start}, df_tick_data)
+        df_trimmed = scanned.filter(pl.col("date_epoch") >= start_epoch) if periods else scanned
 
         # Phase 2: Identify rebalance dates (first trading day of each month)
         # Use two dates per month: exit_date (1st trading day) and entry_date (2nd trading day)
@@ -448,27 +470,17 @@ class FactorCompositeSignalGenerator:
         fund_elapsed = round(time.time() - t1, 2)
         print(f"  Fundamentals: {fund_elapsed}s")
 
-        # Phase 4: Compute market SMA for regime filter (equal-weight index)
-        # Compute daily equal-weight market return from scanner-passed stocks
-        df_mkt = df_trimmed.filter(pl.col("scanner_config_ids").is_not_null())
-        df_mkt = df_mkt.sort(["instrument", "date_epoch"]).with_columns(
-            (pl.col("close") / pl.col("close").shift(1).over("instrument") - 1.0).alias("daily_ret")
-        )
-        df_mkt_avg = (
-            df_mkt.filter(pl.col("daily_ret").is_not_null())
-            .group_by("date_epoch", maintain_order=True)
-            .agg(pl.col("daily_ret").mean().alias("mkt_ret"))
-            .sort("date_epoch")
-        )
-        # Cumulative market index
-        mkt_epochs = df_mkt_avg["date_epoch"].to_list()
-        mkt_rets = df_mkt_avg["mkt_ret"].to_list()
-        mkt_index = [100.0]
-        for r in mkt_rets:
-            mkt_index.append(mkt_index[-1] * (1 + (r or 0)))
-        mkt_index = mkt_index[1:]  # align with epochs
-        # SMA of market index
-        mkt_lookup = dict(zip(mkt_epochs, mkt_index))
+        # Keep volatility sizing on its original simulation-only history, even in a mixed sweep.
+        mkt_lookup = _market_index(df_trimmed)
+        mkt_epochs = list(mkt_lookup)
+        regime_days = {}
+        if periods:
+            index = _market_index(scanned)
+            market = pl.DataFrame({"date_epoch": list(index), "level": list(index.values())},
+                                  schema={"date_epoch": pl.Int64, "level": pl.Float64})
+            for period in periods:
+                above = pl.col("level") >= pl.col("level").rolling_mean(period)
+                regime_days[period] = set(market.filter(above)["date_epoch"])
 
         # Phase 5: Generate orders per entry x exit config
         t2 = time.time()
@@ -479,7 +491,7 @@ class FactorCompositeSignalGenerator:
         # Precompute per-instrument daily price series for stop-loss walk
         inst_daily = instrument_bars(df_tick_data)
 
-        scanner_ids_by_epoch = rebalance_scanner_ids(df_mkt, rebalance_epochs)
+        scanner_ids_by_epoch = rebalance_scanner_ids(df_trimmed, rebalance_epochs)
 
         first_epoch = df_tick_data["date_epoch"].min()
         max_vol_scale = context.get("max_vol_scale", 1.5)
@@ -498,16 +510,8 @@ class FactorCompositeSignalGenerator:
                 if entry_date is None or reb_epoch - lookback_days * SECONDS_PER_DAY < first_epoch:
                     continue
 
-                # Regime filter: market index > SMA
-                if sma_period > 0:
-                    # Get market index values for SMA
-                    sma_epochs = [e for e in mkt_epochs if e <= reb_epoch]
-                    if len(sma_epochs) >= sma_period:
-                        recent_values = [mkt_lookup[e] for e in sma_epochs[-sma_period:]]
-                        sma_val = sum(recent_values) / len(recent_values)
-                        current_val = mkt_lookup.get(sma_epochs[-1], 0)
-                        if current_val < sma_val:
-                            continue  # skip: market below SMA, stay in cash
+                if sma_period > 0 and reb_epoch not in regime_days[sma_period]:
+                    continue
 
                 scanner_ids = scanner_ids_by_epoch[reb_epoch]
                 eligible = set(scanner_ids)
