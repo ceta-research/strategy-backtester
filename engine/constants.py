@@ -17,6 +17,9 @@ EXCHANGE_BROKER_MAP = {
     "AMEX": BROKER_ZERO_COMMISSION,
 }
 
+# Fixed annual assumption shared by the NSE intraday and EOD pipelines. Review yearly.
+INR_RISK_FREE_RATE = 0.065
+
 SECONDS_IN_ONE_DAY = 86400
 SECONDS_IN_ONE_HOUR = 3600
 SECONDS_IN_ONE_MINUTE = 60

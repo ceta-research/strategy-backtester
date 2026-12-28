@@ -13,6 +13,7 @@ import yaml
 
 from engine.calendar import try_get_calendar
 from engine.config_sweep import create_config_iterator
+from engine.constants import INR_RISK_FREE_RATE
 from engine.execution import DEFAULT_SLIPPAGE_RATE, execution_profile
 
 SWEEP_SECTIONS = ("scanner", "entry", "exit", "simulation")
@@ -37,6 +38,10 @@ EXIT_FILLS = (NEXT_OPEN, "close")
 SYMBOL = r"[A-Z0-9][A-Z0-9&+.-]{0,19}"
 EXCHANGE = r"[A-Z0-9]{1,10}"
 _PARAM_NAME = re.compile(r"[a-z_][a-z0-9_]{0,63}")
+
+# Keep the historical 2% for exchanges without a specific rate and for mixed sweeps.
+DEFAULT_RISK_FREE_RATES = {"NSE": INR_RISK_FREE_RATE, "BSE": INR_RISK_FREE_RATE}
+FALLBACK_RISK_FREE_RATE = 0.02
 
 # Omit static.benchmark for the exchange's price index. An explicit "" turns off the comparison.
 DEFAULT_BENCHMARKS = {
@@ -79,6 +84,13 @@ def default_benchmark(exchange):
     """The catalog exchange's index, including calendar aliases such as US and AMEX for NYSE."""
     calendar = try_get_calendar(exchange)
     return DEFAULT_BENCHMARKS.get(calendar.code, "") if calendar else ""
+
+
+def default_risk_free_rate(exchange):
+    """Resolve calendar aliases the same way as the default index."""
+    calendar = try_get_calendar(exchange)
+    code = calendar.code if calendar else exchange
+    return DEFAULT_RISK_FREE_RATES.get(code, FALLBACK_RISK_FREE_RATE)
 
 
 def benchmark_ref(value):
@@ -345,6 +357,7 @@ def _build_static_config(static: dict, scanner: dict) -> dict:
         "strategy_type": static.get("strategy_type", "eod_technical"),
         "data_provider": static.get("data_provider", "cr"),
         "benchmark": static.get("benchmark", default_benchmark(exchange)),
+        "risk_free_rate": static.get("risk_free_rate", default_risk_free_rate(exchange)),
         # Simulator
         "execution_profile": name,
         "slippage_rate": profile.slippage_rate,
@@ -388,6 +401,9 @@ def validate_config(config: dict) -> None:
     if not is_number(lag) or lag < MIN_FUNDAMENTALS_LAG_DAYS:
         raise ConfigError("static.fundamentals_lag_days", f"a number of days, at least {MIN_FUNDAMENTALS_LAG_DAYS}")
     benchmark_ref(static.get("benchmark", ""))
+    risk_free_rate = static.get("risk_free_rate", FALLBACK_RISK_FREE_RATE)
+    if not is_number(risk_free_rate) or abs(risk_free_rate) >= 1:
+        raise ConfigError("static.risk_free_rate", "an annual fraction between -1 and 1, exclusive, such as 0.065")
 
     sim = config["simulation_config_input"]
     for i, mp in enumerate(sim["max_positions"]):

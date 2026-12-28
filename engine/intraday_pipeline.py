@@ -18,6 +18,7 @@ import yaml
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from engine.calendar import try_get_calendar
+from engine.constants import INR_RISK_FREE_RATE
 from engine.errors import DataFetchError, reading
 from engine.intraday_sql_builder import (
     build_orb_signal_sql, build_rvol_atr_sql, build_vwap_mr_signal_sql,
@@ -87,7 +88,7 @@ def run_intraday_pipeline(config_path: str) -> SweepResult:
         print(f"Unknown intraday strategy: {strategy_name}")
         return SweepResult(strategy_name, "PORTFOLIO", "UNKNOWN", 0)
 
-    risk_free_rate = static.get("risk_free_rate", 0.065)
+    risk_free_rate = static.get("risk_free_rate", INR_RISK_FREE_RATE)
     initial_capital = static.get("initial_capital", 500_000)
     exchange = static.get("exchange", "NSE")
 
