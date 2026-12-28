@@ -2,10 +2,10 @@
 
 import re
 import sys
+from collections import defaultdict, deque
 from contextlib import redirect_stderr
 from functools import partial
 from importlib import metadata
-from operator import itemgetter
 
 import polars as pl
 
@@ -16,7 +16,7 @@ from engine.errors import DataFetchError
 from engine.python_signal import PackageError, SignalError
 from engine.rule_decision import Decision
 from engine.rule_schedule import HISTORY_DAYS
-from engine.signal_contract import AsOfInputs, Observation
+from engine.signal_contract import MAX_HISTORY, AsOfInputs, HistoryPoint, Observation
 from engine.strategy_rule import matches
 from lib import provenance
 
@@ -92,11 +92,10 @@ def _close(calendar, at):
     return close
 
 
-def _decision(code, entry_point, at, recent, closes):
-    rows = sorted(recent.values(), key=itemgetter("instrument"))
-    symbols = {row["instrument"]: row["symbol"] for row in rows}
-    observations = tuple(Observation(row["instrument"], closes[row["date_epoch"]], row["close"]) for row in rows)
-    inputs = AsOfInputs(closes[at], observations)
+def _decision(code, entry_point, at, recent, as_of, windows):
+    symbols = {row["instrument"]: row["symbol"] for row in recent.values()}
+    observations = tuple(Observation.from_history(name, windows[name]) for name in sorted(symbols))
+    inputs = AsOfInputs(as_of, observations)
     try:
         targets = python_signal.call(code, entry_point, inputs)
     except SignalError as exc:
@@ -119,12 +118,17 @@ def _refuse_duplicates(bars):
 def _decisions(code, entry_point, calendar, bars, sessions, due, members, history=None):
     _refuse_duplicates(bars)
     closes = {at: _close(calendar, at) for at in sessions}
-    snapshots = rebalance_run.snapshots(bars, sessions, due, members=set(), carry=members)
+    windows = defaultdict(lambda: deque(maxlen=MAX_HISTORY))
+
+    def remember(row):
+        windows[row["instrument"]].append(HistoryPoint(closes[row["date_epoch"]], row["close"]))
+
+    snapshots = rebalance_run.snapshots(bars, sessions, due, members=set(), carry=members, on_reading=remember)
     decided = []
     for at, _, recent in snapshots:
         if history is not None:
             history.record(at, recent, "no_recent_close")
-        decided.append((at, _decision(code, entry_point, at, recent, closes)))
+        decided.append((at, _decision(code, entry_point, at, recent, closes[at], windows)))
     return decided
 
 
