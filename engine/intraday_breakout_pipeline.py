@@ -395,6 +395,8 @@ def simulate_intraday_day(
 
         # Get this instrument's minute bars within the half-open calendar session [open, close)
         inst_bars = minute_df.filter(pl.col("symbol") == fmp_sym)
+        if inst_bars.is_empty() and exchange.upper() == "NSE":
+            inst_bars = minute_df.filter(pl.col("symbol") == fmp_sym.removesuffix(_FMP_SUFFIX["NSE"]))
         if trade_date is not None:
             inst_bars = inst_bars.filter(
                 (pl.col("bar_minute") >= open_minute) & (pl.col("bar_minute") < close_minute)

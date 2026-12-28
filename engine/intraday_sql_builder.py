@@ -26,19 +26,19 @@ def _session_minute_filter(cfg: dict) -> str:
     reg_close = cal.regular_session.close_minute
     sessions = cal.sessions_in_range(start_date, end_date, include_closed=True)
 
-    closed_holidays = [s.date.isoformat() for s in sessions if s.is_holiday]
+    excluded_dates = [s.date.isoformat() for s in sessions if s.is_holiday or s.hours_pending]
     irregular = [
         s for s in sessions
-        if s.is_trading_day and (s.open_minute != reg_open or s.close_minute != reg_close)
+        if s.is_trading_day and not s.hours_pending and (s.open_minute != reg_open or s.close_minute != reg_close)
     ]
 
     bar_min_expr = "CAST((m.dateEpoch % 86400) / 60 AS INTEGER)"
     date_expr = "CAST(to_timestamp(m.dateEpoch)::DATE AS VARCHAR)"
 
     clauses = []
-    if closed_holidays:
-        hol_list = ", ".join(f"'{d}'" for d in closed_holidays)
-        clauses.append(f"{date_expr} NOT IN ({hol_list})")
+    if excluded_dates:
+        date_list = ", ".join(f"'{d}'" for d in excluded_dates)
+        clauses.append(f"{date_expr} NOT IN ({date_list})")
 
     if irregular:
         when_parts = [
