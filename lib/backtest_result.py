@@ -33,6 +33,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 
 from lib.metrics import compute_metrics_from_curve
+from lib.trade_metrics import TradeOutcomes, portfolio_turnover, trade_pnl
 from lib.equity_curve import EquityCurve, Frequency
 
 _logger = logging.getLogger(__name__)
@@ -98,14 +99,12 @@ class BacktestResult:
             exit_reason: Why the trade was closed ("tsl", "max_hold", "end_of_sim",
                          "peak_recovery", etc.).
         """
+        gross_pnl, net_pnl = trade_pnl(entry_price, exit_price, quantity, side, charges, slippage)
         if side == "LONG":
-            gross_pnl = (exit_price - entry_price) * quantity
             pnl_pct = (exit_price / entry_price - 1) * 100 if entry_price > 0 else 0
         else:
-            gross_pnl = (entry_price - exit_price) * quantity
             pnl_pct = (entry_price / exit_price - 1) * 100 if exit_price > 0 else 0
 
-        net_pnl = gross_pnl - charges - slippage
         hold_days = (exit_epoch - entry_epoch) / 86400
 
         trade = {
@@ -118,7 +117,7 @@ class BacktestResult:
             "quantity": int(quantity),
             "side": side,
             "gross_pnl": round(gross_pnl, 2),
-            "net_pnl": round(net_pnl, 2),
+            "net_pnl": net_pnl,
             "pnl_pct": round(pnl_pct, 4),
             "hold_days": round(hold_days, 1),
             "charges": round(charges, 2),
@@ -297,6 +296,7 @@ class BacktestResult:
         _print_metric("Payoff Ratio", s.get("payoff_ratio"))
         _print_metric("Avg Hold Days", s.get("avg_hold_days"), fmt=".0f")
         _print_metric("Time in Market", s.get("time_in_market"), pct=True)
+        _print_metric("Turnover", s.get("turnover"), pct=True)
         print(f"  {'─'*56}")
         _print_metric("Final Value", s.get("final_value"), fmt=",.0f")
         _print_metric("Peak Value", s.get("peak_value"), fmt=",.0f")
@@ -412,10 +412,10 @@ class BacktestResult:
                 "max_consecutive_losses_trades": None, "kelly_criterion": None,
             }
 
-        wins = [t for t in self.trades if t["net_pnl"] > 0]
-        losses = [t for t in self.trades if t["net_pnl"] <= 0]
+        outcomes = TradeOutcomes(self.trades)
+        wins, losses = outcomes.wins, outcomes.losses
         n = len(self.trades)
-        wr = len(wins) / n
+        wr = outcomes.win_fraction
 
         avg_win = sum(t["pnl_pct"] for t in wins) / len(wins) if wins else 0
         avg_loss = sum(t["pnl_pct"] for t in losses) / len(losses) if losses else 0
@@ -443,7 +443,7 @@ class BacktestResult:
             "total_trades": n,
             "winning_trades": len(wins),
             "losing_trades": len(losses),
-            "win_rate": round(wr, 4),
+            "win_rate": outcomes.win_rate,
             "avg_win_pct": round(avg_win, 4),
             "avg_loss_pct": round(avg_loss, 4),
             "profit_factor": round(pf, 4) if pf is not None else None,
@@ -456,7 +456,7 @@ class BacktestResult:
         }
 
     def _portfolio_metrics(self):
-        """Final value, peak value, time in market.
+        """Final value, peak value, turnover and time in market.
 
         Phase 1.4 fix: time_in_market is now the fraction of simulation-span
         during which ≥1 position was open (interval-union), not the sum of
@@ -491,6 +491,7 @@ class BacktestResult:
         return {
             "final_value": round(values[-1], 2),
             "peak_value": round(max(values), 2),
+            "turnover": portfolio_turnover(values, self.trades),
             "time_in_market": round(min(days_in_market / total_days, 1.0), 4) if total_days > 0 else 0,
         }
 
@@ -521,7 +522,7 @@ class BacktestResult:
             "version": "1.1", "type": "single",
             "strategy": self.strategy,
             "equity_curve_frequency": self._frequency.name,
-            "summary": {}, "benchmark": None, "comparison": None,
+            "summary": {"turnover": None}, "benchmark": None, "comparison": None,
             "equity_curve": [], "trades": [],
             "monthly_returns": {}, "yearly_returns": [],
             # print_summary() reads costs.total_cost; keep keys populated.

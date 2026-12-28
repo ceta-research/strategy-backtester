@@ -25,6 +25,26 @@ from numbers import Real
 from operator import mul
 
 from lib.equity_curve import EquityCurve, Frequency
+from lib.trade_metrics import TradeOutcomes, portfolio_turnover, trades_from_fills
+
+
+def compute_forward_metrics(curve: EquityCurve, fills, *, risk_free_rate=0.02):
+    """Return the six backtest summary metrics for a dated curve and its fills.
+
+    Pass executions in order (symbol, BUY/SELL side, quantity, execution price
+    and optional charges) or the trades of a BacktestResult. Execution prices
+    include slippage. Each matched portion of a lot counts as one closed trade.
+    """
+    portfolio = compute_metrics_from_curve(curve, risk_free_rate=risk_free_rate)["portfolio"]
+    keys = ("total_return", "annualized_volatility", "sharpe_ratio", "max_drawdown")
+    # The legacy curve path substitutes zero returns when the starting value is zero.
+    result = {key: portfolio[key] for key in keys}
+    if curve and curve.values[0] == 0:
+        result = dict.fromkeys(keys)
+    trades = list(trades_from_fills(fills))
+    result["win_rate"] = TradeOutcomes(trades).win_rate
+    result["turnover"] = portfolio_turnover(curve.values, trades)
+    return result
 
 
 def compute_metrics_from_curve(port_curve, bench_curve=None,
@@ -130,7 +150,11 @@ def _cagr_from_curve(curve):
         return None, total_return
     if end <= 0:
         return -1.0, total_return
-    cagr = (end / start) ** (1.0 / years) - 1
+    try:
+        cagr = (end / start) ** (1.0 / years) - 1
+    except OverflowError:
+        # Annualizing even a small gain over a few minutes can exceed float range.
+        cagr = None
     return cagr, total_return
 
 

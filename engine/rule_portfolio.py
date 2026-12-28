@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, field
 
 from engine.calendar import session_date_str
 from engine.execution import Fill
+from lib.trade_metrics import match_lots, matched_cost
 
 
 @dataclass
@@ -43,14 +44,14 @@ def _shares(target):
 
 
 def _trade(symbol, lot, epoch, price, quantity, sale, leg, profile):
-    bought, sold = quantity / lot.fill.quantity, quantity / sale.quantity
-    fills = {"entry": asdict(lot.fill), "exit": asdict(sale)} if profile.name else None
+    entry = lot.fill
+    fills = {"entry": asdict(entry), "exit": asdict(sale)} if profile.name else None
     return {
         "symbol": symbol, "quantity": quantity,
         "entry_epoch": lot.epoch, "entry_price": lot.price,
         "exit_epoch": epoch, "exit_price": price,
-        "charges": lot.fill.charges * bought + sale.charges * sold,
-        "slippage": lot.fill.slippage * bought + sale.slippage * sold,
+        "charges": matched_cost(quantity, entry.charges, entry.quantity, sale.charges, sale.quantity),
+        "slippage": matched_cost(quantity, entry.slippage, entry.quantity, sale.slippage, sale.quantity),
         "exit_reason": "rebalance" if leg else "end_of_sim",
         "fills": fills,
         "rule": {"entry": lot.leg, "exit": leg},
@@ -71,15 +72,8 @@ class _Portfolio:
         sale = self.profile.fill(self.exchange, "SELL_SIDE", price, quantity)
         self.cash += price * sale.quantity - sale.charges - sale.slippage
         position.quantity -= sale.quantity
-        remaining = sale.quantity
-        while remaining:
-            lot = position.lots[0]
-            count = min(remaining, lot.remaining)
+        for lot, count in match_lots(position.lots, sale.quantity):
             self.trades.append(_trade(symbol, lot, epoch, price, count, sale, leg, self.profile))
-            remaining -= count
-            lot.remaining -= count
-            if not lot.remaining:
-                position.lots.popleft()
         if not position.quantity:
             del self.positions[symbol]
 
