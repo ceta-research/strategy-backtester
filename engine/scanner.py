@@ -15,6 +15,7 @@ import polars as pl
 
 from engine.calendar import date_grid_epochs
 from engine.config_loader import get_scanner_config_iterator
+from engine.data_provider import CRDataProvider
 
 
 _SCAN_BATCH_SIZE = 256
@@ -78,6 +79,19 @@ def _fill_grid(df_tick_data, epoch_df):
     return df_tick_data
 
 
+def filter_instruments(bars, instruments):
+    """Match the union of a scanner's exchange and optional symbol lists."""
+    conditions = []
+    for inst in instruments:
+        exchange = inst["exchange"]
+        match = (pl.col("exchange").is_in(CRDataProvider.US_EXCHANGES) if exchange == "US"
+                 else pl.col("exchange") == exchange)
+        if inst["symbols"]:
+            match &= pl.col("symbol").is_in(inst["symbols"])
+        conditions.append(match)
+    return bars.filter(pl.any_horizontal(conditions)) if conditions else bars
+
+
 def create_scanner_signals(df: pl.DataFrame, signal_dict: dict) -> pl.DataFrame:
     """Add scanner_config_ids column based on which scanner configs shortlisted each row."""
     matches = []
@@ -136,23 +150,7 @@ def _scan_batch(context, df_tick_data_original):
     audit_collector = context.get("audit_collector") if audit_mode else None
 
     for scanner_config in get_scanner_config_iterator(context):
-        df_tick_data = df_tick_data_original.clone()
-
-        # Filter by exchange/symbol from scanner instruments config
-        filter_exprs = []
-        for instrument in scanner_config["instruments"]:
-            if instrument["symbols"]:
-                filter_exprs.append(
-                    (pl.col("exchange") == instrument["exchange"]) & (pl.col("symbol").is_in(instrument["symbols"]))
-                )
-            else:
-                filter_exprs.append(pl.col("exchange") == instrument["exchange"])
-
-        if filter_exprs:
-            combined = filter_exprs[0]
-            for expr in filter_exprs[1:]:
-                combined = combined | expr
-            df_tick_data = df_tick_data.filter(combined)
+        df_tick_data = filter_instruments(df_tick_data_original, scanner_config["instruments"])
 
         avg_day_transaction_threshold_config = scanner_config["avg_day_transaction_threshold"]
         avg_day_transaction_period = avg_day_transaction_threshold_config["period"]

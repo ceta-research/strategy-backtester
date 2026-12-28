@@ -46,7 +46,7 @@ SIM_KEYS_V2 = {"max_positions", "order_value", "target_pct", "stop_pct", "max_ho
                "time_stop_bars", "use_atr_stop", "atr_multiplier", "exit_reentry_range",
                "sizing_type", "sizing_pct", "max_order_value",
                "max_positions_per_instrument",
-               "ranking_type", "ranking_window_days"}
+               "ranking_type", "ranking_window_days", "payout"}
 
 # Exchange-specific SQL defaults for symbol/exchange filtering
 EXCHANGE_SQL_DEFAULTS = {
@@ -112,6 +112,12 @@ def run_intraday_pipeline(config_path: str) -> SweepResult:
             sim_params[key] = vals
         else:
             sql_params[key] = vals
+
+    for i, payout in enumerate(sim_params.get("payout", [])):
+        if payout is None:
+            continue
+        if not isinstance(payout, dict) or payout.get("type", "fixed") not in ("fixed", "percentage"):
+            raise ValueError(f"payout[{i}].type: fixed or percentage")
 
     sql_combos = list(_cartesian(sql_params))
     sim_combos = list(_cartesian(sim_params))

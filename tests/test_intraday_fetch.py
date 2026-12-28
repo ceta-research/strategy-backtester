@@ -16,6 +16,8 @@ from engine.errors import DataFetchError
 from engine.intraday_pipeline import SQL_BUILDERS_V2, run_intraday_pipeline
 from lib import backtest_result, provenance
 from lib.cr_client import CetaResearch, CetaResearchError
+from lib.ensemble_curve import load_equity_curve_from_result
+from lib.equity_curve import Frequency
 from scripts import cloud_main, cloud_main_eod
 from tests.api_stub import parquet_bytes, stub_queries
 from tests.test_hosted import run_main, stub_data, synthetic_config  # noqa: F401
@@ -42,6 +44,45 @@ def _signals():
         ("TEST.NS", "2024-01-15", 16, [100, 101, 102], 0.05, 0.001),
         ("TEST.NS", "2024-01-16", 16, [100, 101, 102], 0.05, 0.001),
     )
+
+
+def test_hold_and_payout_sweeps_reuse_signals_and_change_the_account(tmp_path, monkeypatch, orb):
+    orb["exit"]["max_hold_bars"] = [1, 2]
+    orb["simulation"].update(eod_buffer_bars=0, payout=[None, {"type": "fixed", "value": 500, "interval_days": 1}])
+    path = tmp_path / "orb.json"
+    path.write_text(json.dumps(orb))
+    sent = stub_queries(monkeypatch, Mock(side_effect=[_signals(), []]))
+    sweep = run_intraday_pipeline(path)
+    assert len(sent) == 2  # one signal query and one enrichment query
+    assert len(sweep.configs) == 4
+    balances = {}
+    for params, result in sweep.configs:
+        limit = params["max_hold_bars"]
+        assert [t["exit_price"] for t in result.trades] == [100 + limit] * 2
+        balances[limit, bool(params["payout"])] = result.equity_curve[-1][1]
+    for limit in (1, 2):
+        assert balances[limit, False] - balances[limit, True] == pytest.approx(1000)
+
+
+def test_unknown_payout_doesnt_become_a_fixed_withdrawal(tmp_path, monkeypatch, orb):
+    orb["simulation"]["payout"] = [None, {"type": "percent", "value": 10}]
+    path = tmp_path / "orb.json"
+    path.write_text(json.dumps(orb))
+    sent = stub_queries(monkeypatch, lambda *args: [])
+    with pytest.raises(ValueError, match=r"payout\[1\]\.type"):
+        run_intraday_pipeline(path)
+    assert not sent
+
+
+def test_saved_intraday_sweep_annualizes_on_trading_days(tmp_path, monkeypatch, orb):
+    path = tmp_path / "orb.json"
+    path.write_text(json.dumps(orb))
+    stub_queries(monkeypatch, Mock(side_effect=[_signals(), []]))
+    sweep = run_intraday_pipeline(path)
+    output = tmp_path / "result.json"
+    sweep.save(output, catalog=False)
+    curve, _ = load_equity_curve_from_result(output)
+    assert curve.frequency == Frequency.DAILY_TRADING
 
 
 @pytest.mark.parametrize("chunk_months, reason", [(1, "2024-02-01"), (12, "RVOL+ATR")])

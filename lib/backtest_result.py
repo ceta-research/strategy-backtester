@@ -618,6 +618,7 @@ class SweepResult:
                 "summary": d["summary"],
                 "benchmark": d.get("benchmark"),
                 "comparison": d.get("comparison"),
+                "equity_curve_frequency": d["equity_curve_frequency"],
                 "equity_curve": d.get("equity_curve", []),
                 "trades": d.get("trades", []),
                 **({"universe": d["universe"]} if "universe" in d else {}),

@@ -5,7 +5,7 @@ The pipeline dispatches to the correct generator based on strategy_type in confi
 """
 
 import math
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from functools import cache, partial
 from typing import Protocol
@@ -15,7 +15,7 @@ import polars as pl
 from engine.config_loader import NEXT_OPEN, get_scanner_config_iterator
 from engine.errors import DataFetchError as DataFetchError, reading
 from engine.run_checks import sessions_of
-from engine.scanner import create_scanner_signals
+from engine.scanner import create_scanner_signals, filter_instruments
 from engine.utils import numeric_column
 from lib.provenance import warn
 
@@ -239,6 +239,25 @@ def rank_by_score(scores: dict[str, float]) -> list[str]:
     return sorted(scores, key=lambda inst: (-scores[inst], inst))
 
 
+def generate_by_scanner(context, bars, generate):
+    """Keep rankings, regime calculations and holdings local to each scanner."""
+    # A walk-forward holdout has one chosen scanner but still receives the training sweep's bars.
+    if "walk_forward" not in context and all(len(values) == 1 for values in context["scanner_config_input"].values()):
+        return generate(context, bars)
+
+    frames = []
+    for scanner in get_scanner_config_iterator(context):
+        scanner_id = scanner.pop("id")
+        inputs = {key: [value] for key, value in scanner.items()}
+        selected = filter_instruments(bars, scanner["instruments"])
+        if selected.is_empty():
+            continue
+        orders = generate({**context, "scanner_config_input": inputs}, selected)
+        if not orders.is_empty():
+            frames.append(orders.with_columns(scanner_config_ids=pl.lit(str(scanner_id))))
+    return pl.concat(frames, how="vertical_relaxed") if frames else empty_orders()
+
+
 def run_scanner(context: dict, df_tick_data: pl.DataFrame) -> tuple[dict[int, set], pl.DataFrame]:
     """Run the standard scanner phase: liquidity + price filter, return tagged df.
 
@@ -275,10 +294,8 @@ def _scan(context, df_tick_data):
     # bhavcopy renames masquerade as young listings — interpret accordingly).
     # Left-edge exemption: an instrument whose first bar falls within 7 days
     # of the loaded window's start predates the window (listing date unknown)
-    # and is treated as mature. Sweeping different values in one run is
-    # disallowed: entry/regime state is computed from the UNION-tagged
-    # universe before per-config order intersection, so arms would leak into
-    # each other — run separate configs instead.
+    # and is treated as mature. Callers that bypass generate_by_scanner
+    # must still supply a single age because they share one universe.
     _age_values = {
         sc.get("min_real_history_days", 0)
         for sc in get_scanner_config_iterator(context)
@@ -307,22 +324,7 @@ def _scan(context, df_tick_data):
 
     shortlist_tracker = {}
     for scanner_config in get_scanner_config_iterator(context):
-        df_scan = df.clone()
-
-        filter_exprs = []
-        for instrument in scanner_config["instruments"]:
-            if instrument["symbols"]:
-                filter_exprs.append(
-                    (pl.col("exchange") == instrument["exchange"])
-                    & (pl.col("symbol").is_in(instrument["symbols"]))
-                )
-            else:
-                filter_exprs.append(pl.col("exchange") == instrument["exchange"])
-        if filter_exprs:
-            combined = filter_exprs[0]
-            for expr in filter_exprs[1:]:
-                combined = combined | expr
-            df_scan = df_scan.filter(combined)
+        df_scan = filter_instruments(df, scanner_config["instruments"])
 
         atc = scanner_config["avg_day_transaction_threshold"]
         df_scan = df_scan.with_columns(
@@ -438,6 +440,16 @@ def fill_at(epochs, closes, opens, j, keep_close_on=None):
     """
     ep, px, _ = fill_at_with_close_flag(epochs, closes, opens, j, keep_close_on=keep_close_on)
     return ep, px
+
+
+def last_valid_close(epochs, closes, start_idx, *, through=None):
+    """Last usable close in the holding period, never a price from before entry."""
+    end = len(epochs) if through is None else bisect_right(epochs, through)
+    for i in range(end - 1, start_idx - 1, -1):
+        price = closes[i]
+        if price is not None and math.isfinite(price) and price > 0:
+            return epochs[i], price
+    return None, None
 
 
 def hold_to_rebalance(epochs, closes, opens, first_idx, exit_date, entry_price, stop_loss_pct,
@@ -561,11 +573,8 @@ def walk_forward_exit(
             if reached_peak and c <= trail_high * (1 - trailing_stop_fraction):
                 return _exit_at(j)
 
-    # No exit trigger found - exit at last available bar
-    if len(epochs) > start_idx:
-        return (epochs[-1], closes[-1], True) if return_at_close else (epochs[-1], closes[-1])
-
-    return (None, None, False) if return_at_close else (None, None)
+    ep, price = last_valid_close(epochs, closes, start_idx)
+    return (ep, price, price is not None) if return_at_close else (ep, price)
 
 
 def compute_direction_score(df_tick_data: pl.DataFrame, n_day_ma: int = 3) -> dict:
@@ -937,24 +946,7 @@ def apply_liquidity_filter(df_tick_data: pl.DataFrame, context: dict) -> pl.Data
     shortlist_tracker = {}
 
     for scanner_config in get_scanner_config_iterator(context):
-        df = df_tick_data.clone()
-
-        # Exchange/symbol filter
-        filter_exprs = []
-        for instrument in scanner_config["instruments"]:
-            if instrument["symbols"]:
-                filter_exprs.append(
-                    (pl.col("exchange") == instrument["exchange"])
-                    & (pl.col("symbol").is_in(instrument["symbols"]))
-                )
-            else:
-                filter_exprs.append(pl.col("exchange") == instrument["exchange"])
-
-        if filter_exprs:
-            combined = filter_exprs[0]
-            for expr in filter_exprs[1:]:
-                combined = combined | expr
-            df = df.filter(combined)
+        df = filter_instruments(df_tick_data, scanner_config["instruments"])
 
         # Rolling avg turnover
         atc = scanner_config["avg_day_transaction_threshold"]

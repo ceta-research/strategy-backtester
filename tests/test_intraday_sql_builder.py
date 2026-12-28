@@ -1,6 +1,9 @@
 """Tests for engine/intraday_sql_builder.py"""
 
 import os
+import sqlite3
+
+import pytest
 import sys
 import unittest
 
@@ -18,6 +21,27 @@ SIGNAL_CFG = {
     "or_window": 15,
     "max_entry_bar": 120,
 }
+
+
+@pytest.mark.parametrize("build", [build_orb_signal_sql, build_vwap_mr_signal_sql])
+def test_first_session_uses_the_previous_bar_per_symbol_without_trading_the_seed(build):
+    db = sqlite3.connect(":memory:")
+    db.execute("ATTACH ':memory:' AS fmp")
+    db.execute("CREATE TABLE fmp.stock_eod(symbol, date, open REAL, close REAL, high REAL, low REAL, volume)")
+    db.executemany("INSERT INTO fmp.stock_eod VALUES (?, ?, 120, 120, 125, 115, ?)", [
+        ("A.NS", "2019-11-01", 8e6), ("A.NS", "2020-01-06", 7e6), ("A.NS", "2020-01-07", 0),
+        ("B.NS", "2020-01-03", 2e6), ("B.NS", "2020-01-06", 9e6), ("B.NS", "2020-01-07", 0),
+        ("C.NS", "2020-01-06", 0),
+    ])
+
+    def selected(start, end):
+        sql = build({**SIGNAL_CFG, "start_date": start, "end_date": end})
+        ctes = sql.split("bench AS (")[0].rstrip().rstrip(",")
+        return db.execute(ctes + " SELECT trade_date, symbol FROM filtered_eod ORDER BY 1, 2").fetchall()
+
+    first, last = "2020-01-06", "2020-01-07"
+    expected = [(first, "A.NS"), (last, "A.NS"), (last, "B.NS")]
+    assert selected(first, last) == selected(first, first) + selected(last, last) == expected
 
 
 class TestBuildOrbSignalSql(unittest.TestCase):

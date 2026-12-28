@@ -19,6 +19,7 @@ Based on:
 """
 
 import time
+from functools import cache, partial
 from datetime import datetime, timezone
 
 import polars as pl
@@ -30,6 +31,7 @@ from engine.config_loader import (
 from engine.data_provider import _frame
 from engine.errors import DataFetchError, reading
 from engine.signals.base import (
+    generate_by_scanner,
     OrderBuffer, epoch_index, finalize_orders, instrument_bars,
     exit_fill_param, fill_opens, fundamentals_lag, hold_to_rebalance, rank_by_score, register_strategy, scanned_bars,
 )
@@ -376,6 +378,15 @@ def compute_composite_scores(
 # Signal generator
 # -----------------------------------------------------------------------
 
+def generate_rebalance_orders(context, bars, fetch, generate):
+    """Share each exchange's fundamentals query and coverage report across the sweep."""
+    coverage = Coverage()
+    run = partial(generate, fundamentals=cache(fetch), coverage=coverage)
+    orders = generate_by_scanner(context, bars, run)
+    coverage.warn()
+    return orders
+
+
 def rebalance_scanner_ids(scanned, epochs):
     """Only keep scanner tags for dates that can start a position."""
     by_epoch = {epoch: {} for epoch in epochs}
@@ -428,6 +439,9 @@ class FactorCompositeSignalGenerator:
     """Multi-factor composite with monthly rebalancing."""
 
     def generate_orders(self, context: dict, df_tick_data: pl.DataFrame) -> pl.DataFrame:
+        return generate_rebalance_orders(context, df_tick_data, fetch_fundamentals, self._generate_orders)
+
+    def _generate_orders(self, context, df_tick_data, fundamentals, coverage):
         print("\n--- Factor Composite Signal Generation ---")
         t0 = time.time()
 
@@ -466,7 +480,7 @@ class FactorCompositeSignalGenerator:
         # Phase 3: Fetch fundamental data
         t1 = time.time()
         exchanges = list({inst.split(":")[0] for inst in df_trimmed["instrument"].unique().to_list()})
-        df_fund = fetch_fundamentals(exchanges)
+        df_fund = fundamentals(tuple(sorted(exchanges)))
         fund_elapsed = round(time.time() - t1, 2)
         print(f"  Fundamentals: {fund_elapsed}s")
 
@@ -485,7 +499,6 @@ class FactorCompositeSignalGenerator:
         # Phase 5: Generate orders per entry x exit config
         t2 = time.time()
         all_order_rows = OrderBuffer()
-        coverage = Coverage()
         lag_days = fundamentals_lag(context)
 
         # Precompute per-instrument daily price series for stop-loss walk
@@ -591,7 +604,6 @@ class FactorCompositeSignalGenerator:
                             "exit_at_close": exit_at_close,
                         })
 
-        coverage.warn()
         elapsed = round(time.time() - t2, 2)
 
         if not all_order_rows:

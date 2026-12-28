@@ -14,7 +14,7 @@ from engine.config_loader import get_entry_config_iterator, get_exit_config_iter
 from engine.exits import (
     ExitTracker, anomalous_drop, end_of_data, trailing_stop, below_min_hold,
 )
-from engine.signals.base import EXIT_ORDERS_SCHEMA, OrderBuffer, add_next_day_values, epoch_index
+from engine.signals.base import EXIT_ORDERS_SCHEMA, OrderBuffer, add_next_day_values, epoch_index, last_valid_close
 from engine.utils import numeric_column
 from lib.provenance import warn
 
@@ -301,6 +301,13 @@ def _walk_exits(bars, idx, entry, configs, drop_threshold):
         last_close = close_price
         if tracker.all_fired(len(configs)):
             break
+    if not tracker.all_fired(len(configs)):
+        ep, price = last_valid_close(epochs, closes, idx)
+        if ep is not None:
+            decision = end_of_data(ep, ep, price)
+            for config in configs:
+                if not tracker.has_fired(config["id"]):
+                    _record_exit(exits, entry, decision, config["id"], None)
     return exits
 
 

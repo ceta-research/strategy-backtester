@@ -24,17 +24,18 @@ from engine.config_loader import (
 )
 from engine.errors import reading
 from engine.signals.base import (
-    OrderBuffer, epoch_index, finalize_orders, instrument_bars,
+    OrderBuffer, finalize_orders, instrument_bars, last_valid_close,
     exit_fill_param, fill_at_with_close_flag, fill_opens, fundamentals_lag, rank_by_score, register_strategy, scanned_bars,
 )
 from engine.signals.factor_composite import (
-    Coverage,
+    generate_rebalance_orders,
     _fmp_symbol_to_instrument,
     _epoch_to_ym,
     EXCHANGE_SUFFIX,
     US_EXCHANGES,
     SECONDS_PER_DAY,
     _empty_orders,
+    _ranked_entry,
     rebalance_scanner_ids,
     _build_exchange_filter,
     published_by,
@@ -261,6 +262,9 @@ class TrendingValueSignalGenerator:
     """Trending Value: quality screen -> growth ranking -> hold with trailing stop."""
 
     def generate_orders(self, context: dict, df_tick_data: pl.DataFrame) -> pl.DataFrame:
+        return generate_rebalance_orders(context, df_tick_data, fetch_quality_growth_data, self._generate_orders)
+
+    def _generate_orders(self, context, df_tick_data, fundamentals, coverage):
         print("\n--- Trending Value Signal Generation ---")
         t0 = time.time()
 
@@ -274,7 +278,7 @@ class TrendingValueSignalGenerator:
         # Phase 2: Fetch fundamental data
         t1 = time.time()
         exchanges = list({inst.split(":")[0] for inst in df_trimmed["instrument"].unique().to_list()})
-        df_fund = fetch_quality_growth_data(exchanges)
+        df_fund = fundamentals(tuple(sorted(exchanges)))
         print(f"  Fundamentals: {round(time.time() - t1, 2)}s")
 
         # Phase 3: Build per-instrument daily price series
@@ -290,7 +294,6 @@ class TrendingValueSignalGenerator:
         # Phase 4: Generate orders per config
         t2 = time.time()
         all_order_rows = OrderBuffer()
-        coverage = Coverage()
 
         for entry_config in get_entry_config_iterator(context):
             max_dta = entry_config["max_debt_to_assets"]
@@ -310,19 +313,47 @@ class TrendingValueSignalGenerator:
 
             for exit_config in get_exit_config_iterator(context):
                 min_hold_days = exit_config["min_hold_days"]
-                trailing_stop_pct = exit_config["trailing_stop_pct"] / 100.0
 
                 # Position tracking across rebalance periods
-                held = {}  # {instrument: {entry_epoch, entry_price, highest_close}}
+                held = {}
                 before = len(all_order_rows)
 
-                for ri, reb_epoch in enumerate(rebalance_epochs):
-                    eligible = set(scanner_ids_by_epoch[reb_epoch])
-                    if len(eligible) < 3:
-                        continue
+                def sell(inst, exit_epoch, exit_price, at_close):
+                    pos = held.pop(inst)
+                    if exit_price is None:
+                        warn("position_dropped")
+                        return
+                    all_order_rows.append({
+                        "instrument": inst,
+                        "entry_epoch": pos["entry_epoch"],
+                        "exit_epoch": exit_epoch,
+                        "entry_price": pos["entry_price"],
+                        "exit_price": exit_price,
+                        "entry_volume": 0.0,
+                        "exit_volume": 0.0,
+                        "scanner_config_ids": pos["scanner_ids"],
+                        "entry_config_ids": str(entry_config["id"]),
+                        "exit_config_ids": str(exit_config["id"]),
+                        "exit_at_close": at_close,
+                    })
 
+                # A skipped screen still ends a stop interval. Walk the tail after the last screen too.
+                for ri, reb_epoch in enumerate([*rebalance_epochs, end_epoch]):
+                    final = ri == len(rebalance_epochs)
+                    eligible = set() if final else set(scanner_ids_by_epoch[reb_epoch])
                     entry_date = next_trading_day.get(reb_epoch)
-                    if entry_date is None:
+                    rebalance = len(eligible) >= 3 and entry_date is not None
+
+                    for inst, pos in list(held.items()):
+                        daily = inst_daily[inst]
+                        stop = _trailing_exit(daily, pos, reb_epoch, exit_config, rebalance)
+                        if stop is not None:
+                            sell(inst, *stop)
+                        elif final:
+                            sell(inst, *last_valid_close(daily["epochs"], daily["closes"], pos["entry_idx"],
+                                                         through=end_epoch), True)
+
+                    if not rebalance:
                         continue
 
                     # --- Quality screen ---
@@ -337,83 +368,13 @@ class TrendingValueSignalGenerator:
                     )
                     top_n_set = set(ranked[:top_n])
 
-                    # --- Check trailing stop between prev rebalance and now ---
-                    prev_reb = rebalance_epochs[ri - 1] if ri > 0 else start_epoch
-                    stopped_out = []
-
                     for inst, pos in list(held.items()):
-                        daily = inst_daily.get(inst)
-                        if not daily:
-                            continue
-
-                        for j, ep in enumerate(daily["epochs"]):
-                            if ep <= prev_reb or ep > reb_epoch:
-                                continue
-                            c = daily["closes"][j]
-                            if c is None:
-                                continue
-
-                            # Track peak
-                            if c > pos["highest_close"]:
-                                pos["highest_close"] = c
-
-                            # Trailing stop: only after min hold
-                            hold_days = (ep - pos["entry_epoch"]) / SECONDS_PER_DAY
-                            if hold_days >= min_hold_days:
-                                stop = pos["highest_close"] * (1 - trailing_stop_pct)
-                                if c <= stop:
-                                    stopped_out.append((inst, *fill_at_with_close_flag(
-                                        daily["epochs"], daily["closes"], fill_opens(exit_config, daily["opens"]), j,
-                                        keep_close_on=reb_epoch)))
-                                    break
-
-                    for inst, exit_ep, exit_px, exit_at_close in stopped_out:
-                        pos = held.pop(inst)
-                        scanner_ids = scanner_ids_by_epoch[pos["reb_epoch"]].get(inst) or "0"
-                        all_order_rows.append({
-                            "instrument": inst,
-                            "entry_epoch": pos["entry_epoch"],
-                            "exit_epoch": exit_ep,
-                            "entry_price": pos["entry_price"],
-                            "exit_price": exit_px,
-                            "entry_volume": 0.0,
-                            "exit_volume": 0.0,
-                            "scanner_config_ids": scanner_ids,
-                            "entry_config_ids": str(entry_config["id"]),
-                            "exit_config_ids": str(exit_config["id"]),
-                            "exit_at_close": exit_at_close,
-                        })
-
-                    # --- Rebalance exit: stocks out of top-N and past min hold ---
-                    rebalance_exits = []
-                    for inst, pos in list(held.items()):
-                        if inst in top_n_set:
-                            continue  # still in top-N, keep
                         hold_days = (reb_epoch - pos["entry_epoch"]) / SECONDS_PER_DAY
-                        if hold_days >= min_hold_days:
-                            rebalance_exits.append(inst)
-
-                    for inst in rebalance_exits:
-                        pos = held.pop(inst)
-                        # Exit at close on rebalance day
-                        exit_px = _get_close(inst_daily, inst, reb_epoch, since=pos["entry_epoch"])
-                        if exit_px is None:
-                            warn("position_dropped")
-                            continue
-                        scanner_ids = scanner_ids_by_epoch[pos["reb_epoch"]].get(inst) or "0"
-                        all_order_rows.append({
-                            "instrument": inst,
-                            "entry_epoch": pos["entry_epoch"],
-                            "exit_epoch": reb_epoch,
-                            "entry_price": pos["entry_price"],
-                            "exit_price": exit_px,
-                            "entry_volume": 0.0,
-                            "exit_volume": 0.0,
-                            "scanner_config_ids": scanner_ids,
-                            "entry_config_ids": str(entry_config["id"]),
-                            "exit_config_ids": str(exit_config["id"]),
-                            "exit_at_close": True,
-                        })
+                        if inst not in top_n_set and hold_days >= min_hold_days:
+                            daily = inst_daily[inst]
+                            _, price = last_valid_close(daily["epochs"], daily["closes"], pos["entry_idx"],
+                                                        through=reb_epoch)
+                            sell(inst, reb_epoch, price, True)
 
                     # --- Entry: new positions only ---
                     for inst in ranked[:top_n]:
@@ -422,81 +383,22 @@ class TrendingValueSignalGenerator:
                         if len(held) >= top_n:
                             break  # portfolio full
 
-                        entry_px = _get_open(inst_daily, inst, entry_date)
-                        if entry_px is None or entry_px <= 0:
-                            entry_px = _get_close(inst_daily, inst, entry_date)
-                        if entry_px is None or entry_px <= 0:
+                        entry = _ranked_entry(inst, inst_daily, entry_date)
+                        if entry is None:
                             continue
-
+                        _, idx, price = entry
                         held[inst] = {
                             "entry_epoch": entry_date,
-                            "entry_price": entry_px,
-                            "highest_close": entry_px,
-                            "reb_epoch": reb_epoch,
+                            "entry_idx": idx,
+                            "next_idx": idx,
+                            "entry_price": price,
+                            "highest_close": price,
+                            "scanner_ids": scanner_ids_by_epoch[reb_epoch][inst],
                         }
-
-                # --- Final: close remaining positions via trailing stop walk to end ---
-                for inst, pos in list(held.items()):
-                    daily = inst_daily.get(inst)
-                    if not daily:
-                        continue
-
-                    last_reb = rebalance_epochs[-1] if rebalance_epochs else start_epoch
-                    exit_ep = None
-                    exit_px = None
-                    exit_at_close = True
-
-                    for j, ep in enumerate(daily["epochs"]):
-                        if ep <= last_reb or ep < pos["entry_epoch"]:
-                            continue
-                        if ep > end_epoch:
-                            break
-                        c = daily["closes"][j]
-                        if c is None:
-                            continue
-
-                        if c > pos["highest_close"]:
-                            pos["highest_close"] = c
-
-                        hold_days = (ep - pos["entry_epoch"]) / SECONDS_PER_DAY
-                        if hold_days >= min_hold_days:
-                            stop = pos["highest_close"] * (1 - trailing_stop_pct)
-                            if c <= stop:
-                                exit_ep, exit_px, exit_at_close = fill_at_with_close_flag(
-                                    daily["epochs"], daily["closes"],
-                                    fill_opens(exit_config, daily["opens"]), j)
-                                break
-
-                        exit_ep = ep
-                        exit_px = c  # update to latest
-                        exit_at_close = True
-
-                    if exit_ep is None or exit_px is None:
-                        exit_ep, exit_px = _last_close(daily, end_epoch, since=pos["entry_epoch"])
-                        if exit_px is None:
-                            warn("position_dropped")
-                            continue
-
-                    if exit_ep and exit_px:
-                        scanner_ids = scanner_ids_by_epoch[pos["reb_epoch"]].get(inst) or "0"
-                        all_order_rows.append({
-                            "instrument": inst,
-                            "entry_epoch": pos["entry_epoch"],
-                            "exit_epoch": exit_ep,
-                            "entry_price": pos["entry_price"],
-                            "exit_price": exit_px,
-                            "entry_volume": 0.0,
-                            "exit_volume": 0.0,
-                            "scanner_config_ids": scanner_ids,
-                            "entry_config_ids": str(entry_config["id"]),
-                            "exit_config_ids": str(exit_config["id"]),
-                            "exit_at_close": exit_at_close,
-                        })
 
                 n_orders = len(all_order_rows) - before
                 print(f"    Config {entry_config['id']}_{exit_config['id']}: {n_orders} orders")
 
-        coverage.warn()
         elapsed = round(time.time() - t2, 2)
 
         if not all_order_rows:
@@ -529,39 +431,22 @@ class TrendingValueSignalGenerator:
         }
 
 
-def _get_open(inst_daily: dict, inst: str, epoch: int) -> float | None:
-    """Look up open price for an instrument at a specific epoch."""
-    daily = inst_daily.get(inst)
-    if not daily or "opens" not in daily:
-        return None
-    try:
-        idx = epoch_index(daily["epochs"], epoch)
-        return daily["opens"][idx]
-    except ValueError:
-        return None
-
-
-def _get_close(inst_daily: dict, inst: str, epoch: int, *, since=None) -> float | None:
-    """Use an earlier close only when the entire bar is missing."""
-    daily = inst_daily.get(inst)
-    if not daily:
-        return None
-    try:
-        idx = epoch_index(daily["epochs"], epoch)
-        return daily["closes"][idx]
-    except ValueError:
-        return _last_close(daily, epoch, since=since)[1]
-
-
-def _last_close(daily, end_epoch, *, since):
-    """Last close through end_epoch, bounded by the entry date for exits."""
-    epochs = daily["epochs"]
-    for j in range(bisect_right(epochs, end_epoch) - 1, -1, -1):
-        if since is not None and epochs[j] < since:
-            break
-        if daily["closes"][j] is not None:
-            return epochs[j], daily["closes"][j]
-    return None, None
+def _trailing_exit(daily, pos, through, exit_config, rebalance):
+    """Advance the stop through this period's close even if the screen can't run."""
+    epochs, closes = daily["epochs"], daily["closes"]
+    stop_fraction = exit_config["trailing_stop_pct"] / 100.0
+    end = bisect_right(epochs, through)
+    for j in range(pos["next_idx"], end):
+        close = closes[j]
+        if close is None:
+            continue
+        pos["highest_close"] = max(pos["highest_close"], close)
+        held_days = (epochs[j] - pos["entry_epoch"]) / SECONDS_PER_DAY
+        if held_days >= exit_config["min_hold_days"] and close <= pos["highest_close"] * (1 - stop_fraction):
+            return fill_at_with_close_flag(epochs, closes, fill_opens(exit_config, daily["opens"]), j,
+                                           keep_close_on=through if rebalance else None)
+    pos["next_idx"] = end
+    return None
 
 
 register_strategy("trending_value", TrendingValueSignalGenerator)

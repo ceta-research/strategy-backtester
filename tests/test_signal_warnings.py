@@ -278,36 +278,66 @@ def without_close(df, days, symbols=synth.SYMBOLS):
     return df.with_columns(pl.when(gone).then(None).otherwise(pl.col("close")).alias("close"))
 
 
-@pytest.mark.parametrize("strategy,days,crashes", [
-    ("eod_breakout", [N_DAYS - 2], None),
-    ("momentum_cascade", [N_DAYS - 2], None),
-    ("quality_dip_tiered", [N_DAYS - 2], {("S3", 680): 0.8}),
+@pytest.mark.parametrize("strategy,crashes", [
+    ("eod_breakout", None),
+    ("momentum_cascade", None),
+    ("quality_dip_tiered", {("S3", 680): 0.8}),
 ])
-def test_a_position_with_no_close_to_end_on_is_counted(strategy, days, crashes, monkeypatch):
+def test_tail_gaps_keep_every_position_with_a_close_since_entry(strategy, crashes, monkeypatch):
     df = synth.bars(crashes)
     whole, said = generate(strategy, df, monkeypatch)
-    left, lost = generate(strategy, without_close(df, days), monkeypatch)
-    assert "position_dropped" not in said and left.height < whole.height
-    assert lost["position_dropped"] == whole.height - left.height
+    last = N_DAYS - 3
+    orders, warnings = generate(strategy, without_close(df, [last + 1]), monkeypatch)
+    # The last raw bar supplies next-open fields. The exit walk ends one bar earlier.
+    priced = whole.filter(pl.col("entry_epoch") <= day(last))
+    unknown = whole.height - priced.height
+    assert said == {} and warnings.get("position_dropped", 0) == unknown
+    keys = ["instrument", "entry_epoch", "entry_config_ids"]
+    assert_frame_equal(orders.select(keys), priced.select(keys), check_row_order=False)
+    closed = orders.filter(pl.col("exit_epoch") == day(last), pl.col("exit_at_close"))
+    assert closed.height
+    for symbol in closed["instrument"].unique():
+        prices = closed.filter(pl.col("instrument") == symbol)["exit_price"]
+        assert set(prices) == {synth.at(df, symbol.split(":")[1], last, "close")}
 
 
 @pytest.mark.parametrize("copies", [1, 2])
-def test_eod_technical_counts_each_entry_and_exit_config_it_loses(copies, monkeypatch):
-    """Entry configs that share a signal, and exit configs that share an exit, share one order row."""
+def test_technical_tail_gap_keeps_all_entry_and_exit_configs(copies, monkeypatch):
     df = synth.bars({("S2", N_DAYS - 20): 0.95})
     entry = {"direction_score": [{"n_day_ma": 3, "score": 0.54}] * copies}
     exit = {"trailing_stop_pct": [1, 90, 95], "min_hold_time_days": [0]}
     whole, said = generate("eod_technical", df, monkeypatch, entry, exit)
     entries = whole.filter(pl.col("entry_epoch") < day(N_DAYS - 2)).select("instrument", "entry_epoch").unique().height
     left, lost = generate("eod_technical", without_close(df, [N_DAYS - 2, N_DAYS - 1]), monkeypatch, entry, exit)
-    kept = left["exit_config_ids"].str.split(",").list.len().sum()
-    assert "position_dropped" not in said and 0 < kept < 3 * entries
-    assert lost["position_dropped"] == copies * (3 * entries - kept)
+    assert said == lost == {}
+    assert set(left["entry_config_ids"]) == {",".join(str(i + 1) for i in range(copies))}
+    assert left["exit_config_ids"].str.split(",").list.len().sum() == 3 * entries
+    final = left.filter(pl.col("exit_reason") == "end_of_data")
+    assert set(final["exit_epoch"]) == {day(N_DAYS - 3)} and final["exit_at_close"].all()
 
 
-def test_trending_value_counts_a_holding_it_sells_on_a_day_with_no_close(monkeypatch):
-    _, said = generate("trending_value", without_close(synth.bars(), [547], ["S6"]), monkeypatch)  # 1 Jul 2020
-    assert said == {"position_dropped": 1}
+def test_trending_value_prices_a_null_rebalance_close_from_the_holding(monkeypatch):
+    bars = without_close(synth.bars(), [547], ["S6"])  # 1 Jul 2020
+    orders, said = generate("trending_value", bars, monkeypatch)
+    sale = orders.filter(pl.col("instrument") == "NSE:S6", pl.col("exit_epoch") == day(547))
+    assert sale.select("exit_price", "exit_at_close").rows() == [(synth.at(bars, "S6", 546, "close"), True)]
+    assert said == {}
+
+
+@pytest.mark.parametrize("screen, crash", [(456, 420), (639, 600)])
+@pytest.mark.parametrize("fill, offset", [("close", 0), ("next_open", 1)])
+def test_trending_value_checks_stops_even_when_only_two_stocks_pass(screen, crash, fill, offset, monkeypatch):
+    bars = synth.bars({("S6", crash): 0.7})
+    thin = (pl.col("date_epoch") == day(screen)) & ~pl.col("symbol").is_in(["S0", "S1"])
+    bars = bars.with_columns(pl.when(thin).then(0.0).otherwise(pl.col("volume")).alias("volume"))
+    cfg = synth.default_config("trending_value")
+    cfg["scanner"]["avg_day_transaction_threshold"] = [{"period": 1, "threshold": 100}]
+    cfg["exit"]["exit_fill"] = [fill]
+    synth.serve_fundamentals(monkeypatch)
+    orders = synth.generate(cfg, bars)
+    sales = orders.filter(pl.col("instrument") == "NSE:S6", pl.col("entry_epoch") == day(366))
+    assert sales.select("exit_epoch", "exit_at_close").rows() == [(day(crash + offset), not offset)]
+    assert not orders.filter(pl.col("exit_epoch") == day(screen)).height
 
 
 @pytest.mark.parametrize("strategy,entry_day,exit_config", [

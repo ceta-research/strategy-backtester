@@ -33,12 +33,13 @@ from engine.config_loader import (
     get_simulation_config_iterator,
 )
 from engine.constants import SECONDS_IN_ONE_DAY
-from engine.data_provider import resolve_provider
+from engine.data_provider import CRDataProvider, resolve_provider
 from engine import run_checks, simulator, walk_forward
 from engine.benchmark import Benchmark
 from engine.errors import DataFetchError
 from engine.execution import DEFAULT_SLIPPAGE_RATE
 from engine.ranking import sort_orders
+from engine.scanner import filter_instruments
 from engine.utils import config_masks, create_epoch_wise_instrument_stats
 from lib import provenance
 from lib.backtest_result import BacktestResult, SweepResult
@@ -91,7 +92,10 @@ def run_pipeline(config_path, data_provider=None):
     # correctly in SweepResult (e.g. "NSE+JPX").
     scanner = config["scanner_config_input"]
     exchange_set = scanner_exchanges(scanner)
-    symbols = {s for group in scanner["instruments"] for inst in group for s in inst["symbols"] or ()}
+    instruments = [inst for group in scanner["instruments"] for inst in group]
+    symbols = {s for inst in instruments for s in inst["symbols"] or ()}
+    # A single unrestricted scanner needs the whole exchange, including for the session count.
+    fetch_symbols = sorted(symbols) if all(inst["symbols"] for inst in instruments) else None
     if not exchange_set:
         exchange = "UNKNOWN"
     elif len(exchange_set) == 1:
@@ -119,7 +123,9 @@ def run_pipeline(config_path, data_provider=None):
     filter_bars = getattr(data_provider, "filter_oscillations", None) if rolling else None
     df_tick_data = data_provider.fetch_ohlcv(
         exchanges=exchanges,
-        symbols=list(symbols) if symbols else None,
+        symbols=fetch_symbols,
+        **({"by_venue": True} if isinstance(data_provider, CRDataProvider) and
+           exchange_set & (CRDataProvider.US_EXCHANGES - {"US"}) else {}),
         start_epoch=static["start_epoch"],
         end_epoch=static["end_epoch"],
         prefetch_days=static["prefetch_days"],
@@ -127,7 +133,7 @@ def run_pipeline(config_path, data_provider=None):
     )
     if not df_tick_data.is_empty():
         start = static["start_epoch"] - static["prefetch_days"] * SECONDS_IN_ONE_DAY
-        df_tick_data = run_checks.keep_sessions(df_tick_data, provider_type, data_provider, symbols, start,
+        df_tick_data = run_checks.keep_sessions(df_tick_data, provider_type, data_provider, fetch_symbols, start,
                                                 static["end_epoch"], centered=not rolling)
     if df_tick_data.is_empty():
         return sweep.stop("no price data for the config's instruments and dates")
@@ -193,12 +199,6 @@ def _run_window(config, df_tick_data, sweep, get_benchmark):
 
     benchmark = get_benchmark() if get_benchmark else None
 
-    # Build epoch-wise instrument stats (used by simulator + ranking)
-    print("\n--- Building Instrument Stats ---")
-    stats_start = time.time()
-    epoch_wise_instrument_stats = create_epoch_wise_instrument_stats(df_tick_data)
-    print(f"  Stats built: {round(time.time() - stats_start, 2)}s")
-
     # Build config ID lookup for 3-way intersection
     scanner_masks, entry_masks, exit_masks = config_masks(df_orders)
 
@@ -206,7 +206,20 @@ def _run_window(config, df_tick_data, sweep, get_benchmark):
     print(f"\n--- Simulation ({total_configs} configs) ---")
     config_num = 0
 
+    # Stats also define the portfolio's valuation dates. Reuse them only for the same universe.
+    previous_instruments = None
     for scanner_cfg in get_scanner_config_iterator(config):
+        instruments = scanner_cfg["instruments"]
+        if instruments != previous_instruments:
+            scanner_bars = df_tick_data
+            if len(config["scanner_config_input"]["instruments"]) > 1 or "walk_forward" in config:
+                scanner_bars = filter_instruments(df_tick_data, instruments)
+                # A scanner with no bars stays in cash on the sweep's calendar.
+                if scanner_bars.is_empty() or scanner_bars["date_epoch"].max() < context["start_epoch"]:
+                    scanner_bars = df_tick_data
+            epoch_wise_instrument_stats = create_epoch_wise_instrument_stats(scanner_bars)
+            previous_instruments = instruments
+
         for entry_cfg in get_entry_config_iterator(config):
             for exit_cfg in get_exit_config_iterator(config):
                 for sim_cfg in get_simulation_config_iterator(config):
@@ -224,7 +237,7 @@ def _run_window(config, df_tick_data, sweep, get_benchmark):
                     # Rank/sort orders
                     if len(df_config_orders) > 0:
                         df_config_orders = sort_orders(
-                            df_config_orders, sim_cfg, df_tick_data, epoch_wise_instrument_stats
+                            df_config_orders, sim_cfg, scanner_bars, epoch_wise_instrument_stats
                         )
 
                     # Run simulator

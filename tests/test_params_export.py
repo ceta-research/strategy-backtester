@@ -7,7 +7,7 @@ import sys
 import pytest
 import yaml
 
-from engine import params_export
+from engine import hosted, params_export
 from engine.config_loader import UNREAD_STATIC, load_config
 from engine.params_export import ROOT
 from engine.signals.base import _STRATEGY_REGISTRY
@@ -80,6 +80,15 @@ def test_options_are_the_compared_values_plus_the_else_branch(exported):
         },
         "strategies": {"trending_value": {"entry": {"rebalance_frequency": ["2yearly", "monthly", "quarterly", "yearly"]}}},
     }
+
+
+def test_hosted_options_match_the_engine_dispatches(exported):
+    for strategy, section, name in params_export.DISPATCHES:
+        options = exported["options"]
+        owner = options["shared"] if strategy is None else options["strategies"][strategy]
+        assert sorted(hosted.OPTIONS[f"{section}.{name}"]) == owner[section][name]
+    stop = params_export.Dispatch("engine/signals/momentum_cascade.py", "walk_exit", "stop_mode")
+    assert set(hosted.OPTIONS["exit.stop_mode"]) == params_export.dispatch_options(stop)
 
 
 def test_each_enum_default_is_one_of_its_options(exported):

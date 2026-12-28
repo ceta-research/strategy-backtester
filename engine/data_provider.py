@@ -354,7 +354,7 @@ class CRDataProvider:
 
     @reading("the price query")
     def fetch_ohlcv(self, exchanges, symbols=None, start_epoch=None, end_epoch=None, prefetch_days=400,
-                    drop_bad_bars=True):
+                    drop_bad_bars=True, *, by_venue=False):
         """Fetch OHLCV data from fmp.stock_eod.
 
         CRITICAL: Fetches from (start_epoch - prefetch_days * 86400) through end_epoch.
@@ -373,6 +373,8 @@ class CRDataProvider:
             prefetch_days: number of days to prefetch before start_epoch
             drop_bad_bars: False keeps the bars remove_price_oscillations drops. It reads later
                 closes, so a caller that must not look ahead turns it off.
+            by_venue: keep the US listing exchange for scanner filters, even for named symbols.
+                The instrument key stays US:<symbol> to match fundamentals.
 
         Returns:
             pl.DataFrame with columns: date_epoch, open, high, low, close, average_price,
@@ -380,106 +382,44 @@ class CRDataProvider:
         """
         fetch_start = start_epoch - (prefetch_days * SECONDS_IN_ONE_DAY)
 
-        # Build FMP symbol list: bare symbols + exchange suffix
-        fmp_symbols = []
-        symbol_exchange_map = {}  # fmp_symbol -> (exchange, bare_symbol)
-        for exchange in exchanges:
-            suffix = self.EXCHANGE_SUFFIX.get(exchange, "")
+        us = self.US_EXCHANGES.intersection(exchanges)
+        others = [e for e in exchanges if e not in us]
+        by_venue = bool(by_venue and us)
+        # Rule and benchmark runs can name a US symbol from another venue.
+        join_profile = us and (by_venue or not symbols)
+        queries = []
+        if join_profile:
+            venues = self.US_EXCHANGES - {"US"} if "US" in us else us
+            symbol_filter = f"AND e.symbol IN ({sql_literals(symbols)})" if symbols else ""
+            queries.append(f"""
+                SELECT CAST(e.dateEpoch AS BIGINT) AS date_epoch,
+                       e.open, e.high, e.low, e.close,
+                       (e.high + e.low + e.close) / 3.0 AS average_price,
+                       e.volume, e.symbol AS symbol{", p.exchange AS venue" if by_venue else ""}
+                FROM fmp.stock_eod e
+                JOIN fmp.profile p ON e.symbol = p.symbol
+                WHERE CAST(e.dateEpoch AS BIGINT) >= {fetch_start}
+                  AND CAST(e.dateEpoch AS BIGINT) <= {end_epoch}
+                  AND p.exchange IN ({sql_literals(sorted(venues))})
+                  {symbol_filter}
+            """)
+        if others or not join_profile:
+            suffixes = [self.EXCHANGE_SUFFIX.get(e, "") for e in (others if join_profile else exchanges)]
+            where = [f"CAST(dateEpoch AS BIGINT) >= {fetch_start}", f"CAST(dateEpoch AS BIGINT) <= {end_epoch}"]
             if symbols:
-                for s in symbols:
-                    fmp_sym = f"{s}{suffix}"
-                    fmp_symbols.append(fmp_sym)
-                    symbol_exchange_map[fmp_sym] = (exchange, s)
-            else:
-                # Without explicit symbols, filter by suffix pattern
-                symbol_exchange_map[suffix] = (exchange, None)
-
-        where_clauses = [
-            f"CAST(dateEpoch AS BIGINT) >= {fetch_start}",
-            f"CAST(dateEpoch AS BIGINT) <= {end_epoch}",
-        ]
-
-        # Determine if we need a profile join for US exchanges
-        us_exchanges = [e for e in exchanges if e in self.US_EXCHANGES]
-        non_us_exchanges = [e for e in exchanges if e not in self.US_EXCHANGES]
-
-        if fmp_symbols:
-            symbol_list = sql_literals(fmp_symbols)
-            where_clauses.append(f"symbol IN ({symbol_list})")
-        elif non_us_exchanges:
-            # Non-US: filter by suffix patterns
-            suffix_clauses = []
-            for exchange in non_us_exchanges:
-                suffix = self.EXCHANGE_SUFFIX.get(exchange, "")
-                if suffix:
-                    suffix_clauses.append(f"symbol LIKE '%{suffix}'")
-            if suffix_clauses:
-                where_clauses.append(f"({' OR '.join(suffix_clauses)})")
-
-        where = " AND ".join(where_clauses)
-
-        if us_exchanges and not fmp_symbols:
-            # US exchanges: join with profile to filter by exchange (excludes crypto/OTC)
-            # Expand "US" macro to actual exchange names for the profile join
-            actual_us_exchanges = set()
-            for e in us_exchanges:
-                if e == "US":
-                    actual_us_exchanges.update(["NASDAQ", "NYSE", "AMEX"])
-                else:
-                    actual_us_exchanges.add(e)
-            us_exchange_list = ", ".join(f"'{e}'" for e in sorted(actual_us_exchanges))
-            us_where = where
-            if non_us_exchanges:
-                # Mixed US + non-US: need UNION
-                non_us_sql = f"""
-                    SELECT
-                        CAST(dateEpoch AS BIGINT) AS date_epoch,
-                        open, high, low, close,
-                        (high + low + close) / 3.0 AS average_price,
-                        volume, symbol
-                    FROM fmp.stock_eod
-                    WHERE {where}
-                """
-                sql = f"""
-                    SELECT
-                        CAST(e.dateEpoch AS BIGINT) AS date_epoch,
-                        e.open, e.high, e.low, e.close,
-                        (e.high + e.low + e.close) / 3.0 AS average_price,
-                        e.volume, e.symbol
-                    FROM fmp.stock_eod e
-                    JOIN fmp.profile p ON e.symbol = p.symbol
-                    WHERE CAST(e.dateEpoch AS BIGINT) >= {fetch_start}
-                      AND CAST(e.dateEpoch AS BIGINT) <= {end_epoch}
-                      AND p.exchange IN ({us_exchange_list})
-                    UNION ALL
-                    {non_us_sql}
-                    ORDER BY symbol, date_epoch
-                """
-            else:
-                sql = f"""
-                    SELECT
-                        CAST(e.dateEpoch AS BIGINT) AS date_epoch,
-                        e.open, e.high, e.low, e.close,
-                        (e.high + e.low + e.close) / 3.0 AS average_price,
-                        e.volume, e.symbol
-                    FROM fmp.stock_eod e
-                    JOIN fmp.profile p ON e.symbol = p.symbol
-                    WHERE CAST(e.dateEpoch AS BIGINT) >= {fetch_start}
-                      AND CAST(e.dateEpoch AS BIGINT) <= {end_epoch}
-                      AND p.exchange IN ({us_exchange_list})
-                    ORDER BY e.symbol, date_epoch
-                """
-        else:
-            sql = f"""
-                SELECT
-                    CAST(dateEpoch AS BIGINT) AS date_epoch,
-                    open, high, low, close,
-                    (high + low + close) / 3.0 AS average_price,
-                    volume, symbol
+                fmp_symbols = [f"{symbol}{suffix}" for suffix in suffixes for symbol in symbols]
+                where.append(f"symbol IN ({sql_literals(fmp_symbols)})")
+            elif any(suffixes):
+                where.append("(" + " OR ".join(f"symbol LIKE '%{s}'" for s in suffixes if s) + ")")
+            queries.append(f"""
+                SELECT CAST(dateEpoch AS BIGINT) AS date_epoch,
+                       open, high, low, close,
+                       (high + low + close) / 3.0 AS average_price,
+                       volume, symbol{", NULL AS venue" if by_venue else ""}
                 FROM fmp.stock_eod
-                WHERE {where}
-                ORDER BY symbol, date_epoch
-            """
+                WHERE {" AND ".join(where)}
+            """)
+        sql = " UNION ALL ".join(queries) + " ORDER BY symbol, date_epoch"
 
         print(f"  Fetching data: {len(exchanges)} exchanges, "
               f"prefetch={prefetch_days}d, "
@@ -503,6 +443,8 @@ class CRDataProvider:
 
         # Derive exchange and bare symbol from FMP symbol
         df = _parse_fmp_symbols_polars(df, self.EXCHANGE_SUFFIX)
+        if by_venue:
+            df = df.with_columns(pl.coalesce("venue", "exchange").alias("exchange")).drop("venue")
 
         df = one_bar_a_day(cast_ohlcv_dtypes(df))
         if drop_bad_bars:
