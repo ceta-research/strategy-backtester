@@ -252,7 +252,8 @@ def _run_window(config, df_tick_data, sweep, get_benchmark):
                     # Build BacktestResult
                     params = {"config_id": config_id}
                     br = BacktestResult(strategy_type, params, "PORTFOLIO", exchange, start_margin,
-                                        slippage_bps=sweep.meta["slippage_bps"])
+                                        slippage_bps=sweep.meta["slippage_bps"],
+                                        risk_free_rate=config["static_config"]["risk_free_rate"])
                     if "execution_profile" in sweep.meta:
                         br.strategy["execution_profile"] = sweep.meta["execution_profile"]
 

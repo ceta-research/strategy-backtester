@@ -31,8 +31,8 @@ OPTIONS = {
                                         "percentage_of_instrument_avg_txn"),
 }
 EXCHANGES = CRDataProvider.EXCHANGE_SUFFIX.keys() | CRDataProvider.US_EXCHANGES
-STATIC = ("benchmark", "data_granularity", "data_provider", "end_epoch", "prefetch_days", "start_epoch",
-          "start_margin", "strategy_type")
+STATIC = ("benchmark", "data_granularity", "data_provider", "end_epoch", "prefetch_days", "risk_free_rate",
+          "start_epoch", "start_margin", "strategy_type")
 MAX_COMBINATIONS = 100  # the platform catalog's default cap
 SECTIONS = ("static", *SWEEP_SECTIONS, "walk_forward")
 

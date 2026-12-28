@@ -109,6 +109,24 @@ def test_only_a_single_known_exchange_gets_a_default_across_the_whole_sweep():
     assert reference([]) == ""
 
 
+@pytest.mark.parametrize("exchanges, rate", [
+    (["NSE", "NSE"], 0.065), (["BSE"], 0.065), (["XNSE"], 0.065), (["XBOM"], 0.065),
+    (["US"], 0.02), (["LSE"], 0.02), (["JPX"], 0.02), (["NSE", "NYSE"], 0.02),
+])
+def test_risk_free_rate_follows_the_scanner_even_without_a_benchmark(exchanges, rate):
+    instruments = [[{"exchange": e, "symbols": []}] for e in exchanges]
+    config = build_config({"static": {"benchmark": ""}, "scanner": {"instruments": instruments}})
+    assert config["static_config"]["risk_free_rate"] == rate
+
+
+@pytest.mark.parametrize("value", [None, True, "0.065", [0.065], float("nan"), float("inf"), -1, 1, 6.5])
+def test_risk_free_rate_must_be_an_annual_fraction(value):
+    with pytest.raises(ConfigError) as refused:
+        build_config({"static": {"risk_free_rate": value}})
+    assert refused.value.field == "static.risk_free_rate"
+    assert "annual fraction" in refused.value.want
+
+
 def test_the_loader_refuses_a_malformed_benchmark():
     with pytest.raises(ConfigError) as refused:
         build_config({"static": {"benchmark": "^NSEI"}})
@@ -766,6 +784,7 @@ def test_us_cr_pipeline_run_produces_benchmark_and_comparison(monkeypatch):
 
     meta = out["meta"]["benchmark"]
     assert meta["ref"] == "US:SPY" and meta["currency"] == "USD"
+    assert meta["risk_free_rate"] == out["provenance"]["config"]["static"]["risk_free_rate"] == 0.02
     assert meta["table"] == "fmp.stock_eod" and meta["reason"] is None
     top = out["detailed"][0]
     assert top["benchmark"] is not None and top["comparison"]["beta"] is not None
@@ -779,9 +798,9 @@ def test_us_cr_pipeline_run_produces_benchmark_and_comparison(monkeypatch):
 # ── A pipeline run ───────────────────────────────────────────────────────
 
 
-def run_minimal(monkeypatch, benchmark=None, index=None):
+def run_minimal(monkeypatch, benchmark=None, index=None, **static):
     cfg = yaml.safe_load(MINIMAL_CONFIG)
-    cfg["static"]["data_provider"] = "nse_charting"
+    cfg["static"].update(data_provider="nse_charting", **static)
     if benchmark is None:
         del cfg["static"]["benchmark"]
     else:
@@ -797,15 +816,45 @@ def run_minimal(monkeypatch, benchmark=None, index=None):
         os.unlink(f.name)
 
 
-def test_a_run_with_a_benchmark_writes_it_beside_each_config(monkeypatch):
-    out, _ = run_minimal(monkeypatch, "NSE:SYM0")
+@pytest.mark.parametrize("static, rate", [
+    ({}, 0.065), ({"risk_free_rate": 0}, 0), ({"risk_free_rate": -0.01}, -0.01),
+])
+def test_each_config_uses_the_reported_rate_for_its_metrics(monkeypatch, static, rate):
+    out, _ = run_minimal(monkeypatch, "NSE:SYM0", **static)
     meta = out["meta"]["benchmark"]
     assert meta["ref"] == "NSE:SYM0" and meta["reason"] is None
-    assert meta["risk_free_rate"] == 0.02  # what alpha is measured over
-    top = out["detailed"][0]
-    assert top["benchmark"] is not None and top["comparison"]["beta"] is not None
-    assert all("benchmark" in p for p in top["equity_curve"])
+    assert meta["risk_free_rate"] == out["provenance"]["config"]["static"]["risk_free_rate"] == rate
     assert out["provenance"]["config"]["static"]["benchmark"] == "NSE:SYM0"
+    assert len(out["detailed"]) == 2
+    for row in out["detailed"]:
+        summary, benchmark, comparison = row["summary"], row["benchmark"], row["comparison"]
+        assert all("benchmark" in p for p in row["equity_curve"])
+        excess = summary["cagr"] - rate
+        assert comparison["alpha"] == pytest.approx(excess - comparison["beta"] * (benchmark["cagr"] - rate))
+        frequency = Frequency[row["equity_curve_frequency"]]
+        periods = frequency.periods_per_year
+        for field, metrics in (("value", summary), ("benchmark", benchmark)):
+            volatility = metrics["annualized_volatility"]
+            assert metrics["sharpe_ratio"] == pytest.approx((metrics["cagr"] - rate) / volatility)
+
+            # Published equity points are rounded to cents.
+            points = [(p["epoch"], p[field]) for p in row["equity_curve"]]
+            returns = EquityCurve.from_pairs(points, frequency).period_returns()
+            arithmetic = sum(returns) * periods / len(returns)
+            assert metrics["sharpe_ratio_arithmetic"] == pytest.approx((arithmetic - rate) / volatility, rel=1e-5)
+            downside = sum(min(r - rate / periods, 0) ** 2 for r in returns)
+            deviation = (periods * downside / (len(returns) - 1)) ** 0.5
+            assert metrics["sortino_ratio"] == pytest.approx((metrics["cagr"] - rate) / deviation, rel=1e-5)
+
+
+def test_restoring_the_previous_rate_changes_ratios_without_changing_trades(monkeypatch):
+    current, _ = run_minimal(monkeypatch, "NSE:SYM0")
+    previous, _ = run_minimal(monkeypatch, "NSE:SYM0", risk_free_rate=0.02)
+    assert previous["meta"]["benchmark"]["risk_free_rate"] == 0.02
+    for new, old in zip(current["detailed"], previous["detailed"], strict=True):
+        assert new["trades"] == old["trades"]
+        assert new["equity_curve"] == old["equity_curve"]
+        assert new["summary"]["sharpe_ratio"] < old["summary"]["sharpe_ratio"]
 
 
 def test_default_nse_index_tracks_each_equity_point_across_a_sweep(monkeypatch):
@@ -816,6 +865,7 @@ def test_default_nse_index_tracks_each_equity_point_across_a_sweep(monkeypatch):
     assert len(sent) == 2 and "'^NSEI'" in sent[0]
     meta = out["meta"]["benchmark"]
     assert meta["ref"] == out["provenance"]["config"]["static"]["benchmark"] == "INDEX:NSEI"
+    assert meta["risk_free_rate"] == 0.065
     assert meta["base_date"] == iso(epochs[0]) and meta["filled_sessions"] == 1 and meta["reason"] is None
     expected = dict(rows)
     expected[epochs[9]] = expected[epochs[8]]
@@ -830,6 +880,7 @@ def test_default_nse_index_tracks_each_equity_point_across_a_sweep(monkeypatch):
 def test_missing_default_index_reports_a_reason_unless_explicitly_disabled(monkeypatch):
     out, sent = run_minimal(monkeypatch)
     assert len(sent) == 1 and out["meta"]["benchmark"]["reason"] == B.NO_DATA
+    assert out["meta"]["benchmark"]["risk_free_rate"] == 0.065
     assert out["provenance"]["warnings"] == [{"code": "benchmark_unreadable", "count": 1}]
     for row in out["detailed"]:
         assert row["benchmark"] is None and row["comparison"] is None
@@ -838,4 +889,6 @@ def test_missing_default_index_reports_a_reason_unless_explicitly_disabled(monke
     out, sent = run_minimal(monkeypatch, "")
     assert "benchmark" not in out["meta"]
     assert out["detailed"][0]["benchmark"] is None and out["detailed"][0]["comparison"] is None
+    for summary in out["all_configs"]:
+        assert summary["sharpe_ratio"] == pytest.approx((summary["cagr"] - 0.065) / summary["annualized_volatility"])
     assert sent == []

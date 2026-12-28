@@ -451,11 +451,19 @@ Omit `static.benchmark` to compare an EOD, rule or Python signal run with its ex
 | NASDAQ | Nasdaq Composite | `INDEX:IXIC` |
 | LSE | FTSE 100 | `INDEX:FTSE` |
 
-A run on multiple exchanges or an unlisted exchange has no default. Set `static.benchmark` to an index reference or a symbol such as `NSE:NIFTYBEES` to choose another series. Set it to `""` to skip benchmark queries, including when running offline.
+A run on multiple exchanges or an unlisted exchange has no default index. Set `static.benchmark` to an index reference or a symbol such as `NSE:NIFTYBEES` to choose another series. Set it to `""` to skip benchmark queries, including when running offline.
 
 The engine reads the index from `fmp.index_prices_daily` once per run and keeps only the provider's sessions. Each equity point uses the latest close at or before that point, scaled to starting capital at the first point. If there's no base close, more than five consecutive sessions are missing, or the currencies differ, the run finishes without a comparison.
 
 `meta.benchmark` records the resolved `ref`, `name` (from `fmp.index_list` for an index), `kind` (`index` or `symbol`), source `table`, `currency` and treatment of `dividends`. It also gives the base close's trade date (`base_date`), how many missing sessions used the previous close (`filled_sessions`), the annual `risk_free_rate` for alpha and a `reason` if the series couldn't be used. On success, `reason` is `null`.
+
+### Risk-free rate for EOD sweeps
+
+Local and hosted EOD sweeps use a fixed annual rate of 6.5% for NSE or BSE, matching the intraday assumption for India. Other exchanges and sweeps across multiple exchanges keep 2%. The scanner determines the rate even if you change the index or skip the comparison.
+
+Set `static.risk_free_rate` to override the rate for the whole sweep. Use a number strictly between -1 and 1. For example, `risk_free_rate: 0.02` restores the previous NSE assumption and `risk_free_rate: 0` uses zero. The engine records the rate in `provenance.config.static.risk_free_rate` and, when a benchmark is requested, in `meta.benchmark.risk_free_rate`.
+
+Alpha and both Sharpe ratios use this rate. Sortino also uses it to set the minimum return for each period. Changing the rate leaves trades and the equity curve unchanged.
 
 ### Walk-forward experiments
 

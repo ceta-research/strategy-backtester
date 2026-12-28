@@ -31,6 +31,7 @@ sys.path.insert(0, PROJECT_ROOT)
 
 from engine.calendar import try_get_calendar
 from engine.charges import intraday_round_trip_charges
+from engine.constants import INR_RISK_FREE_RATE
 from engine.errors import DataFetchError, reading
 from engine.internal_regime import compute_internal_regime_epochs_hysteresis, compute_internal_regime_epochs
 from lib import provenance
@@ -649,7 +650,7 @@ def run_intraday_breakout_pipeline(config_path: str) -> SweepResult:
 
         # Build BacktestResult
         br = BacktestResult("intraday_breakout", params, "PORTFOLIO", exchange,
-                            initial_capital, risk_free_rate=0.065,
+                            initial_capital, risk_free_rate=INR_RISK_FREE_RATE,
                             equity_curve_frequency=Frequency.DAILY_TRADING)
 
         for ep, val in equity_points:

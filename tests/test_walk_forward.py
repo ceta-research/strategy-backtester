@@ -182,9 +182,10 @@ def test_future_session_counts_cant_move_the_split(tmp_path, monkeypatch, listed
 def test_benchmark_is_fetched_once_and_based_at_each_holdout(tmp_path, monkeypatch, stub_data):
     dates = sorted(set(stub_data.frame["date_epoch"]))
     sent = stub_queries(monkeypatch, answering(calendar=calendar_frame(dates)))
-    result = submit(tmp_path, monkeypatch, experiment(days=30, benchmark="NSE:SYM0"))
+    result = submit(tmp_path, monkeypatch, experiment(days=30, benchmark="NSE:SYM0", risk_free_rate=0.04))
     assert len(sent) == 2  # one session query and one split query
     folds = result["meta"]["walk_forward"]["folds"]
+    assert {f["benchmark"]["risk_free_rate"] for f in folds} == {0.04}
     assert [f["benchmark"]["base_date"] for f in folds] == ["2020-01-11", "2020-01-21"]
     assert all(row["equity_curve"][0]["benchmark"] == result["meta"]["capital"] for row in result["detailed"])
 
