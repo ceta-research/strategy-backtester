@@ -5,8 +5,9 @@ Nothing is placed from this flow. The phase ends with an explicit decision by Sw
 tooling.
 
 ## What is being measured
-The runner (`scripts/momentum_cascade_daily.py`, `/momentum-cascade`) runs once after each session,
-carries the book on from its first run, and writes:
+The runner (`scripts/momentum_cascade_daily.py`, `/momentum-cascade`) runs once after each session.
+Each run rebuilds the book from the full backtest, and only the ledger carries on from the first run.
+It writes:
 - `results/momentum_cascade/paper_ledger.jsonl`: append-only entries and exits at the engine's own
   prices (next-open fills), with the prior close and the entry-day close per entry so entry
   mechanics (AMO limit at the open vs GTT-buy) can be measured later. First run seeds the book

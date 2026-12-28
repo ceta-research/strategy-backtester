@@ -88,7 +88,8 @@ def test_env_path_override_loads_custom_catalog(tmp_path, monkeypatch):
     lambda d: d["holiday_sets"]["IN_EQUITIES"].update({"holidays": None}),
     lambda d: d["holiday_sets"]["IN_EQUITIES"]["holidays"].append({"date": "2025-10-21", "name": "Clashes Special"}),
     lambda d: d["exchanges"].append({**d["exchanges"][0]}),
-    *[lambda d, flag=flag: _add_special(d, hours_pending=flag) for flag in (False, None, 1, "true")],
+    *[lambda d, flag=flag, hours=hours: _add_special(d, hours_pending=flag, **hours)
+      for flag in (False, None, 1, "true") for hours in ({}, {"open": "18:00", "close": "19:00"})],
     *[lambda d, key=key, value=value: _add_special(d, hours_pending=True, **{key: value})
       for key, value in (("open", "18:00"), ("close", "19:00"), ("open", None), ("close", None),
                          ("pre_open", {"open": "17:45", "close": "18:00"}), ("pre_open", None),
@@ -432,6 +433,8 @@ def test_minute_sql_without_the_hours_filter_still_leaves_out_pending_hours():
     assert f"NOT IN ('{MUHURAT_2027}')" in clause and "555" not in clause
     # Holidays go only with the filter on, as before.
     assert ISQL._session_minute_filter({**cfg, "start_date": "2027-04-01", "end_date": "2027-10-28"}) == ""
+    # So do bars outside the regular hours, in a range with a special session too.
+    assert ISQL._session_minute_filter({**cfg, "start_date": "2026-11-02", "end_date": "2026-11-13"}) == ""
     # The day's volumes stay out of later days' average too.
     assert f"NOT IN ('{MUHURAT_2027}')" in ISQL.build_rvol_atr_sql(
         ["TCS.NS"], cfg["start_date"], cfg["end_date"], exchange="NSE")
