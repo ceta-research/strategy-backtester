@@ -284,8 +284,19 @@ def test_a_benchmark_is_read_on_the_curves_dates(market, run_rule, monkeypatch):
     monkeypatch.setattr(benchmark, "fetch_splits", lambda exchange, symbol: pl.DataFrame())
     cfg = edited(NSE_RUN, "static.benchmark", "NSE:NIFTYBEES")
     result = run_rule(cfg)
-    assert result["meta"]["benchmark"]["reason"] is None
+    meta = result["meta"]["benchmark"]
+    assert meta["ref"] == result["provenance"]["config"]["static"]["benchmark"] == "NSE:NIFTYBEES"
+    assert meta["reason"] is None
     assert all("benchmark" in p for p in detail(result)["equity_curve"])
+
+
+def test_an_empty_benchmark_skips_the_index_for_a_rule(market, run_rule, monkeypatch):
+    market(nse_market())
+    monkeypatch.setattr(benchmark, "fetch_index", lambda *args, **kw: pytest.fail("unexpected index fetch"))
+    result = run_rule(edited(NSE_RUN, "static.benchmark", ""))
+    assert result["provenance"]["config"]["static"]["benchmark"] == ""
+    assert "benchmark" not in result["meta"]
+    assert all("benchmark" not in p for p in detail(result)["equity_curve"])
 
 
 # --- what is fetched -----------------------------------------------------------------------------
@@ -364,9 +375,10 @@ def test_a_bar_with_no_close_inside_a_lookback_counts_as_no_bar(close, market, r
     assert provenance.outputs(run_rule(US_RUN, "blank")) == provenance.outputs(gone)
 
 
-@pytest.mark.parametrize("exchange,listed", [("NSE", "NSE"), ("BSE", "BSE"), ("LSE", "LSE"), ("NYSE", "US"),
-                                             ("NASDAQ", "US")])
-def test_a_rule_runs_on_every_exchange(exchange, listed, market, run_rule):
+@pytest.mark.parametrize("exchange,listed,index", [
+    ("NSE", "NSE", "NSEI"), ("BSE", "BSE", "BSESN"), ("LSE", "LSE", "FTSE"),
+    ("NYSE", "US", "GSPC"), ("NASDAQ", "US", "IXIC")])
+def test_a_rule_runs_on_every_exchange(exchange, listed, index, market, run_rule):
     days = get_calendar(exchange).trading_day_epochs(epoch("2025-01-02"), epoch("2025-05-30"))
     prices = {s: [wave(i, k, 0.001 * k) for i in range(len(days))] for k, s in enumerate(["AAA", "BBB", "CCC"])}
     market(frame(bars(prices, days), exchange=listed))
@@ -376,7 +388,8 @@ def test_a_rule_runs_on_every_exchange(exchange, listed, market, run_rule):
     assert {t["symbol"] for t in detail(result)["trades"]} == {f"{listed}:BBB"}
     assert result["meta"]["rule"]["rebalances"] == {"due": 4, "made": 3, "undecided": []}
     meta = result["meta"]["benchmark"]
-    assert meta["ref"] == result["provenance"]["config"]["static"]["benchmark"]
+    assert meta["ref"] == result["provenance"]["config"]["static"]["benchmark"] == f"INDEX:{index}"
+    assert meta["name"] == index  # The fixture names each index after the symbol it was asked for.
     assert meta["currency"] == get_calendar(exchange).currency and meta["reason"] is None
     curve = detail(result)["equity_curve"]
     assert curve[0]["benchmark"] == result["meta"]["capital"]
