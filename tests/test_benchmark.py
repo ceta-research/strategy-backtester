@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from engine import benchmark as B  # noqa: E402
 from engine import config_loader  # noqa: E402
+from engine.calendar import default_registry  # noqa: E402
 from engine.config_loader import ConfigError, benchmark_ref, build_config  # noqa: E402
 from engine.constants import SECONDS_IN_ONE_DAY as DAY  # noqa: E402
 from engine.data_provider import CRDataProvider  # noqa: E402
@@ -76,8 +77,36 @@ def test_a_malformed_reference_is_refused_with_fixed_words(ref):
     assert refused.value.want == config_loader.BENCHMARK_WANT
 
 
-def test_no_benchmark_is_the_engines_default():
-    assert build_config({})["static_config"]["benchmark"] == ""
+@pytest.mark.parametrize("exchange", [*default_registry().codes, "US", "AMEX"])
+def test_each_catalog_exchange_defaults_to_its_price_index(monkeypatch, exchange):
+    indices = {"NSE": "NSEI", "BSE": "BSESN", "NASDAQ": "IXIC", "NYSE": "GSPC", "LSE": "FTSE"}
+    calendar = default_registry().get(exchange)
+    symbol = indices[calendar.code]
+    instruments = [[{"exchange": exchange, "symbols": []}]]
+    ref = build_config({"scanner": {"instruments": instruments}})["static_config"]["benchmark"]
+    assert ref == f"INDEX:{symbol}"
+
+    sessions = weekdays(0, 30)
+    index = index_frame(closes(sessions), name=symbol, currency=calendar.currency)
+    sent = stub_queries(monkeypatch, answering(index=index, calendar=calendar_frame(sessions)))
+    provider = CRDataProvider(api_key="test-only")
+    monkeypatch.setattr(B, "CetaResearch", lambda: pytest.fail("the benchmark must use the run's API client"))
+    values, meta = fetch_read(ref, provider="cr", exchanges=(exchange,), data_provider=provider)
+    assert f"'^{symbol}'" in sent[0] and meta["reason"] is None
+    assert values[0] == CAPITAL and values[-1] > CAPITAL
+
+
+def test_only_a_single_known_exchange_gets_a_default_across_the_whole_sweep():
+    def reference(*groups):
+        instruments = [[{"exchange": e, "symbols": []} for e in group] for group in groups]
+        return build_config({"scanner": {"instruments": instruments}})["static_config"]["benchmark"]
+
+    assert build_config({})["static_config"]["benchmark"] == "INDEX:NSEI"
+    assert reference(["NSE"], ["NSE"]) == "INDEX:NSEI"
+    assert reference(["NSE"], ["BSE"]) == ""
+    assert reference(["NSE", "BSE"]) == ""
+    assert reference(["JPX"]) == ""
+    assert reference([]) == ""
 
 
 def test_the_loader_refuses_a_malformed_benchmark():
@@ -750,13 +779,16 @@ def test_us_cr_pipeline_run_produces_benchmark_and_comparison(monkeypatch):
 # ── A pipeline run ───────────────────────────────────────────────────────
 
 
-def run_minimal(monkeypatch, benchmark):
+def run_minimal(monkeypatch, benchmark=None, index=None):
     cfg = yaml.safe_load(MINIMAL_CONFIG)
     cfg["static"]["data_provider"] = "nse_charting"
-    if benchmark is not None:
+    if benchmark is None:
+        del cfg["static"]["benchmark"]
+    else:
         cfg["static"]["benchmark"] = benchmark
+    cfg["simulation"]["max_positions"] = [3, 5]
     epochs = make_deterministic_data()["date_epoch"].unique().sort().to_list()
-    sent = stub_queries(monkeypatch, answering(calendar=calendar_frame(epochs)))
+    sent = stub_queries(monkeypatch, answering(index=index, calendar=calendar_frame(epochs)))
     with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as f:
         yaml.safe_dump(cfg, f)
     try:
@@ -776,8 +808,34 @@ def test_a_run_with_a_benchmark_writes_it_beside_each_config(monkeypatch):
     assert out["provenance"]["config"]["static"]["benchmark"] == "NSE:SYM0"
 
 
-def test_a_run_without_a_benchmark_writes_none_as_before(monkeypatch):
-    out, sent = run_minimal(monkeypatch, None)
+def test_default_nse_index_tracks_each_equity_point_across_a_sweep(monkeypatch):
+    epochs = sorted(set(make_deterministic_data()["date_epoch"]))
+    # The index skips one session, then falls. The missing point must keep the previous close.
+    rows = [(e, 200.0 + i if i < 10 else 180.0 + i) for i, e in enumerate(epochs) if i != 9]
+    out, sent = run_minimal(monkeypatch, index=index_frame(rows))
+    assert len(sent) == 2 and "'^NSEI'" in sent[0]
+    meta = out["meta"]["benchmark"]
+    assert meta["ref"] == out["provenance"]["config"]["static"]["benchmark"] == "INDEX:NSEI"
+    assert meta["base_date"] == iso(epochs[0]) and meta["filled_sessions"] == 1 and meta["reason"] is None
+    expected = dict(rows)
+    expected[epochs[9]] = expected[epochs[8]]
+    assert len(out["detailed"]) == 2
+    for row in out["detailed"]:
+        curve = row["equity_curve"]
+        assert [p["epoch"] for p in curve] == epochs
+        assert [p["benchmark"] for p in curve] == [CAPITAL * expected[e] / 200 for e in epochs]
+        assert row["benchmark"]["cagr"] > 0 and row["comparison"]["beta"] is not None
+
+
+def test_missing_default_index_reports_a_reason_unless_explicitly_disabled(monkeypatch):
+    out, sent = run_minimal(monkeypatch)
+    assert len(sent) == 1 and out["meta"]["benchmark"]["reason"] == B.NO_DATA
+    assert out["provenance"]["warnings"] == [{"code": "benchmark_unreadable", "count": 1}]
+    for row in out["detailed"]:
+        assert row["benchmark"] is None and row["comparison"] is None
+        assert all("benchmark" not in p for p in row["equity_curve"])
+
+    out, sent = run_minimal(monkeypatch, "")
     assert "benchmark" not in out["meta"]
     assert out["detailed"][0]["benchmark"] is None and out["detailed"][0]["comparison"] is None
     assert sent == []

@@ -23,6 +23,7 @@ from engine.config_loader import (
     combinations,
     load_config,
     row_values,
+    scanner_exchanges,
     sections,
     static_profile,
     sweep_sizes,
@@ -88,13 +89,9 @@ def run_pipeline(config_path, data_provider=None):
 
     # Join unique exchanges with "+" so multi-exchange sweeps are tagged
     # correctly in SweepResult (e.g. "NSE+JPX").
-    exchange_set = set()
-    symbols = set()
-    for scanner_cfg in get_scanner_config_iterator(config):
-        for inst in scanner_cfg["instruments"]:
-            exchange_set.add(inst["exchange"])
-            if inst["symbols"]:
-                symbols.update(inst["symbols"])
+    scanner = config["scanner_config_input"]
+    exchange_set = scanner_exchanges(scanner)
+    symbols = {s for group in scanner["instruments"] for inst in group for s in inst["symbols"] or ()}
     if not exchange_set:
         exchange = "UNKNOWN"
     elif len(exchange_set) == 1:

@@ -358,7 +358,7 @@ Cross-exchange ratios must normalize to a common currency.
 }
 ```
 
-- `benchmark` and `comparison` are `null` unless `set_benchmark_values()` was given a value for each equity-curve point, on the curve's own epochs (it refuses any other series). Each `equity_curve` point then carries the benchmark's `benchmark` value too. `beta`, `alpha` and `correlation` need 20 periods. The EOD pipeline sets a series only when `static.benchmark` names one (`engine/benchmark.py`).
+- `benchmark` and `comparison` are `null` unless `set_benchmark_values()` was given a value for each equity-curve point, on the curve's own epochs (it refuses any other series). Each `equity_curve` point then carries the benchmark's `benchmark` value too. `beta`, `alpha` and `correlation` need 20 periods. See [Benchmark selection](#benchmark-selection) for the daily pipelines.
 - A trade's `charges` and `slippage` each cover its entry and exit, `net_pnl` is `gross_pnl` less both, and `costs` sums them over the trades.
 - An EOD, rule or Python signal run sells what it still holds on the last day, and the curve's last point is the cash after that sale. Without payouts, `final_value` is the capital plus every trade's `net_pnl`, within rounding.
 
@@ -420,7 +420,23 @@ The engine's pipelines (`engine/pipeline.py`, `engine/intraday_pipeline.py` and 
 
 A [rule](STRATEGY_RULES.md#inspect-the-universe-at-a-rebalance) or [Python signal](PYTHON_SIGNALS.md#what-the-result-adds) run records eligible instruments and reasons for exclusion by decision date in `detailed[0].universe`.
 
-An EOD run whose `static.benchmark` names one adds `meta.benchmark`: `ref` (the config's reference), `name` (an index's name from `fmp.index_list`, a symbol's own symbol), `kind` (`index` or `symbol`), `table` (where its prices came from), `currency`, `dividends` (how dividends stand on each side, and for a symbol how splits and demergers do), `base_date` (the trade date of the close every value is measured from), `filled_sessions` (run sessions the series missed, which take the last close; 0 when there is no benchmark), `risk_free_rate` (the annual rate alpha is measured over) and `reason`: `null`, or why the result carries no benchmark (`engine/benchmark.py`'s fixed texts).
+### Benchmark selection
+
+Omit `static.benchmark` to compare an EOD, rule or Python signal run with its exchange's price index. The engine uses the exchange from the whole scanner sweep or the rule or signal's universe.
+
+| Exchange | Price index | Reference |
+| --- | --- | --- |
+| NSE | NIFTY 50 | `INDEX:NSEI` |
+| BSE | SENSEX | `INDEX:BSESN` |
+| NYSE, US, AMEX | S&P 500 | `INDEX:GSPC` |
+| NASDAQ | Nasdaq Composite | `INDEX:IXIC` |
+| LSE | FTSE 100 | `INDEX:FTSE` |
+
+A run on multiple exchanges or an unlisted exchange has no default. Set `static.benchmark` to an index reference or a symbol such as `NSE:NIFTYBEES` to choose another series. Set it to `""` to skip benchmark queries, including when running offline.
+
+The engine reads the index from `fmp.index_prices_daily` once per run and keeps only the provider's sessions. Each equity point uses the latest close at or before that point, scaled to starting capital at the first point. If there's no base close, more than five consecutive sessions are missing, or the currencies differ, the run finishes without a comparison.
+
+`meta.benchmark` records the resolved `ref`, `name` (from `fmp.index_list` for an index), `kind` (`index` or `symbol`), source `table`, `currency` and treatment of `dividends`. It also gives the base close's trade date (`base_date`), how many missing sessions used the previous close (`filled_sessions`), the annual `risk_free_rate` for alpha and a `reason` if the series couldn't be used. On success, `reason` is `null`.
 
 ### Walk-forward experiments
 
@@ -438,7 +454,7 @@ The engine runs the whole grid on each training window. The highest total return
 
 `static.prefetch_days` supplies earlier history for indicators. Set it to zero to give each window only its own bars. The engine cuts the data at the window's end before filtering price spikes or generating orders. It judges session coverage using counts through that day. Provider adjustments still apply, including the full-history repairs on `nse_charting_repaired`.
 
-Read `meta.walk_forward.folds` in date order. Each fold gives the inclusive `train_start_epoch` and `train_end_epoch`, `test_start_epoch` and `test_end_epoch`, the winning `config_id` and `param_values`, and `train_return` and `test_return` as fractions of starting capital. When requested, benchmark coverage is recorded per fold. Match `fold` to `params.fold` in the usual sweep rows to inspect a holdout's results. The same configuration can win several folds.
+Read `meta.walk_forward.folds` in date order. Each fold gives the inclusive `train_start_epoch` and `train_end_epoch`, `test_start_epoch` and `test_end_epoch`, the winning `config_id` and `param_values`, and `train_return` and `test_return` as fractions of starting capital. Each holdout bases its benchmark at its own first equity point and records coverage in the fold. Match `fold` to `params.fold` in the usual sweep rows to inspect a holdout's results. The same configuration can win several folds.
 
 ### Estimate implementation shortfall
 

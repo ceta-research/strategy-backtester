@@ -11,6 +11,7 @@ import re
 
 import yaml
 
+from engine.calendar import try_get_calendar
 from engine.config_sweep import create_config_iterator
 from engine.execution import DEFAULT_SLIPPAGE_RATE, execution_profile
 
@@ -37,8 +38,14 @@ SYMBOL = r"[A-Z0-9][A-Z0-9&+.-]{0,19}"
 EXCHANGE = r"[A-Z0-9]{1,10}"
 _PARAM_NAME = re.compile(r"[a-z_][a-z0-9_]{0,63}")
 
-# static.benchmark: "" for none, INDEX:<symbol> for an fmp index (engine/benchmark.py resolves it as ^<symbol> or
-# <symbol>), or <exchange>:<symbol> for a symbol the run's data provider holds.
+# Omit static.benchmark for the exchange's price index. An explicit "" turns off the comparison.
+DEFAULT_BENCHMARKS = {
+    "NSE": "INDEX:NSEI",
+    "BSE": "INDEX:BSESN",
+    "NYSE": "INDEX:GSPC",
+    "NASDAQ": "INDEX:IXIC",
+    "LSE": "INDEX:FTSE",
+}
 BENCHMARK_REF = re.compile(rf"(INDEX|{EXCHANGE}):({SYMBOL})")
 BENCHMARK_WANT = "an empty string, or a reference such as INDEX:NSEI or NSE:NIFTYBEES"
 
@@ -66,6 +73,12 @@ def check_param(section, key, known):
 def is_number(value):
     """A finite int or float, not a bool."""
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def default_benchmark(exchange):
+    """The catalog exchange's index, including calendar aliases such as US and AMEX for NYSE."""
+    calendar = try_get_calendar(exchange)
+    return DEFAULT_BENCHMARKS.get(calendar.code, "") if calendar else ""
 
 
 def benchmark_ref(value):
@@ -154,7 +167,8 @@ def build_config(raw: dict) -> dict:
 
     static_cfg = raw.get("static", {})
     cls = type(get_signal_generator(static_cfg.get("strategy_type", "eod_technical")))
-    static = _build_static_config(static_cfg)
+    scanner = _build_scanner_config(raw.get("scanner", {}))
+    static = _build_static_config(static_cfg, scanner)
     build_entry = getattr(cls, "build_entry_config", _build_entry_config_default)
     build_exit = getattr(cls, "build_exit_config", _build_exit_config_default)
     entry_config = build_entry(raw.get("entry", {}))
@@ -163,7 +177,7 @@ def build_config(raw: dict) -> dict:
     sim = raw.get("simulation", {})
     exits_first = "exit_before_entry" not in sim and _exits_first(cls, exit_config)  # a set order is kept
     config = {
-        "scanner_config_input": _build_scanner_config(raw.get("scanner", {})),
+        "scanner_config_input": scanner,
         "entry_config_input": entry_config,
         "exit_config_input": exit_config,
         "simulation_config_input": _build_simulation_config(sim, exits_first),
@@ -311,7 +325,14 @@ def _build_simulation_config(sim: dict, exits_first: bool = False) -> dict:
     }
 
 
-def _build_static_config(static: dict) -> dict:
+def scanner_exchanges(scanner):
+    """Every exchange represented across the scanner sweep."""
+    return {inst["exchange"] for group in scanner["instruments"] for inst in group}
+
+
+def _build_static_config(static: dict, scanner: dict) -> dict:
+    exchanges = scanner_exchanges(scanner)
+    exchange = next(iter(exchanges)) if len(exchanges) == 1 else None
     name = static.get("execution_profile", "")
     profile = static_profile(static)
     if name and "slippage_rate" in static and static["slippage_rate"] != profile.slippage_rate:
@@ -323,7 +344,7 @@ def _build_static_config(static: dict) -> dict:
         "prefetch_days": static.get("prefetch_days", 400),
         "strategy_type": static.get("strategy_type", "eod_technical"),
         "data_provider": static.get("data_provider", "cr"),
-        "benchmark": static.get("benchmark", ""),
+        "benchmark": static.get("benchmark", default_benchmark(exchange)),
         # Simulator
         "execution_profile": name,
         "slippage_rate": profile.slippage_rate,

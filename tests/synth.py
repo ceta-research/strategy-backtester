@@ -119,6 +119,7 @@ def serve_fundamentals(monkeypatch, frame=None):
 def default_config(strategy):
     """The strategy's form default (enhanced_breakout, not in the catalog: its champion), tuned to these bars."""
     raw = load_champion(strategy) if strategy == "enhanced_breakout" else load_base(strategy)
+    raw["static"].setdefault("benchmark", "")  # The synthetic provider has no index feed.
     start = 520 if strategy == "quality_dip_tiered" else 365  # it needs two years of bars before its first entry
     return tune(raw, strategy, start, N_DAYS - 1, start)
 

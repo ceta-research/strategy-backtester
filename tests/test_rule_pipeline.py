@@ -16,6 +16,7 @@ from lib.cr_client import CetaResearchError
 from tests.api_stub import stub_queries
 from tests.rule_bars import (DAY, DELETE, cash_rule, edited, epoch, frame, guide_request, momentum, request, rotation,
                              tripled_after)
+from tests.test_benchmark import closes, index_frame
 from tests.test_hosted import last_stderr_line, run_main
 
 HASH = "sha256:" + "a" * 64
@@ -78,6 +79,12 @@ def market(monkeypatch):
             monkeypatch.setattr(cls, "fetch_ohlcv", fetch)
         # The exchange's bars per day, which benchmark.fetch_sessions reads.
         counts = df.group_by("date_epoch", maintain_order=True).len(name="n").rename({"date_epoch": "epoch"})
+
+        def index(symbol, lo, hi, client=None):
+            currency = get_calendar(df["exchange"][0]).currency
+            return index_frame(closes(range(lo, hi + 1, DAY)), name=symbol, currency=currency)
+
+        monkeypatch.setattr(benchmark, "fetch_index", index)
         monkeypatch.setattr(benchmark, "_query", lambda sql, client: counts)
         return calls
     return serve
@@ -368,6 +375,12 @@ def test_a_rule_runs_on_every_exchange(exchange, listed, market, run_rule):
     result = run_rule(request(rule, "2025-02-03", "2025-05-30"))
     assert {t["symbol"] for t in detail(result)["trades"]} == {f"{listed}:BBB"}
     assert result["meta"]["rule"]["rebalances"] == {"due": 4, "made": 3, "undecided": []}
+    meta = result["meta"]["benchmark"]
+    assert meta["ref"] == result["provenance"]["config"]["static"]["benchmark"]
+    assert meta["currency"] == get_calendar(exchange).currency and meta["reason"] is None
+    curve = detail(result)["equity_curve"]
+    assert curve[0]["benchmark"] == result["meta"]["capital"]
+    assert all(p["benchmark"] > curve[0]["benchmark"] for p in curve[1:])
 
 
 @pytest.mark.parametrize("next_close,bought", [(250, "XLB"), (100, None)], ids=["it holds", "it reverts"])

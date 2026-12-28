@@ -56,7 +56,7 @@ NOT_OPTIONS = {
     "strategy_type": "names the generator; the strategies section lists them",
     "execution_profile": "local execution presets are listed in engine.execution.PROFILES",
     "regime_instrument": "free text: an instrument such as NSE:NIFTYBEES, or empty",
-    "benchmark": "free text: an index such as INDEX:NSEI or a symbol such as NSE:NIFTYBEES, or empty",
+    "benchmark": "omit for the exchange's index, empty to disable, or a reference such as INDEX:NSEI or NSE:NIFTYBEES",
     "exit_regime_instrument": "free text: an instrument, or empty",
     "fundamental_missing_mode": "an enum whose options aren't exported yet",
     "exit_at": "an enum whose options aren't exported yet",
