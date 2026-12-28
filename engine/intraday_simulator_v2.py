@@ -103,6 +103,7 @@ def simulate_intraday_v2(signal_matrix: list, config: dict) -> dict:
         "use_bar_hilo": config.get("use_bar_hilo", False),
         "eod_buffer_bars": config.get("eod_buffer_bars", 30),
         "time_stop_bars": config.get("time_stop_bars", 0),
+        "max_hold_bars": config.get("max_hold_bars", 0),
         "use_atr_stop": config.get("use_atr_stop", False),
         "atr_multiplier": config.get("atr_multiplier", 1.0),
         "exit_reentry_range": config.get("exit_reentry_range", False),
@@ -408,7 +409,7 @@ def _resolve_exit(entry: dict, config: dict) -> dict:
                  min_hold_bars (opt, default 0),
                  use_bar_hilo (opt, default False),
                  eod_buffer_bars (opt, default 30),
-                 time_stop_bars (opt, default 0),
+                 time_stop_bars, max_hold_bars (first positive limit wins, default 0),
                  use_atr_stop (opt, default False),
                  atr_multiplier (opt, default 1.0),
                  exit_reentry_range (opt, default False)}
@@ -459,7 +460,8 @@ def _resolve_exit(entry: dict, config: dict) -> dict:
     min_hold = config.get("min_hold_bars", 0)
     use_hilo = config.get("use_bar_hilo", False)
     eod_buffer = config.get("eod_buffer_bars", 30)
-    time_stop_bars = config.get("time_stop_bars", 0)
+    limits = (config.get("time_stop_bars", 0), config.get("max_hold_bars", 0))
+    time_stop_bars = min((n for n in limits if n > 0), default=0)
     exit_reentry = config.get("exit_reentry_range", False)
     or_high = entry.get("or_high", float("inf"))
 

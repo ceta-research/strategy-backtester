@@ -26,6 +26,7 @@ from engine.config_loader import (
 )
 from engine.constants import SECONDS_IN_ONE_DAY
 from engine.signals.base import (
+    generate_by_scanner,
     OrderBuffer, attach_scanner_ids, epoch_index, instrument_bars,
     register_strategy, add_next_day_values, scanned_bars, walk_forward_exit, finalize_orders, regime_lookup,
     exit_fill_param, fill_opens,
@@ -94,6 +95,9 @@ class QualityDipTieredSignalGenerator:
     """Buy dips in quality stocks at multiple tier levels."""
 
     def generate_orders(self, context: dict, df_tick_data: pl.DataFrame) -> pl.DataFrame:
+        return generate_by_scanner(context, df_tick_data, self._generate_orders)
+
+    def _generate_orders(self, context, df_tick_data):
         print("\n--- Quality Dip-Buy Tiered Signal Generation ---")
 
         start_epoch = context.get("start_epoch", context["static_config"]["start_epoch"])

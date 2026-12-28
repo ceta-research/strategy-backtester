@@ -39,7 +39,7 @@ from engine.signals.base import (
     exit_fill_param, fill_opens, fundamentals_lag, hold_to_rebalance, register_strategy, scanned_bars,
 )
 from engine.signals.factor_composite import (
-    Coverage,
+    generate_rebalance_orders,
     _fmp_symbol_to_instrument,
     _epoch_to_ym,
     _empty_orders,
@@ -166,6 +166,9 @@ class LowPeSignalGenerator:
     """Classic Low P/E value strategy with quarterly rebalancing."""
 
     def generate_orders(self, context: dict, df_tick_data: pl.DataFrame) -> pl.DataFrame:
+        return generate_rebalance_orders(context, df_tick_data, fetch_pe_fundamentals, self._generate_orders)
+
+    def _generate_orders(self, context, df_tick_data, fundamentals, coverage):
         print("\n--- Low P/E Signal Generation ---")
         t0 = time.time()
 
@@ -203,7 +206,7 @@ class LowPeSignalGenerator:
         # Phase 3: Fetch fundamental data
         t1 = time.time()
         exchanges = list({inst.split(":")[0] for inst in df_trimmed["instrument"].unique().to_list()})
-        df_fund = fetch_pe_fundamentals(exchanges)
+        df_fund = fundamentals(tuple(sorted(exchanges)))
         fund_elapsed = round(time.time() - t1, 2)
         print(f"  Fundamentals: {fund_elapsed}s")
 
@@ -213,7 +216,6 @@ class LowPeSignalGenerator:
         # Phase 5: Generate orders per entry x exit config
         t2 = time.time()
         all_order_rows = OrderBuffer()
-        coverage = Coverage()
         lag_days = fundamentals_lag(context)
 
         for entry_config in get_entry_config_iterator(context):
@@ -297,7 +299,6 @@ class LowPeSignalGenerator:
                             "exit_at_close": exit_at_close,
                         })
 
-        coverage.warn()
         elapsed = round(time.time() - t2, 2)
 
         if not all_order_rows:

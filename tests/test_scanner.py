@@ -46,6 +46,22 @@ def test_fill_missing_dates():
     assert filled.height >= original_len
 
 
+def test_fill_infers_only_missing_metadata_columns():
+    bars = pl.DataFrame({
+        "instrument": ["US:A", "US:B"], "date_epoch": [0, 86400], "open": [100.0, 200.0],
+        "exchange": ["NASDAQ", "AMEX"], "symbol": ["AA", "BB"],
+    })
+
+    def filled_metadata(frame):
+        filled = fill_missing_dates(frame).filter(pl.col("open").is_null())
+        return filled.select("exchange", "symbol").rows()
+
+    assert filled_metadata(bars) == [("NASDAQ", "AA"), ("AMEX", "BB")]
+    assert filled_metadata(bars.drop("exchange")) == [("US", "AA"), ("US", "BB")]
+    assert filled_metadata(bars.drop("symbol")) == [("NASDAQ", "A"), ("AMEX", "B")]
+    assert filled_metadata(bars.drop("exchange", "symbol")) == [("US", "A"), ("US", "B")]
+
+
 def test_scanner_process():
     df = make_synthetic_data(n_instruments=3, n_days=50)
     context = {

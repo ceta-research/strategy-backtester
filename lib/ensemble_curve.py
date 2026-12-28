@@ -82,8 +82,8 @@ def equity_curve_from_result(
     row = select_result_row(data, path=path, rank=rank, params_match=params_match)
     eq = row.get("equity_curve", [])
     summary = row.get("summary", {})
-    # Sweep JSONs (v1.0) lack equity_curve_frequency and use forward-filled daily values.
-    freq_name = data.get("equity_curve_frequency", "DAILY_CALENDAR")
+    # Older sweeps didn't record their frequency. Keep their calendar-day default.
+    freq_name = row.get("equity_curve_frequency", data.get("equity_curve_frequency", "DAILY_CALENDAR"))
 
     if not eq:
         raise ValueError(

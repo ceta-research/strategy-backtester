@@ -28,6 +28,7 @@ from engine.config_loader import (
     get_exit_config_iterator,
 )
 from engine.signals.base import (
+    generate_by_scanner, last_valid_close,
     OrderBuffer, attach_scanner_ids, epoch_index, instrument_bars,
     register_strategy,
     add_next_day_values,
@@ -52,6 +53,9 @@ class EodBreakoutSignalGenerator:
         return {True}
 
     def generate_orders(self, context, df_tick_data):
+        return generate_by_scanner(context, df_tick_data, self._generate_orders)
+
+    def _generate_orders(self, context, df_tick_data):
         print("\n--- EOD Breakout Signal Generation ---")
         t0 = time.time()
 
@@ -655,12 +659,12 @@ def _walk_forward_tsl(epochs, closes, opens, next_opens, next_epochs,
 
         last_close = c
 
-    # No exit trigger - exit at last bar close
-    if len(epochs) > start_idx:
-        if exit_meta is not None:
-            exit_meta["exit_at_close"] = True
-        return epochs[-1], closes[-1], "end_of_data"
-    return None, None, None
+    ep, price = last_valid_close(epochs, closes, start_idx)
+    if ep is None:
+        return None, None, None
+    if exit_meta is not None:
+        exit_meta["exit_at_close"] = True
+    return ep, price, "end_of_data"
 
 
 register_strategy("eod_breakout", EodBreakoutSignalGenerator)

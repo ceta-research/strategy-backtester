@@ -55,14 +55,17 @@ def _session_minute_filter(cfg: dict) -> str:
     return "".join(f"\n      AND {c}" for c in clauses)
 
 
-def _orb_shared_ctes(cfg: dict) -> str:
-    """Shared CTEs for ORB queries: EOD filtering, bars, opening range, entry detection."""
+def _eod_ctes(cfg: dict) -> str:
+    """Apply the previous session's volume and range before selecting minute bars."""
     symbol_filter = cfg.get("symbol_filter", "symbol LIKE '%.NS'")
-    exchange_filter = cfg.get("exchange_filter", "m.exchange = 'NSE'")
-    session_filter = _session_minute_filter(cfg)
-
     return f"""
--- Step 1a: All EOD data with lagged volume/range (avoids look-ahead bias)
+-- Seed LAG with each symbol's last available session, even after a long gap.
+prior_dates AS (
+    SELECT symbol, MAX(date) AS trade_date
+    FROM fmp.stock_eod
+    WHERE {symbol_filter} AND date < '{cfg["start_date"]}' AND close > 0
+    GROUP BY symbol
+),
 all_eod AS (
     SELECT
         symbol, date AS trade_date, open, close, high, low, volume,
@@ -71,7 +74,8 @@ all_eod AS (
         LAG((high - low) / NULLIF(low, 0)) OVER (PARTITION BY symbol ORDER BY date) AS prev_day_range_pct
     FROM fmp.stock_eod
     WHERE {symbol_filter}
-      AND date BETWEEN '{cfg["start_date"]}' AND '{cfg["end_date"]}'
+      AND date <= '{cfg["end_date"]}'
+      AND (date >= '{cfg["start_date"]}' OR (symbol, date) IN (SELECT symbol, trade_date FROM prior_dates))
       AND close > 0
 ),
 
@@ -80,7 +84,8 @@ all_eod AS (
 filtered_eod AS (
     SELECT symbol, trade_date, open, close, high, low, volume, oc_return
     FROM all_eod
-    WHERE open > {cfg["min_price"]}
+    WHERE trade_date >= '{cfg["start_date"]}'
+      AND open > {cfg["min_price"]}
       AND prev_day_volume >= {cfg["min_volume"]}
       AND prev_day_range_pct >= {cfg["min_range_pct"]}
 ),
@@ -89,7 +94,16 @@ bench AS (
     SELECT trade_date, AVG(oc_return) AS bench_ret
     FROM filtered_eod
     GROUP BY trade_date
-),
+),"""
+
+
+def _orb_shared_ctes(cfg: dict) -> str:
+    """Shared CTEs for ORB queries: EOD filtering, bars, opening range, entry detection."""
+    exchange_filter = cfg.get("exchange_filter", "m.exchange = 'NSE'")
+    session_filter = _session_minute_filter(cfg)
+
+    return f"""
+{_eod_ctes(cfg)}
 
 -- Step 2a: Minute bars (INNER JOIN prunes to filtered stocks only)
 bars AS (
@@ -281,38 +295,11 @@ ORDER BY a.symbol, a.trade_date
 
 def _vwap_shared_ctes(cfg: dict) -> str:
     """Shared CTEs for VWAP MR queries: EOD filtering, bars with running VWAP."""
-    symbol_filter = cfg.get("symbol_filter", "symbol LIKE '%.NS'")
     exchange_filter = cfg.get("exchange_filter", "m.exchange = 'NSE'")
     session_filter = _session_minute_filter(cfg)
 
     return f"""
--- Step 1a: All EOD data with lagged volume/range (avoids look-ahead bias)
-all_eod AS (
-    SELECT
-        symbol, date AS trade_date, open, close, high, low, volume,
-        (close - open) / NULLIF(open, 0) AS oc_return,
-        LAG(volume) OVER (PARTITION BY symbol ORDER BY date) AS prev_day_volume,
-        LAG((high - low) / NULLIF(low, 0)) OVER (PARTITION BY symbol ORDER BY date) AS prev_day_range_pct
-    FROM fmp.stock_eod
-    WHERE {symbol_filter}
-      AND date BETWEEN '{cfg["start_date"]}' AND '{cfg["end_date"]}'
-      AND close > 0
-),
-
--- Step 1b: Filter using PREVIOUS day's metrics (no look-ahead)
-filtered_eod AS (
-    SELECT symbol, trade_date, open, close, high, low, volume, oc_return
-    FROM all_eod
-    WHERE open > {cfg["min_price"]}
-      AND prev_day_volume >= {cfg["min_volume"]}
-      AND prev_day_range_pct >= {cfg["min_range_pct"]}
-),
-
-bench AS (
-    SELECT trade_date, AVG(oc_return) AS bench_ret
-    FROM filtered_eod
-    GROUP BY trade_date
-),
+{_eod_ctes(cfg)}
 
 -- Step 2: Minute bars with running VWAP
 bars AS (

@@ -112,9 +112,9 @@ def test_the_contract_names_the_catalog():
 
 SERVER_SENDS = [  # (strategy, section.key, value): values the platform's own check accepts and sends
     ("eod_breakout", "simulation.default_sorting_type",
-     ["top_gainer", "top_performer", "gap_size", "volume", "random", "top_average_txn"]),
+     ["top_gainer", "top_average_txn"]),
     ("eod_breakout", "simulation.order_sorting_type",
-     ["top_gainer", "top_performer", "gap_size", "volume", "random", "top_dipper"]),
+     ["top_gainer", "top_performer", "top_average_txn", "top_dipper"]),
     ("eod_breakout", "simulation.max_order_value",
      [{"type": t, "value": 500000000} for t in ("fixed", "percentage_of_account_value",
                                                 "percentage_of_available_margin",
@@ -137,7 +137,8 @@ SERVER_SENDS = [  # (strategy, section.key, value): values the platform's own ch
     ("low_pe", "entry.roe_min", [0.08, 0.5]),
     ("factor_composite", "exit.vol_target_annual", [0.05, 0.5]),
     ("factor_composite", "entry.factor_weights", [{"gross_profitability": 0.3, "momentum": 0.5, "value": 0.2}]),
-    ("trending_value", "entry.rebalance_frequency", ["quarterly", "yearly"]),
+    ("trending_value", "entry.rebalance_frequency", ["monthly", "quarterly", "yearly", "2yearly"]),
+    ("momentum_cascade", "exit.stop_mode", ["gtt"]),
     ("trending_value", "entry.growth_weights", [{"earnings": 0.5, "revenue": 0.5}]),
     ("quality_dip_tiered", "entry.min_yearly_return_pct", [0, 0.3]),
 ]
@@ -173,6 +174,18 @@ def test_the_cap_itself_passes():
 EOD = form_default("eod_breakout")
 
 REFUSED = [  # (name, cfg, field, words the reason holds)
+    ("an unknown stop in a sweep", with_value(form_default("momentum_cascade"), "exit.stop_mode", ["close", "bad"]),
+     "exit.stop_mode[1]", "close, gtt"),
+    ("an unknown rebalance period", with_value(form_default("trending_value"), "entry.rebalance_frequency", ["weekly"]),
+     "entry.rebalance_frequency[0]", "monthly"),
+    ("an unknown cap", with_value(EOD, "simulation.max_order_value", [{"type": "flat", "value": 500}]),
+     "simulation.max_order_value[0].type", "fixed"),
+    ("an unknown ranking", with_value(EOD, "simulation.order_sorting_type", ["volume"]),
+     "simulation.order_sorting_type[0]", "top_performer"),
+    ("a ranking with no default dispatch", with_value(EOD, "simulation.default_sorting_type", ["top_performer"]),
+     "simulation.default_sorting_type[0]", "top_gainer"),
+    ("an unsupported granularity", with_value(EOD, "static.data_granularity", "minute"),
+     "static.data_granularity", "day"),
     ("a scalar number in a sweep field", with_value(EOD, "scanner.price_threshold", 99),
      "scanner.price_threshold", "a list"),
     ("a scalar string in a sweep field", with_value(EOD, "simulation.order_sorting_type", "top_gainer"),
@@ -223,6 +236,12 @@ REFUSED = [  # (name, cfg, field, words the reason holds)
      "INDEX:NSEI or NSE:NIFTYBEES"),
     ("an exchange holding a quote", with_value(EOD, "scanner.instruments", [[{"exchange": "NSE'", "symbols": []}]]),
      "scanner.instruments[0][0].exchange", "exchange"),
+    ("an unknown venue", with_value(EOD, "scanner.instruments", [[{"exchange": "NSDQ", "symbols": []}]]),
+     "scanner.instruments[0][0].exchange", "supported exchange"),
+    ("a US venue on an NSE-only provider",
+     with_value(with_value(EOD, "static.data_provider", "bhavcopy"), "scanner.instruments",
+                [[{"exchange": "NYSE", "symbols": []}]]),
+     "scanner.instruments[0][0].exchange", "NSE"),
     ("two currencies in one scanner config",
      with_value(EOD, "scanner.instruments", [[nse(), {"exchange": "LSE", "symbols": []}]]),
      "scanner.instruments", "one exchange"),

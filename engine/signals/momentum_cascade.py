@@ -36,6 +36,7 @@ from engine.config_loader import (
     get_exit_config_iterator,
 )
 from engine.signals.base import (
+    generate_by_scanner, last_valid_close,
     OrderBuffer, attach_scanner_ids, epoch_index, instrument_bars,
     EXIT_ORDERS_SCHEMA, add_next_day_values, regime_lookup, exit_fill_param,
     finalize_orders, register_strategy, scanned_bars,
@@ -172,6 +173,9 @@ class MomentumCascadeSignalGenerator:
     """Buy stocks with accelerating momentum + breakout confirmation."""
 
     def generate_orders(self, context: dict, df_tick_data: pl.DataFrame) -> pl.DataFrame:
+        return generate_by_scanner(context, df_tick_data, self._generate_orders)
+
+    def _generate_orders(self, context, df_tick_data):
         print("\n--- Momentum Cascade Signal Generation ---")
         t0 = time.time()
 
@@ -262,10 +266,8 @@ class MomentumCascadeSignalGenerator:
                                     exit_epoch = w["trigger_epoch"]
                                     exit_price = tc
                                     exit_at_close = True
-                            elif len(d["epochs"]) > start_idx:
-                                last_idx = len(d["epochs"]) - 1
-                                exit_epoch = d["epochs"][last_idx]
-                                exit_price = d["closes"][last_idx]
+                            else:
+                                exit_epoch, exit_price = last_valid_close(epochs, closes, start_idx)
                                 exit_at_close = True
 
                         if exit_epoch is None or exit_price is None:

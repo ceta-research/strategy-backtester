@@ -14,6 +14,14 @@ python run_remote.py templates/eod/config.yaml -o results/eod.json
 
 The local command writes a sweep with detailed results. The remote command downloads a list of configuration summaries. Use the local file for analyses that need individual trades or equity curves.
 
+## Sweep settings
+
+Hosted catalog runs reject unknown options before fetching data. An error such as `exit.stop_mode[1]` identifies the second value in the sweep.
+
+Each scanner ranks its own stocks and tracks its own positions. An empty symbol list selects the whole exchange even when another scanner lists symbols. For US stocks, use the `cr` provider. Select `NASDAQ`, `NYSE` or `AMEX` for one listing venue, or `US` for all three. Trades keep the `US:` prefix.
+
+In local ORB and VWAP runs, `max_hold_bars` and `time_stop_bars` count bars after entry. The earlier positive limit wins. Zero disables that limit. The `payout` setting withdraws a fixed amount or a percentage of available margin on the configured schedule. The date range includes both endpoints. Each chunk uses the prior session's volume and range for its first screen.
+
 ## Architecture
 
 The EOD template uses the default `eod_technical` signal generator. Follow the [engine strategy guide](ENGINE_STRATEGY_GUIDE.md) to add your own generator.
@@ -396,6 +404,7 @@ Cross-exchange ratios must normalize to a common currency.
       "summary": {},
       "benchmark": null,
       "comparison": null,
+      "equity_curve_frequency": "DAILY_CALENDAR",
       "equity_curve": [],
       "trades": [],
       "monthly_returns": {},
@@ -405,6 +414,8 @@ Cross-exchange ratios must normalize to a common currency.
   ]
 }
 ```
+
+Each detailed row records its curve frequency. Intraday sweeps use `DAILY_TRADING` so ensembles annualize by trading days. Older files without a frequency default to `DAILY_CALENDAR`. Rerun an older intraday sweep before using it in an ensemble.
 
 The engine's pipelines (`engine/pipeline.py`, `engine/intraday_pipeline.py` and `engine/intraday_breakout_pipeline.py`) also record the following information when available.
 

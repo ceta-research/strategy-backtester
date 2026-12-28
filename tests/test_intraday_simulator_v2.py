@@ -164,17 +164,16 @@ class TestResolveExit(unittest.TestCase):
         self.assertEqual(result["exit_price"], 98)
 
     def test_max_hold_timeout(self):
-        """No target/stop within max_hold bars -> exit at LAST bar (EOD)."""
+        """The hold limit sells at the third close after entry."""
         entry_price = 100.0
         config = {**EXIT_CONFIG, "max_hold_bars": 3}
         # 5 bars total: entry + 4 post-entry. max_hold=3 means check bars 17,18,19 only.
-        # No target/stop within those bars, so EOD at last bar (bar 20).
         bars = make_bars(16, [100, 100.2, 100.1, 100.3, 100.2])
         entry = make_entry(16, entry_price, bars)
         result = _resolve_exit(entry, config)
-        self.assertEqual(result["exit_type"], "eod")
-        self.assertEqual(result["exit_bar"], 20)
-        self.assertEqual(result["exit_price"], 100.2)
+        self.assertEqual(result, {"exit_type": "time_stop", "exit_bar": 19, "exit_price": 100.3})
+        earlier = _resolve_exit(entry, {**config, "time_stop_bars": 2})
+        self.assertEqual(earlier["exit_bar"], 18)
 
     def test_eod_fallback(self):
         """No target/stop at all -> exit at last bar's close."""

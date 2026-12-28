@@ -15,6 +15,7 @@ import polars as pl
 
 from engine.calendar import date_grid_epochs
 from engine.config_loader import get_scanner_config_iterator
+from engine.data_provider import CRDataProvider
 
 
 _SCAN_BATCH_SIZE = 256
@@ -57,25 +58,46 @@ def fill_missing_dates(
 
 
 def _fill_grid(df_tick_data, epoch_df):
-    instruments = df_tick_data.select("instrument").unique()
+    # US:<symbol> identifies the instrument across feeds but doesn't encode its listing venue.
+    fields = ("exchange", "symbol")
+    present = [name for name in fields if name in df_tick_data.columns]
+    instruments = df_tick_data.select("instrument", *present).unique(subset="instrument", keep="first")
 
-    # Cross join: all instruments x all dates
-    full_grid = instruments.join(epoch_df, how="cross")
+    # Keep the full grid narrow. Only missing rows need their metadata attached.
+    full_grid = instruments.select("instrument").join(epoch_df, how="cross")
 
     # Anti-join to find missing combos
     existing = df_tick_data.select("instrument", "date_epoch")
     missing = full_grid.join(existing, on=["instrument", "date_epoch"], how="anti")
 
     if missing.height > 0:
-        # Add exchange/symbol from instrument
-        missing = missing.with_columns([
-            pl.col("instrument").str.split(":").list.get(0).alias("exchange"),
-            pl.col("instrument").str.split(":").list.get(1).alias("symbol"),
-        ])
+        missing = missing.join(instruments, on="instrument", how="left")
+        for i, name in enumerate(fields):
+            if name not in present:
+                missing = missing.with_columns(pl.col("instrument").str.split(":").list.get(i).alias(name))
         df_tick_data = pl.concat([df_tick_data, missing], how="diagonal")
         df_tick_data = df_tick_data.sort(["instrument", "date_epoch"])
 
     return df_tick_data
+
+
+def fetch_matches_scanner(config):
+    """The fetch uses one symbol list across exchanges. Holdouts reuse the training sweep's bars."""
+    groups = config["scanner_config_input"]["instruments"]
+    return "walk_forward" not in config and len(groups) == 1 and len(groups[0]) == 1
+
+
+def filter_instruments(bars, instruments):
+    """Match the union of a scanner's exchange and optional symbol lists."""
+    conditions = []
+    for inst in instruments:
+        exchange = inst["exchange"]
+        match = (pl.col("exchange").is_in(CRDataProvider.US_EXCHANGES) if exchange == "US"
+                 else pl.col("exchange") == exchange)
+        if inst["symbols"]:
+            match &= pl.col("symbol").is_in(inst["symbols"])
+        conditions.append(match)
+    return bars.filter(pl.any_horizontal(conditions)) if conditions else bars
 
 
 def create_scanner_signals(df: pl.DataFrame, signal_dict: dict) -> pl.DataFrame:
@@ -136,23 +158,7 @@ def _scan_batch(context, df_tick_data_original):
     audit_collector = context.get("audit_collector") if audit_mode else None
 
     for scanner_config in get_scanner_config_iterator(context):
-        df_tick_data = df_tick_data_original.clone()
-
-        # Filter by exchange/symbol from scanner instruments config
-        filter_exprs = []
-        for instrument in scanner_config["instruments"]:
-            if instrument["symbols"]:
-                filter_exprs.append(
-                    (pl.col("exchange") == instrument["exchange"]) & (pl.col("symbol").is_in(instrument["symbols"]))
-                )
-            else:
-                filter_exprs.append(pl.col("exchange") == instrument["exchange"])
-
-        if filter_exprs:
-            combined = filter_exprs[0]
-            for expr in filter_exprs[1:]:
-                combined = combined | expr
-            df_tick_data = df_tick_data.filter(combined)
+        df_tick_data = filter_instruments(df_tick_data_original, scanner_config["instruments"])
 
         avg_day_transaction_threshold_config = scanner_config["avg_day_transaction_threshold"]
         avg_day_transaction_period = avg_day_transaction_threshold_config["period"]

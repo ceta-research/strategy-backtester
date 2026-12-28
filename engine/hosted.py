@@ -3,8 +3,8 @@
 A run is hosted when PIPELINE_CONFIG is set: the platform's run wrapper passes the config there, writes
 it to a file and calls run.main() on it. The platform checks a submit from its catalog first; this
 check stops a config that skipped or slipped past that check before it reaches a provider's SQL or a
-strategy the platform doesn't offer. Ranges, labels and options stay with the platform's catalog: a
-string is checked as a plain value, not against an option list. Each param's type is its default's
+strategy the platform doesn't offer. The engine checks its own dispatch options even when the
+platform's catalog offers more choices. Each param's type is its default's
 type in the engine's own builders, or, for a static key no engine code reads, its value's type in
 config_loader.UNREAD_STATIC. Of the static settings, a hosted run takes only those the platform
 sends; the engine's execution settings (compute, workers, slippage, filters) keep their defaults.
@@ -15,10 +15,22 @@ import re
 
 from engine.config_loader import (EXCHANGE, SWEEP_SECTIONS, SYMBOL, UNREAD_STATIC, ConfigError, build_config,
                                   check_param, combinations, is_number, param_name, sections)
+from engine.data_provider import CRDataProvider
 
 STRATEGIES = ("eod_breakout", "eod_technical", "factor_composite", "low_pe", "momentum_cascade",
               "quality_dip_tiered", "trending_value")
 PROVIDERS = ("bhavcopy", "cr", "nse_charting", "nse_charting_repaired")
+OPTIONS = {
+    "static.data_provider": PROVIDERS,
+    "static.data_granularity": (UNREAD_STATIC["data_granularity"],),
+    "entry.rebalance_frequency": ("monthly", "quarterly", "yearly", "2yearly"),
+    "exit.stop_mode": ("close", "gtt"),
+    "simulation.default_sorting_type": ("top_average_txn", "top_gainer"),
+    "simulation.order_sorting_type": ("top_average_txn", "top_dipper", "top_gainer", "top_performer"),
+    "simulation.max_order_value.type": ("fixed", "percentage_of_account_value", "percentage_of_available_margin",
+                                        "percentage_of_instrument_avg_txn"),
+}
+EXCHANGES = CRDataProvider.EXCHANGE_SUFFIX.keys() | CRDataProvider.US_EXCHANGES
 STATIC = ("benchmark", "data_granularity", "data_provider", "end_epoch", "prefetch_days", "start_epoch",
           "start_margin", "strategy_type")
 MAX_COMBINATIONS = 100  # the platform catalog's default cap
@@ -72,9 +84,11 @@ def check(raw):
         for key in sorted(raw.get(sec, {}), key=str):
             check_param(sec, key, defaults[sec])
             _check_sweep(f"{sec}.{key}", raw[sec][key], defaults[sec][key])
-    if static.get("data_provider", defaults["static"]["data_provider"]) not in PROVIDERS:
-        raise ConfigError("static.data_provider", "one of " + ", ".join(PROVIDERS))
-    if combinations(build_config(raw)) > MAX_COMBINATIONS:
+    config = build_config(raw)
+    exchange = config["scanner_config_input"]["instruments"][0][0]["exchange"]
+    if config["static_config"]["data_provider"] != "cr" and exchange != "NSE":
+        raise ConfigError("scanner.instruments[0][0].exchange", "NSE for this data provider")
+    if combinations(config) > MAX_COMBINATIONS:
         raise ConfigError("", _OVER_CAP)
 
 
@@ -104,6 +118,10 @@ def _check_value(field, value, default):
         ok, want = False, "a value this check knows"
     if not ok:
         raise ConfigError(field, want)
+    if isinstance(default, str):
+        options = OPTIONS.get(re.sub(r"\[\d+\]", "", field))
+        if options and value not in options:
+            raise ConfigError(field, "one of " + ", ".join(options))
 
 
 def _check_dict(field, value, default):
@@ -125,6 +143,8 @@ def _check_instruments(field, sweep):
                 raise ConfigError(at, "an object with keys exchange, symbols")
             if not isinstance(inst["exchange"], str) or not _EXCHANGE.fullmatch(inst["exchange"]):
                 raise ConfigError(f"{at}.exchange", "an exchange code such as NSE")
+            if inst["exchange"] not in EXCHANGES:
+                raise ConfigError(f"{at}.exchange", "a supported exchange such as NSE or NASDAQ")
             if not isinstance(inst["symbols"], list):
                 raise ConfigError(f"{at}.symbols", "a list of symbols")
             for k, symbol in enumerate(inst["symbols"]):

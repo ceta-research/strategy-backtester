@@ -79,17 +79,18 @@ def test_exits_size_before_skipping_missing_bars_and_fill_stops_independently(mo
     cfg["simulation"]["exit_before_entry"] = [True]
     with patch.object(fc, "compute_composite_scores", wraps=fc.compute_composite_scores) as scores:
         orders = synth.generate(cfg, bars)
-    assert scores.call_count == 3
+    assert scores.call_count == 6  # Three months per scanner, shared across all exit configs.
 
     # May is month five. Only the longer volatility window scales down to one stock.
     # Its top pick S6 has no entry bar, so S5 mustn't take its place.
     may = orders.filter(pl.col("entry_epoch") == synth.day(487))
     assert set(may["exit_config_ids"]) == {"1", "2"}
-    assert may.height == 12
-    stopped = may.filter(pl.col("instrument") == "NSE:S5").sort("exit_config_ids")
+    assert may["scanner_config_ids"].to_list().count("1") == 12
+    assert may["scanner_config_ids"].to_list().count("2") == 8
+    stopped = may.filter(pl.col("instrument") == "NSE:S5").sort("scanner_config_ids", "exit_config_ids")
     assert stopped.select("scanner_config_ids", "exit_epoch", "exit_price", "exit_at_close").rows() == [
-        ("1,2", synth.day(500), synth.at(bars, "S5", 500, "close"), True),
-        ("1,2", synth.day(501), synth.at(bars, "S5", 501, "open"), False),
+        (scanner, synth.day(i), synth.at(bars, "S5", i, column), column == "close")
+        for scanner in ("1", "2") for i, column in ((500, "close"), (501, "open"))
     ]
 
 

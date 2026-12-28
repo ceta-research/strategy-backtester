@@ -34,6 +34,7 @@ from engine.config_loader import get_entry_config_iterator, get_exit_config_iter
 from engine.constants import SECONDS_IN_ONE_DAY
 from engine.internal_regime import compute_internal_regime_epochs
 from engine.signals.base import (
+    generate_by_scanner,
     OrderBuffer, regime_lookup, epoch_index, instrument_bars, register_strategy,
 )
 
@@ -54,6 +55,9 @@ class EodTechnicalSignalGenerator:
         return {True}
 
     def generate_orders(self, context: dict, df_tick_data: pl.DataFrame) -> pl.DataFrame:
+        return generate_by_scanner(context, df_tick_data, self._generate_orders)
+
+    def _generate_orders(self, context, df_tick_data):
         entry_configs = list(get_entry_config_iterator(context))
         any_regime = any(_entry_has_regime(ec) for ec in entry_configs)
 

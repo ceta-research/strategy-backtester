@@ -182,7 +182,7 @@ class TestV2KeyClassification(unittest.TestCase):
                     "time_stop_bars", "use_atr_stop", "atr_multiplier", "exit_reentry_range",
                     "sizing_type", "sizing_pct", "max_order_value",
                     "max_positions_per_instrument",
-                    "ranking_type", "ranking_window_days"}
+                    "ranking_type", "ranking_window_days", "payout"}
         self.assertEqual(SIM_KEYS_V2, expected)
 
 
