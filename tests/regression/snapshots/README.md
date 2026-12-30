@@ -1,69 +1,87 @@
-# Regression Snapshots
+# Regression snapshots
 
-Each `*.json` file in this directory pins the expected metrics for a
-specific result.json. The snapshot harness (`tests/regression/snapshot.py`)
-captures and diffs against these pins with configurable tolerance.
+Captured on 2026-12-30 with engine commit `129696ec05b4b12b777772813a0c07df0f5fa9fe`
+and that day's `nse.nse_charting_day` data. The three YAML files below
+have the same settings as their counterparts at `1b572ce`.
 
-## Contract
+The April EOD pin came from an earlier champion with different settings
+and 833 trades. This pin uses the [archived EOD config](../../../strategies/eod_breakout/experiments/config_champion_pre_2026-04-27.yaml)
+from the [23 April run](../../../strategies/eod_breakout/OPTIMIZATION.md#promotion-history).
+The current EOD `config_champion.yaml` has changed again.
 
-Snapshots represent the **authoritative** output after all known audit fixes.
-A diff against the snapshot means the result has drifted — investigate before
-re-capturing. Never capture a snapshot from a result you haven't reviewed.
-
-## Capture
-
-```bash
-python -m tests.regression.snapshot capture <result.json> [name]
-```
-
-## Compare
-
-```bash
-python -m tests.regression.snapshot compare <name> <result.json>
-```
-
-Exit 0 = match within tolerance. Exit 2 = drift detected (pinned fields
-exceed `abs: 1e-6, rel: 1e-4` thresholds).
-
-## What is NOT pinned here
-
-- Pre-fix (pre-2026-04-21) numbers. Those are archived in
-  `docs/archive/audit-2026-04/AUDIT_FINDINGS.md` as a delta table, along with the exact metric
-  changes produced by each layer fix. Don't pin pre-fix baselines here
-  — the harness would flag every correct post-fix run as a regression.
-- Per-run volatile fields (timestamps, paths, intermediate equity
-  curve length). Only the fields in `snapshot.PINNED_FIELDS` are captured.
-
-## Current pins (baseline: tag `pre-strategy-rework`, commit `ca0b5a5`)
-
-Captured 2026-04-22 from `results_v2/` post all P0+P1 audit fixes. The
-three strategies with `status: COMPLETE` in `strategies/OPTIMIZATION_QUEUE.yaml`
-are pinned. The two `AUDIT_BLOCKED` and one `AUDIT_RETIRED` strategies are
-deliberately NOT pinned — their numbers are known to be biased and will
-change materially when re-optimised.
-
-The pipeline put each trade's slippage into its `net_pnl` only from November
-2026, so these pins' `win_rate` and `profit_factor` count trades before
-slippage. A fresh run of the same config reads lower on both.
-
-| Snapshot | Source file | CAGR | Calmar | Sharpe | Trades |
+| Snapshot | Config ID | CAGR | Calmar | Sharpe | Trades |
 |---|---|---:|---:|---:|---:|
-| `eod_breakout_champion` | `results_v2/eod_breakout/champion.json` | 14.51% | 0.536 | 0.816 | 833 |
-| `enhanced_breakout_round2` | `results_v2/enhanced_breakout/round2.json` | 15.09% | 0.594 | — | 396 |
-| `momentum_cascade_champion` | `results_v2/momentum_cascade/champion_2005_2026.json` | 12.22% | 0.442 | 0.577 | 671 |
+| `eod_breakout_champion` | `1_1_1_1` | 11.80% | 0.323 | 0.328 | 1,795 |
+| `enhanced_breakout_round2` | `1_9_11_1` | 12.71% | 0.579 | 0.426 | 332 |
+| `momentum_cascade_champion` | `1_1_1_1` | 14.14% | 0.428 | 0.422 | 681 |
 
-## Use during strategy rework
+Enhanced Breakout runs all 216 combinations. The snapshot takes the first
+detailed row, which has the highest Calmar ratio. The April winner,
+`1_6_11_1`, now ranks fourth.
 
-When reworking a strategy, produce a new `result.json` and run:
+These runs rank missing values last, deduct slippage from each trade's net
+profit and include final sale costs in the equity curve. The NSE risk-free
+rate for Sharpe and Sortino is 6.5%.
+
+Use these numbers only to check engine changes. The historical windows
+include [unadjusted splits and other charting errors](../../../studies/long_window/RESULTS.md).
+Momentum Cascade starts in 2005, before the first NIFTY 50 close in the
+benchmark data (2007-09-17). It reports `benchmark_unreadable`. None of
+the pinned metrics needs the benchmark.
+
+## Reproduce the pins
+
+These commands replace the pre-flight in the historical
+[optimization prompt](../../../docs/OPTIMIZATION_PROMPT.md#pre-flight-checks).
+Use the archived EOD config and expect all three comparisons to pass.
+
+From the repository root, activate the Python environment and set
+`CR_API_KEY` for the data queries. The results stay under `results/`,
+which Git ignores.
 
 ```bash
-python -m tests.regression.snapshot compare <snapshot_name> <new_result.json>
+python run.py --config strategies/eod_breakout/experiments/config_champion_pre_2026-04-27.yaml --output results/eod_breakout/champion_pre_2026-04-27.json
+python -m tests.regression.snapshot compare eod_breakout_champion results/eod_breakout/champion_pre_2026-04-27.json
+
+python run.py --config strategies/enhanced_breakout/config_round2.yaml --output results/enhanced_breakout/round2.json
+python -m tests.regression.snapshot compare enhanced_breakout_round2 results/enhanced_breakout/round2.json
+
+python run.py --config strategies/momentum_cascade/config_champion_2005.yaml --output results/momentum_cascade/champion_2005_2026.json
+python -m tests.regression.snapshot compare momentum_cascade_champion results/momentum_cascade/champion_2005_2026.json
 ```
 
-Exit 0 = match within tolerance (`abs: 1e-6, rel: 1e-4`) — the rework left
-metrics unchanged. Exit 2 = drift — expected when the rework itself changes
-behavior; investigate the diff and either accept (re-capture) or fix.
+## Review drift before capturing
 
-**Do not re-capture casually.** A re-capture is a commit saying "this new
-result is the authoritative baseline now." Treat it with the care of an
-intentional snapshot update.
+`compare` checks the 12 metrics in [`PINNED_FIELDS`](../snapshot.py).
+It exits 0 when they match and 2 when a value changes to or from null
+or exceeds both tolerances (absolute `1e-6`, relative `1e-4`).
+It doesn't check config identity. Verify the input and the selected row
+when you review a result.
+
+A split adjustment can change past prices without changing the fetch dates
+or row count. If a pin fails, compare the code before and after your change
+on the same day's data.
+
+1. Run the same YAML on the commit immediately before your change and on
+   your changed code, back to back. Save both results under distinct names.
+2. From the changed checkout, capture the earlier result under an unused
+   temporary name and compare the new result against it. For example, with
+   both files in this checkout's `results/` directory, run
+
+   ```bash
+   python -m tests.regression.snapshot capture results/before.json eod_control
+   python -m tests.regression.snapshot compare eod_control results/after.json
+   ```
+
+3. Delete `tests/regression/snapshots/eod_control.json` after the comparison,
+   even if it fails. Keep the committed pins intact.
+
+If the control matches, your change didn't move the metrics on that day's
+data. If it differs, check for a feed update between runs and inspect the
+selected rows, equity curves and trades. Fix unintended changes before
+updating a pin. Only capture a permanent replacement after you've reviewed
+and accepted the result.
+
+```bash
+python -m tests.regression.snapshot capture <result.json> <snapshot_name>
+```

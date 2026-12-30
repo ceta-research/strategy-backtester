@@ -6,22 +6,22 @@
   "instrument": "PORTFOLIO",
   "exchange": "NSE",
   "pinned_metrics": {
-    "cagr": 0.1451459500691128,
-    "total_return": 7.972076457,
-    "max_drawdown": -0.2709376755330195,
-    "annualized_volatility": 0.1533778378403236,
-    "sharpe_ratio": 0.81593241782035,
-    "sortino_ratio": 1.1192075443841762,
-    "calmar_ratio": 0.5357171156929915,
-    "total_trades": 833,
-    "win_rate": 0.4154,
-    "profit_factor": 1.6817,
-    "final_value": 89720764.57,
-    "peak_value": 121977104.31
+    "cagr": 0.11797578533444852,
+    "total_return": 5.097174234583456,
+    "max_drawdown": -0.3649908016353591,
+    "annualized_volatility": 0.16127615574242282,
+    "sharpe_ratio": 0.3284787208039429,
+    "sortino_ratio": 0.4405722343564263,
+    "calmar_ratio": 0.3232294753891119,
+    "total_trades": 1795,
+    "win_rate": 0.4017,
+    "profit_factor": 1.2574,
+    "final_value": 60971742.35,
+    "peak_value": 93162736.05
   },
   "tolerance": {
     "abs": 1e-06,
     "rel": 0.0001
   },
-  "source_result": "results_v2/eod_breakout/champion.json"
+  "source_result": "results/eod_breakout/champion_pre_2026-04-27.json"
 }
