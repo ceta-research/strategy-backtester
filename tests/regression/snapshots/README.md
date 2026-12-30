@@ -1,5 +1,35 @@
 # Regression snapshots
 
+## Offline pull request checks
+
+Every pull request runs two checks on Python 3.12. To reproduce them from
+the repository root, install `requirements.txt` and `pytest`, then run
+
+```bash
+python -m pytest tests studies/catalog_realism -q
+python -m tests.regression.synthetic
+python -m tests.regression.snapshot compare synthetic_momentum_cascade results/regression/synthetic_momentum_cascade.json
+```
+
+The `pytest` check runs the first command. The `regression-compare` check
+runs the other two. Neither needs an API key.
+
+The [synthetic run](../synthetic.py) uses the Momentum Cascade test config
+and seven generated price series from [tests/synth.py](../../synth.py).
+Two price drops give the run both winning and losing trades. Engine
+`73ef217` produced 34 trades and 12 numeric metrics. The result stays in
+`results/` and doesn't enter the catalog.
+
+If the comparison fails, inspect the trades and equity curve before
+accepting a change. For an intentional change, explain the difference in
+the PR and update only the synthetic pin with
+
+```bash
+python -m tests.regression.snapshot capture results/regression/synthetic_momentum_cascade.json synthetic_momentum_cascade
+```
+
+## Historical snapshots
+
 Captured on 2026-12-30 with engine commit `129696ec05b4b12b777772813a0c07df0f5fa9fe`
 and that day's `nse.nse_charting_day` data. The three YAML files below
 have the same settings as their counterparts at `1b572ce`.
@@ -53,8 +83,8 @@ python -m tests.regression.snapshot compare momentum_cascade_champion results/mo
 ## Review drift before capturing
 
 `compare` checks the 12 metrics in [`PINNED_FIELDS`](../snapshot.py).
-It exits 0 when they match and 2 when a value changes to or from null
-or exceeds both tolerances (absolute `1e-6`, relative `1e-4`).
+It exits 0 when they match and 2 when a value is non-finite, changes to
+or from null, or exceeds both tolerances (absolute `1e-6`, relative `1e-4`).
 It doesn't check config identity. Verify the input and the selected row
 when you review a result.
 
