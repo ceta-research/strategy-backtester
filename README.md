@@ -64,7 +64,17 @@ See the [engine strategy guide](docs/ENGINE_STRATEGY_GUIDE.md) to add a signal g
 
 ## Local parquet runs
 
-The [standalone runners](prod_runner/CLAUDE.md) read from `data/` in the working directory. Set `BACKTEST_DATA_DIR` to use another directory. They don't need an API key.
+The [local runners](prod_runner/) read from `data/` in the working directory. Set `BACKTEST_DATA_DIR` to use another directory. They need Polars and PyYAML and run without an API key.
+
+The runners import the engine's breakout calculations and fees. To move them to an offline machine, run this command from the repo root and unpack the archive there. Keep the three folders side by side.
+
+```bash
+git archive --format=zip -o runners.zip HEAD prod_runner engine lib
+```
+
+Pass [the baseline config](prod_runner/config_r0.yaml) or [the sweep config](prod_runner/config_r1_sweep.yaml) directly to [intraday_breakout_prod.py](prod_runner/intraday_breakout_prod.py). These configs use the local runner's own format.
+
+The local breakout runner uses the signal day's minute bars for its breakout price. It applies slippage and starts checking exits on the bar after entry. The API pipeline uses the daily high, checks exits from the entry bar and follows the exchange calendar.
 
 The [multi-day pairs backtest](docs/BACKTEST_GUIDE.md#model-borrow-in-a-multi-day-pair) accepts daily borrow rates and share limits for the short leg.
 

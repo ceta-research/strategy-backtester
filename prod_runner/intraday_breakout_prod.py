@@ -1,7 +1,8 @@
 """Intraday breakout pipeline — prod runner (local parquet, no API).
 
 Reads daily and minute parquet under BACKTEST_DATA_DIR (default: ./data).
-Loads the whole date range into memory.
+Loads the whole date range into memory. Keep the engine/ and lib/ folders
+beside prod_runner/ when copying the runners to an offline machine.
 
 Usage (from the runner directory):
     python3 intraday_breakout_prod.py config_r0.yaml --output results.json
@@ -9,47 +10,35 @@ Usage (from the runner directory):
 
 from __future__ import annotations
 
-import gc
 import json
 import math
 import os
 import sys
 import time
 import glob
-from collections import defaultdict
-from datetime import datetime, timezone, timedelta
-from itertools import product
+from pathlib import Path
 
 import polars as pl
 
-SECONDS_IN_ONE_DAY = 86400
+# Tuning scripts also import this file with only prod_runner/ on sys.path.
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+# These names are also imported by the other standalone runners.
+from engine.charges import (
+    NSE_BROKERAGE_CAP, NSE_BROKERAGE_RATE, NSE_EXCHANGE_RATE, NSE_GST_RATE,
+    NSE_SEBI_RATE, NSE_STAMP_DUTY_INTRADAY, NSE_STT_INTRADAY_SELL, nse_intraday_charges,
+)
+from engine.constants import INR_RISK_FREE_RATE, SECONDS_IN_ONE_DAY
+from engine.internal_regime import compute_internal_regime_epochs_hysteresis
+from engine.intraday_breakout import (
+    BreakoutBook, BreakoutSession, cartesian as _cartesian, daily_signals, date_epoch,
+    month_boundaries as _month_boundaries, parquet_symbol, select_universe, simulate_day,
+)
 
 DATA_DIR = os.path.expanduser(os.environ.get("BACKTEST_DATA_DIR", "data"))
 NSE_DAILY_PATH = os.path.join(DATA_DIR, "data_source=nse/charting/granularity=day")
 FMP_MINUTE_PATH = os.path.join(DATA_DIR, "data_source=fmp/tick_data/stock/granularity=1min/exchange=NSE")
-
-
-# ── Charges (from engine/charges.py) ─────────────────────────────────────
-
-NSE_BROKERAGE_RATE = 0.0003
-NSE_BROKERAGE_CAP = 20.0
-NSE_STT_INTRADAY_SELL = 0.00025
-NSE_EXCHANGE_RATE = 0.0000297
-NSE_SEBI_RATE = 0.000001
-NSE_GST_RATE = 0.18
-NSE_STAMP_DUTY_INTRADAY = 0.00003
-
-
-def nse_intraday_charges(order_value: float) -> float:
-    """Round-trip intraday charges for NSE equity (Zerodha MIS)."""
-    brokerage_per_leg = min(order_value * NSE_BROKERAGE_RATE, NSE_BROKERAGE_CAP)
-    brokerage = brokerage_per_leg * 2
-    stt = order_value * NSE_STT_INTRADAY_SELL
-    exchange = order_value * NSE_EXCHANGE_RATE * 2
-    sebi = order_value * NSE_SEBI_RATE * 2
-    stamp = order_value * NSE_STAMP_DUTY_INTRADAY
-    gst = (brokerage + exchange) * NSE_GST_RATE
-    return round(brokerage + stt + exchange + sebi + stamp + gst, 2)
 
 
 # ── Data loading ─────────────────────────────────────────────────────────
@@ -118,8 +107,8 @@ def load_minute_data(symbols: set[str] | None = None) -> pl.DataFrame:
         # Compute bar_minute from dateEpoch (timestamps are local time labeled UTC)
         # NSE session: 09:15 (555) to 15:30 (930)
         df = df.with_columns(
-            ((pl.col("dateEpoch") % 86400) // 60).cast(pl.Int32).alias("bar_minute"),
-            (pl.col("dateEpoch") // 86400).cast(pl.Int32).alias("date_key"),
+            ((pl.col("dateEpoch") % SECONDS_IN_ONE_DAY) // 60).cast(pl.Int32).alias("bar_minute"),
+            (pl.col("dateEpoch") // SECONDS_IN_ONE_DAY).cast(pl.Int32).alias("date_key"),
         )
         # Filter to trading hours
         df = df.filter(
@@ -150,69 +139,13 @@ def compute_regime_hysteresis(
 
     Expects df with columns: instrument, date_epoch, close, scanner_pass (bool).
     """
-    df_passed = df.filter(pl.col("scanner_pass"))
-    if df_passed.is_empty():
-        return set()
-
-    df_passed = df_passed.sort(["instrument", "date_epoch"]).with_columns(
-        pl.col("close")
-        .rolling_mean(window_size=sma_period, min_samples=max(1, sma_period // 2))
-        .over("instrument")
-        .alias("_sma")
+    scanned = df.with_columns(
+        pl.when(pl.col("scanner_pass")).then(pl.lit("1")).alias("scanner_config_ids")
+    )
+    return compute_internal_regime_epochs_hysteresis(
+        scanned, sma_period, entry_threshold, exit_threshold,
     )
 
-    daily = (
-        df_passed.group_by("date_epoch", maintain_order=True)
-        .agg((pl.col("close") > pl.col("_sma")).mean().alias("regime_score"))
-        .sort("date_epoch")
-    )
-
-    epochs = daily["date_epoch"].to_list()
-    scores = daily["regime_score"].to_list()
-
-    bull_set = set()
-    is_bull = False
-
-    for epoch, score in zip(epochs, scores):
-        if score is None:
-            continue
-        if is_bull:
-            if score < exit_threshold:
-                is_bull = False
-            else:
-                bull_set.add(epoch)
-        else:
-            if score > entry_threshold:
-                is_bull = True
-                bull_set.add(epoch)
-
-    return bull_set
-
-
-# ── Universe selection ───────────────────────────────────────────────────
-
-def select_universe(df_daily: pl.DataFrame, month_epoch: int,
-                    top_n: int = 100,
-                    min_turnover: float = 500_000_000) -> list[str]:
-    """Select top N stocks by avg daily turnover in the prior month."""
-    window_start = month_epoch - 30 * SECONDS_IN_ONE_DAY
-
-    avg_turnover = (
-        df_daily.filter(
-            (pl.col("date_epoch") >= window_start)
-            & (pl.col("date_epoch") < month_epoch)
-        )
-        .group_by("instrument", maintain_order=True)
-        .agg(pl.col("turnover").mean().alias("avg_turnover"))
-        .filter(pl.col("avg_turnover") >= min_turnover)
-        .sort(["avg_turnover", "instrument"], descending=[True, False])
-        .head(top_n)
-    )
-
-    return avg_turnover["instrument"].to_list()
-
-
-# ── Daily signal computation ─────────────────────────────────────────────
 
 def compute_daily_signals(
     df_daily: pl.DataFrame,
@@ -229,52 +162,11 @@ def compute_daily_signals(
         signals: {date_epoch: [instruments]}
         signal_day_highs: {date_epoch: {instrument: high}}
     """
-    df = (df_daily
-          .filter(pl.col("instrument").is_in(universe))
-          .sort(["instrument", "date_epoch"]))
+    # In local sweeps an empty precomputed set disables the regime filter.
+    df = df_daily.filter(pl.col("instrument").is_in(universe))
+    return daily_signals(df, start_epoch, end_epoch, n_day_high, n_day_ma,
+                         regime_bull_epochs or None, include_highs=True)
 
-    df = df.with_columns([
-        pl.col("close")
-        .rolling_mean(window_size=n_day_ma, min_samples=1)
-        .over("instrument")
-        .alias("n_day_ma"),
-        pl.col("close")
-        .rolling_max(window_size=n_day_high, min_samples=1)
-        .over("instrument")
-        .alias("n_day_high_val"),
-    ])
-
-    df = df.filter(
-        (pl.col("date_epoch") >= start_epoch)
-        & (pl.col("date_epoch") <= end_epoch)
-    )
-
-    # Entry filter
-    entry_filter = (
-        (pl.col("close") >= pl.col("n_day_high_val"))
-        & (pl.col("close") > pl.col("n_day_ma"))
-        & (pl.col("close") > pl.col("open"))
-    )
-    if regime_bull_epochs:
-        entry_filter = entry_filter & pl.col("date_epoch").is_in(list(regime_bull_epochs))
-
-    df_signals = df.filter(entry_filter)
-
-    signals: dict = {}
-    signal_day_highs: dict = {}
-
-    for row in df_signals.select(["date_epoch", "instrument", "high"]).to_dicts():
-        epoch = row["date_epoch"]
-        if epoch not in signals:
-            signals[epoch] = []
-            signal_day_highs[epoch] = {}
-        signals[epoch].append(row["instrument"])
-        signal_day_highs[epoch][row["instrument"]] = row["high"]
-
-    return signals, signal_day_highs
-
-
-# ── Intraday simulation ──────────────────────────────────────────────────
 
 def simulate_intraday_day(
     minute_df: pl.DataFrame,
@@ -284,208 +176,13 @@ def simulate_intraday_day(
     margin: float,
 ) -> tuple[list[dict], float]:
     """Simulate one trading day on minute bars."""
-    target_pct = config.get("target_pct", 1.5) / 100
-    stop_pct = config.get("stop_pct", 0.75) / 100
-    trailing_stop_pct = config.get("trailing_stop_pct", 0) / 100
-    max_entry_bar = config.get("max_entry_bar", 120)
-    max_entry_minute = 555 + max_entry_bar
-    eod_exit_minute = config.get("eod_exit_minute", 925)
-    max_positions = config.get("max_positions", 5)
-    slippage_bps = config.get("slippage_bps", 5)  # per side
-
-    # Position sizing: base_position_slots controls per-trade size.
-    # margin / base_position_slots = order value per trade.
-    # max_positions caps how many trades we take.
-    # When base_position_slots < max_positions, we deploy more capital
-    # on high-signal days without diluting per-trade size.
-    base_position_slots = config.get("base_position_slots", max_positions)
-    order_value = margin / base_position_slots if base_position_slots > 0 else 0
-
-    if order_value <= 0 or minute_df.is_empty():
-        return [], 0.0
-
-    trades = []
-    day_pnl = 0.0
-    positions_taken = 0
-
-    margin_used = 0.0
-
-    for inst in eligible_instruments:
-        if positions_taken >= max_positions:
-            break
-        # Margin check: don't over-deploy
-        if margin_used + order_value > margin:
-            break
-
-        fmp_sym = inst.replace("NSE:", "") + ".NS"
-        prior_high = signal_day_highs.get(inst)
-        if prior_high is None or prior_high <= 0:
-            continue
-
-        inst_bars = minute_df.filter(pl.col("symbol") == fmp_sym).sort("bar_minute")
-        if inst_bars.is_empty():
-            continue
-
-        bars = inst_bars.to_dicts()
-
-        # Entry mode:
-        #   "market" (default): enter at breakout bar, apply slippage_bps
-        #   "limit":  place limit at prior_high. If open > prior_high (gap-up),
-        #             fill at open. If open < prior_high and bar crosses it,
-        #             fill at exact prior_high (0 slippage).
-        #   "limit_no_gap": same as limit but SKIP gap-up stocks entirely.
-        entry_mode = config.get("entry_mode", "market")
-        max_gap_bps = config.get("max_gap_bps", 9999)  # for limit mode: skip gaps > this
-        require_gap_up = config.get("require_gap_up", False)
-        min_gap_bps = config.get("min_gap_bps", 0)  # minimum gap size in bps
-        min_first_bar_volume_ratio = config.get("min_first_bar_volume_ratio", 0)  # 0 = disabled
-
-        entry_price = None
-        entry_idx = None
-        entry_minute = None
-
-        first_bar = bars[0] if bars else None
-
-        # Gap-up filter: only trade stocks that open above prior-day high
-        if require_gap_up and first_bar:
-            first_open = first_bar.get("open")
-            if not first_open or first_open <= prior_high:
-                continue  # skip: didn't gap up
-            # Minimum gap size filter
-            if min_gap_bps > 0:
-                gap_size_bps = (first_open - prior_high) / prior_high * 10000
-                if gap_size_bps < min_gap_bps:
-                    continue  # skip: gap too small
-
-        # Volume at open filter: require first bar volume > ratio * median bar volume.
-        # Uses a simple heuristic: compare first bar volume to the median volume of
-        # ALL bars in this stock's data today. Since all positions close same day and
-        # this is a binary go/no-go at open, we approximate using the stock's own
-        # bar volume distribution. A true forward-looking fix would use historical
-        # first-bar averages, but that requires pre-computation (see run_rolling_filter.py).
-        # For practical purposes: high first-bar volume relative to the day's average
-        # is observable in real-time since first bars are almost always above-average
-        # volume (market open effect). The filter catches BELOW-average opens.
-        if min_first_bar_volume_ratio > 0 and first_bar:
-            first_vol = first_bar.get("volume", 0) or 0
-            # Compare to median volume across all bars (approximation)
-            all_vols = sorted([b.get("volume", 0) or 0 for b in bars if (b.get("volume", 0) or 0) > 0])
-            median_vol = all_vols[len(all_vols) // 2] if all_vols else 0
-            if median_vol > 0 and first_vol < min_first_bar_volume_ratio * median_vol:
-                continue  # skip: weak volume at open
-
-        if entry_mode in ("limit", "limit_no_gap") and first_bar:
-            first_open = first_bar.get("open")
-            if first_open and first_open > 0:
-                if first_open > prior_high:
-                    # Gap-up: stock opens above our limit
-                    gap_bps = (first_open - prior_high) / prior_high * 10000
-                    if entry_mode == "limit_no_gap":
-                        # Skip this stock entirely
-                        continue
-                    elif gap_bps > max_gap_bps:
-                        # Gap too large, skip
-                        continue
-                    else:
-                        # Fill at open price (worse than limit)
-                        entry_price = first_open
-                        entry_idx = 0
-                        entry_minute = first_bar.get("bar_minute", 555)
-                else:
-                    # Open below limit — look for intraday cross
-                    for i, bar in enumerate(bars):
-                        if bar["bar_minute"] > max_entry_minute:
-                            break
-                        if bar["high"] and bar["high"] > prior_high:
-                            # Fill at exact limit price (0 slippage)
-                            entry_price = prior_high
-                            entry_idx = i
-                            entry_minute = bar["bar_minute"]
-                            break
-        else:
-            # Market order mode. For gap-ups (open > prior_high), you can't
-            # buy at prior_high — fill at the open instead.
-            for i, bar in enumerate(bars):
-                if bar["bar_minute"] > max_entry_minute:
-                    break
-                if bar["high"] and bar["high"] > prior_high:
-                    bar_open = bar.get("open") or prior_high
-                    fill_price = max(prior_high, bar_open)
-                    entry_price = fill_price * (1 + slippage_bps / 10000)
-                    entry_idx = i
-                    entry_minute = bar["bar_minute"]
-                    break
-
-        if entry_price is None:
-            continue
-
-        # Simulate exit
-        max_price = entry_price
-        exit_price = None
-        exit_type = None
-
-        # Earliest exit is bar AFTER entry — same-bar entry+exit is
-        # ambiguous within a 1-min bar (can't tell order of high vs low).
-        for j in range(entry_idx + 1, len(bars)):
-            bar = bars[j]
-            bar_high = bar["high"] or entry_price
-            bar_low = bar["low"] or entry_price
-            bar_close = bar["close"] or entry_price
-
-            max_price = max(max_price, bar_high)
-
-            if target_pct > 0 and bar_high >= entry_price * (1 + target_pct):
-                exit_price = entry_price * (1 + target_pct)
-                exit_type = "target"
-                break
-
-            if stop_pct > 0 and bar_low <= entry_price * (1 - stop_pct):
-                exit_price = entry_price * (1 - stop_pct)
-                exit_type = "stop"
-                break
-
-            if trailing_stop_pct > 0 and max_price > entry_price:
-                trail_stop = max_price * (1 - trailing_stop_pct)
-                if bar_low <= trail_stop:
-                    exit_price = trail_stop
-                    exit_type = "trailing_stop"
-                    break
-
-            if bar["bar_minute"] >= eod_exit_minute:
-                exit_price = bar_close
-                exit_type = "eod_close"
-                break
-
-        if exit_price is None and bars:
-            exit_price = bars[-1]["close"] or entry_price
-            exit_type = "eod_close"
-
-        if exit_price is None or exit_price <= 0:
-            continue
-
-        # Apply exit slippage
-        exit_price = exit_price * (1 - slippage_bps / 10000)
-
-        charges = nse_intraday_charges(order_value)
-        pnl = (exit_price - entry_price) / entry_price * order_value - charges
-
-        trades.append({
-            "symbol": inst,
-            "entry_price": round(entry_price, 2),
-            "exit_price": round(exit_price, 2),
-            "entry_minute": entry_minute,
-            "exit_type": exit_type,
-            "pnl": round(pnl, 2),
-            "pnl_pct": round((exit_price - entry_price) / entry_price * 100, 4),
-            "charges": round(charges, 2),
-            "order_value": round(order_value, 2),
-        })
-
-        day_pnl += pnl
-        positions_taken += 1
-        margin_used += order_value
-
-    return trades, day_pnl
+    session = BreakoutSession(
+        last_entry=555 + config.get("max_entry_bar", 120),
+        square_off=config.get("eod_exit_minute", 925),
+        local_parquet=True,
+    )
+    return simulate_day(minute_df, eligible_instruments, signal_day_highs, config, margin,
+                        session=session)
 
 
 # ── Pipeline ─────────────────────────────────────────────────────────────
@@ -499,10 +196,7 @@ def run_pipeline(config: dict) -> dict:
     initial_capital = config.get("initial_capital", 1_000_000)
     prefetch_days = config.get("prefetch_days", 500)
 
-    start_epoch = int(datetime.strptime(start_date, "%Y-%m-%d")
-                      .replace(tzinfo=timezone.utc).timestamp())
-    end_epoch = int(datetime.strptime(end_date, "%Y-%m-%d")
-                    .replace(tzinfo=timezone.utc).timestamp())
+    start_epoch, end_epoch = date_epoch(start_date), date_epoch(end_date)
     prefetch_epoch = start_epoch - int(prefetch_days * 1.5 * SECONDS_IN_ONE_DAY)
 
     # Phase 1: Load all data
@@ -519,7 +213,7 @@ def run_pipeline(config: dict) -> dict:
     for _, _, month_epoch in months:
         universe = select_universe(df_daily, month_epoch, top_n, min_turnover)
         for inst in universe:
-            fmp_sym = inst.replace("NSE:", "") + ".NS"
+            fmp_sym = parquet_symbol(inst)
             all_universe_symbols.add(fmp_sym)
     print(f"  Universe symbols (all months): {len(all_universe_symbols)}")
 
@@ -580,7 +274,7 @@ def run_pipeline(config: dict) -> dict:
         if v is not None:
             sweep_params[k] = v if isinstance(v, list) else [v]
 
-    combos = _cartesian(sweep_params) if sweep_params else [{}]
+    combos = _cartesian(sweep_params)
     n_day_high = config.get("n_day_high", 3)
     n_day_ma = config.get("n_day_ma", 10)
 
@@ -589,22 +283,15 @@ def run_pipeline(config: dict) -> dict:
 
     for cfg_idx, sim_params in enumerate(combos):
         cfg_start = time.time()
-        margin = float(initial_capital)
-        all_trades = []
-        equity_points = [(start_epoch, margin)]
+        book = BreakoutBook(start_epoch, initial_capital)
 
-        for month_start, month_end, month_epoch in months:
+        for _, month_end, month_epoch in months:
             universe = select_universe(df_daily, month_epoch, top_n, min_turnover)
             if not universe:
                 continue
 
-            m_start_epoch = int(datetime.strptime(month_start, "%Y-%m-%d")
-                                .replace(tzinfo=timezone.utc).timestamp())
-            m_end_epoch = int(datetime.strptime(month_end, "%Y-%m-%d")
-                              .replace(tzinfo=timezone.utc).timestamp())
-
             signals, _daily_highs = compute_daily_signals(
-                df_daily, universe, m_start_epoch, m_end_epoch,
+                df_daily, universe, month_epoch, date_epoch(month_end),
                 n_day_high=n_day_high, n_day_ma=n_day_ma,
                 regime_bull_epochs=bull_epochs,
             )
@@ -644,25 +331,20 @@ def run_pipeline(config: dict) -> dict:
                 # minute_daily_highs has FMP format like "RELIANCE.NS"
                 sig_highs_for_sim = {}
                 for inst in signals[epoch]:
-                    fmp_sym = inst.replace("NSE:", "") + ".NS"
+                    fmp_sym = parquet_symbol(inst)
                     if fmp_sym in signal_minute_highs:
                         sig_highs_for_sim[inst] = signal_minute_highs[fmp_sym]
 
                 day_trades, day_pnl = simulate_intraday_day(
                     minute_df, signals[epoch],
                     sig_highs_for_sim,
-                    sim_params, margin,
+                    sim_params, book.margin,
                 )
 
-                margin += day_pnl
-                next_date_str = datetime.fromtimestamp(
-                    next_epoch, tz=timezone.utc).strftime("%Y-%m-%d")
-                all_trades.extend([
-                    {**t, "trade_date": next_date_str} for t in day_trades
-                ])
-                equity_points.append((next_epoch, margin))
+                book.record_day(next_epoch, day_trades, day_pnl)
 
         # Compute metrics
+        margin, all_trades, equity_points = book.margin, book.trades, book.equity_points
         cfg_elapsed = round(time.time() - cfg_start, 1)
         total_return = (margin / initial_capital - 1) * 100
         years = (end_epoch - start_epoch) / (365.25 * SECONDS_IN_ONE_DAY)
@@ -697,7 +379,7 @@ def run_pipeline(config: dict) -> dict:
             mean_r = sum(daily_returns) / len(daily_returns)
             var_r = sum((r - mean_r) ** 2 for r in daily_returns) / (len(daily_returns) - 1)
             vol = math.sqrt(var_r) * math.sqrt(252)
-            sharpe = (cagr / 100 - 0.065) / vol if vol > 0 else 0
+            sharpe = (cagr / 100 - INR_RISK_FREE_RATE) / vol if vol > 0 else 0
         else:
             sharpe = 0
             vol = 0
@@ -736,34 +418,6 @@ def run_pipeline(config: dict) -> dict:
         "n_configs": len(combos),
         "results": results,
     }
-
-
-# ── Helpers ──────────────────────────────────────────────────────────────
-
-def _month_boundaries(start_date: str, end_date: str) -> list[tuple]:
-    months = []
-    dt = datetime.strptime(start_date, "%Y-%m-%d")
-    end_dt = datetime.strptime(end_date, "%Y-%m-%d")
-    while dt <= end_dt:
-        month_start = dt.strftime("%Y-%m-%d")
-        if dt.month == 12:
-            next_month = dt.replace(year=dt.year + 1, month=1, day=1)
-        else:
-            next_month = dt.replace(month=dt.month + 1, day=1)
-        month_end_dt = min(next_month - timedelta(days=1), end_dt)
-        month_end = month_end_dt.strftime("%Y-%m-%d")
-        month_epoch = int(dt.replace(tzinfo=timezone.utc).timestamp())
-        months.append((month_start, month_end, month_epoch))
-        dt = next_month
-    return months
-
-
-def _cartesian(params: dict) -> list[dict]:
-    if not params:
-        return [{}]
-    keys = list(params.keys())
-    vals = [params[k] for k in keys]
-    return [dict(zip(keys, combo)) for combo in product(*vals)]
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────
