@@ -48,7 +48,7 @@ python3.12 -m venv .venv
 
 ## Tests and CI gates
 
-This repo has no CI workflows, Makefile or `pyproject.toml`. Before merging, run the full suite from the repo root.
+Every pull request runs the `pytest` and `regression-compare` checks (`.github/workflows/tests.yml`). The [snapshot guide](tests/regression/snapshots/README.md) has the commands and the recapture rule. There's no Makefile or `pyproject.toml`. Before merging, run the full suite from the repo root.
 
 ```bash
 .venv/bin/python -m pytest tests studies/catalog_realism -q
@@ -59,7 +59,7 @@ This repo has no CI workflows, Makefile or `pyproject.toml`. Before merging, run
 
 ## How changes ship
 
-- No CI runs on a pull request or a merge. A merge to `main` builds and deploys nothing.
+- A merge to `main` runs no CI and builds and deploys nothing.
 - The platform's backtest image holds only `run.py`, `requirements.txt`, `engine/`, `lib/`, `tests/test_pipeline.py` and each `strategies/<name>/config.yaml`, so code in those imports nothing else from the repo (`tests/test_engine_imports.py`).
 - `run_remote.py` uploads files from the local working tree to a Ceta Research cloud project when it runs (unless `--no-sync`), so a remote run uses your checkout, not `main`.
 
