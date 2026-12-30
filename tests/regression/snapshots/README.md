@@ -1,10 +1,13 @@
 # Regression snapshots
 
 Captured on 2026-12-30 with engine commit `129696ec05b4b12b777772813a0c07df0f5fa9fe`
-and current `nse.nse_charting_day` data. The YAML inputs below match the
-settings at the original capture (`1b572ce`). The EOD champion from that
-commit now lives in the [experiments folder](../../../strategies/eod_breakout/experiments/config_champion_pre_2026-04-27.yaml).
-The current EOD `config_champion.yaml` uses different settings.
+and that day's `nse.nse_charting_day` data. The three YAML files below
+have the same settings as their counterparts at `1b572ce`.
+
+The April EOD pin came from an earlier champion with different settings
+and 833 trades. This pin uses the [archived EOD config](../../../strategies/eod_breakout/experiments/config_champion_pre_2026-04-27.yaml)
+from the [23 April run](../../../strategies/eod_breakout/OPTIMIZATION.md#promotion-history).
+The current EOD `config_champion.yaml` has changed again.
 
 | Snapshot | Config ID | CAGR | Calmar | Sharpe | Trades |
 |---|---|---:|---:|---:|---:|
@@ -27,6 +30,10 @@ benchmark data (2007-09-17). It reports `benchmark_unreadable`. None of
 the pinned metrics needs the benchmark.
 
 ## Reproduce the pins
+
+These commands replace the pre-flight in the historical
+[optimization prompt](../../../docs/OPTIMIZATION_PROMPT.md#pre-flight-checks).
+Use the archived EOD config and expect all three comparisons to pass.
 
 From the repository root, activate the Python environment and set
 `CR_API_KEY` for the data queries. The results stay under `results/`,
@@ -51,10 +58,29 @@ or exceeds both tolerances (absolute `1e-6`, relative `1e-4`).
 It doesn't check config identity. Verify the input and the selected row
 when you review a result.
 
-Historical data can change. Check the result's provenance for the engine
-commit, fetch dates and warnings. Review the equity curve and trades to
-explain the differences. Fix unintended changes before updating a pin.
-Only capture a result you've reviewed and accepted as the new baseline.
+A split adjustment can change past prices without changing the fetch dates
+or row count. If a pin fails, compare the code before and after your change
+on the same day's data.
+
+1. Run the same YAML on the commit immediately before your change and on
+   your changed code, back to back. Save both results under distinct names.
+2. From the changed checkout, capture the earlier result under an unused
+   temporary name and compare the new result against it. For example, with
+   both files in this checkout's `results/` directory, run
+
+   ```bash
+   python -m tests.regression.snapshot capture results/before.json eod_control
+   python -m tests.regression.snapshot compare eod_control results/after.json
+   ```
+
+3. Delete `tests/regression/snapshots/eod_control.json` after the comparison,
+   even if it fails. Keep the committed pins intact.
+
+If the control matches, your change didn't move the metrics on that day's
+data. If it differs, check for a feed update between runs and inspect the
+selected rows, equity curves and trades. Fix unintended changes before
+updating a pin. Only capture a permanent replacement after you've reviewed
+and accepted the result.
 
 ```bash
 python -m tests.regression.snapshot capture <result.json> <snapshot_name>

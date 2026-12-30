@@ -6,7 +6,7 @@ Unit tests for `engine/` and `lib/`, plus the regression snapshot tool and verif
 
 ## Layout
 
-- `regression/snapshot.py` pins the summary metrics of a result JSON and diffs a later one. Commands and the re-capture rule: `regression/snapshots/README.md`. The three pins date from 2026-04-22, before the 2026-10-09 ranking default change.
+- `regression/snapshot.py` pins the summary metrics of a result JSON and diffs a later one. Commands and the re-capture rule: `regression/snapshots/README.md`.
 
 ## Writing a test
 
