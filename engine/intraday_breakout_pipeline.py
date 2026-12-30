@@ -19,9 +19,7 @@ import json
 import os
 import sys
 import time
-from collections import defaultdict
 from datetime import datetime, timezone, timedelta
-from itertools import product
 
 import polars as pl
 import yaml
@@ -30,29 +28,18 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_ROOT)
 
 from engine.calendar import try_get_calendar
-from engine.charges import intraday_round_trip_charges
-from engine.constants import INR_RISK_FREE_RATE
+from engine.constants import INR_RISK_FREE_RATE, SECONDS_IN_ONE_DAY
+from engine.intraday_breakout import (
+    BreakoutBook, BreakoutSession, cartesian as _cartesian, daily_signals, date_epoch,
+    intraday_charges_fn as _intraday_charges_fn, month_boundaries as _month_boundaries,
+    select_universe, simulate_day, to_fmp_symbol as _to_fmp_symbol,
+)
 from engine.errors import DataFetchError, reading
 from engine.internal_regime import compute_internal_regime_epochs_hysteresis, compute_internal_regime_epochs
 from lib import provenance
 from lib.backtest_result import BacktestResult, SweepResult
 from lib.cr_client import CetaResearch
 from lib.equity_curve import Frequency
-from lib.trade_metrics import gross_trade_pnl
-
-SECONDS_IN_ONE_DAY = 86400
-
-_FMP_SUFFIX = {"NSE": ".NS", "BSE": ".BO", "LSE": ".L"}
-
-
-def _to_fmp_symbol(instrument: str, exchange: str = "NSE") -> str:
-    bare = instrument.split(":", 1)[1] if ":" in instrument else instrument
-    suffix = _FMP_SUFFIX.get(exchange.upper(), "")
-    return f"{bare}{suffix}" if suffix and not bare.endswith(suffix) else bare
-
-
-def _intraday_charges_fn(exchange: str):
-    return lambda order_value: intraday_round_trip_charges(exchange, order_value)
 
 
 # ── Data fetching ────────────────────────────────────────────────────────
@@ -67,8 +54,7 @@ def fetch_daily_data(client: CetaResearch, start_date: str, end_date: str,
 
     # nse_charting_day has: date_epoch, symbol, open, high, low, close, volume
     pf_epoch = int(pf_dt.replace(tzinfo=timezone.utc).timestamp())
-    end_epoch = int(datetime.strptime(end_date, "%Y-%m-%d")
-                    .replace(tzinfo=timezone.utc).timestamp())
+    end_epoch = date_epoch(end_date)
 
     sql = f"""
     SELECT
@@ -161,10 +147,8 @@ def fetch_minute_bars_batch(client: CetaResearch,
     sym_list = ", ".join(f"'{s}'" for s in sorted(all_symbols))
 
     # Convert date range to epochs
-    m_start_epoch = int(datetime.strptime(month_start, "%Y-%m-%d")
-                        .replace(tzinfo=timezone.utc).timestamp())
-    m_end_epoch = int(datetime.strptime(month_end, "%Y-%m-%d")
-                      .replace(tzinfo=timezone.utc).timestamp()) + SECONDS_IN_ONE_DAY
+    m_start_epoch = date_epoch(month_start)
+    m_end_epoch = date_epoch(month_end) + SECONDS_IN_ONE_DAY
 
     cal = try_get_calendar(exchange)
     if cal is not None:
@@ -208,32 +192,6 @@ def fetch_minute_bars_batch(client: CetaResearch,
         return result
 
 
-# ── Universe selection ───────────────────────────────────────────────────
-
-def select_universe(df_daily: pl.DataFrame, month_epoch: int,
-                    top_n: int = 100,
-                    min_turnover: float = 500_000_000) -> list[str]:
-    """Select top N stocks by avg daily turnover in the prior month."""
-    # Prior month window: 30 trading days before month_epoch
-    window_start = month_epoch - 30 * SECONDS_IN_ONE_DAY
-    window_end = month_epoch
-
-    df_window = df_daily.filter(
-        (pl.col("date_epoch") >= window_start)
-        & (pl.col("date_epoch") < window_end)
-    )
-
-    avg_turnover = (
-        df_window.group_by("instrument", maintain_order=True)
-        .agg(pl.col("turnover").mean().alias("avg_turnover"))
-        .filter(pl.col("avg_turnover") >= min_turnover)
-        .sort(["avg_turnover", "instrument"], descending=[True, False])
-        .head(top_n)
-    )
-
-    return avg_turnover["instrument"].to_list()
-
-
 # ── Daily signal computation ─────────────────────────────────────────────
 
 def compute_daily_signals(
@@ -262,19 +220,6 @@ def compute_daily_signals(
             if cal.is_trading_day(datetime.fromtimestamp(cal.resolve_session_date_epoch(ep), tz=timezone.utc).date())
         ]
         df = df.filter(pl.col("date_epoch").is_in(open_epochs))
-    df = df.sort(["instrument", "date_epoch"])
-
-    # Compute indicators
-    df = df.with_columns([
-        pl.col("close")
-        .rolling_mean(window_size=n_day_ma, min_samples=1)
-        .over("instrument")
-        .alias("n_day_ma"),
-        pl.col("close")
-        .rolling_max(window_size=n_day_high, min_samples=1)
-        .over("instrument")
-        .alias("n_day_high_val"),
-    ])
 
     # Compute regime: internal breadth with hysteresis
     # Need scanner_config_ids for internal regime — mark all as passed
@@ -295,34 +240,9 @@ def compute_daily_signals(
         )
 
     n_bull = len([e for e in bull_epochs if start_epoch <= e <= end_epoch])
-    total_days = len(df.filter(
-        (pl.col("date_epoch") >= start_epoch)
-        & (pl.col("date_epoch") <= end_epoch)
-    )["date_epoch"].unique())
     print(f"    Regime: {n_bull} bull days (universe breadth, hysteresis {regime_entry_threshold}/{regime_exit_threshold})")
 
-    # Filter to sim range
-    df = df.filter(
-        (pl.col("date_epoch") >= start_epoch)
-        & (pl.col("date_epoch") <= end_epoch)
-    )
-
-    # Entry filter: breakout + bullish candle + regime
-    df_signals = df.filter(
-        (pl.col("close") >= pl.col("n_day_high_val"))
-        & (pl.col("close") > pl.col("n_day_ma"))
-        & (pl.col("close") > pl.col("open"))
-        & (pl.col("date_epoch").is_in(list(bull_epochs)))
-    )
-
-    # Group by date_epoch -> list of eligible instruments
-    signals: dict[int, list[str]] = {}
-    for row in df_signals.select(["date_epoch", "instrument", "close"]).to_dicts():
-        epoch = row["date_epoch"]
-        if epoch not in signals:
-            signals[epoch] = []
-        signals[epoch].append(row["instrument"])
-
+    signals, _ = daily_signals(df, start_epoch, end_epoch, n_day_high, n_day_ma, bull_epochs)
     print(f"    Daily signals: {len(signals)} days with entries, "
           f"{sum(len(v) for v in signals.values())} total candidates")
 
@@ -350,9 +270,6 @@ def simulate_intraday_day(
 
     Returns (trade_list, day_pnl).
     """
-    target_pct = config.get("target_pct", 1.5) / 100
-    stop_pct = config.get("stop_pct", 0.75) / 100
-    trailing_stop_pct = config.get("trailing_stop_pct", 0) / 100
     max_entry_bar = config.get("max_entry_bar", 120)  # bars from session start
     cal = try_get_calendar(exchange)
     if cal is not None:
@@ -372,124 +289,15 @@ def simulate_intraday_day(
     else:
         eod_exit_minute = min(default_exit_minute, close_minute - 1)
     max_entry_minute = min(open_minute + max_entry_bar, eod_exit_minute - 1)
-    max_positions = config.get("max_positions", 5)
-    order_value = margin / max_positions if max_positions > 0 else 0
-    charges_fn = _intraday_charges_fn(exchange)
-
-    if order_value <= 0 or minute_df.is_empty() or max_entry_minute < open_minute:
+    if max_entry_minute < open_minute:
         return [], 0.0
 
-    trades = []
-    day_pnl = 0.0
-    positions_taken = 0
-
-    for inst in eligible_instruments:
-        if positions_taken >= max_positions:
-            break
-
-        # Get instrument's FMP symbol
-        fmp_sym = _to_fmp_symbol(inst, exchange)
-        prior_high = signal_day_highs.get(inst)
-        if prior_high is None or prior_high <= 0:
-            continue
-
-        # Get this instrument's minute bars within the half-open calendar session [open, close)
-        inst_bars = minute_df.filter(pl.col("symbol") == fmp_sym)
-        if trade_date is not None:
-            inst_bars = inst_bars.filter(
-                (pl.col("bar_minute") >= open_minute) & (pl.col("bar_minute") < close_minute)
-            )
-        inst_bars = inst_bars.sort("bar_minute")
-        if inst_bars.is_empty():
-            continue
-
-        bars = inst_bars.to_dicts()
-
-        # Find entry: first bar where high > prior_day_high within max_entry_bar
-        entry_price = None
-        entry_idx = None
-        entry_minute = None
-
-        for i, bar in enumerate(bars):
-            if bar["bar_minute"] > max_entry_minute:
-                break
-            if bar["high"] and bar["high"] > prior_high:
-                # Entry at breakout price (prior_high + small buffer)
-                entry_price = prior_high
-                entry_idx = i
-                entry_minute = bar["bar_minute"]
-                break
-
-        if entry_price is None:
-            continue
-
-        # Simulate exit from entry bar onward
-        max_price = entry_price
-        exit_price = None
-        exit_type = None
-
-        for j in range(entry_idx, len(bars)):
-            bar = bars[j]
-            bar_high = bar["high"] or entry_price
-            bar_low = bar["low"] or entry_price
-            bar_close = bar["close"] or entry_price
-
-            max_price = max(max_price, bar_high)
-
-            # Target check
-            if target_pct > 0 and bar_high >= entry_price * (1 + target_pct):
-                exit_price = entry_price * (1 + target_pct)
-                exit_type = "target"
-                break
-
-            # Stop check
-            if stop_pct > 0 and bar_low <= entry_price * (1 - stop_pct):
-                exit_price = entry_price * (1 - stop_pct)
-                exit_type = "stop"
-                break
-
-            # Trailing stop check
-            if trailing_stop_pct > 0 and max_price > entry_price:
-                trail_stop = max_price * (1 - trailing_stop_pct)
-                if bar_low <= trail_stop:
-                    exit_price = trail_stop
-                    exit_type = "trailing_stop"
-                    break
-
-            # EOD exit
-            if bar["bar_minute"] >= eod_exit_minute:
-                exit_price = bar_close
-                exit_type = "eod_close"
-                break
-
-        # If no exit triggered, use last bar's close
-        if exit_price is None and bars:
-            exit_price = bars[-1]["close"] or entry_price
-            exit_type = "eod_close"
-
-        if exit_price is None or exit_price <= 0:
-            continue
-
-        # Compute P&L with intraday charges
-        charges = charges_fn(order_value)
-        pnl = gross_trade_pnl(entry_price, exit_price, order_value=order_value) - charges
-
-        trades.append({
-            "symbol": inst,
-            "entry_price": entry_price,
-            "exit_price": exit_price,
-            "entry_minute": entry_minute,
-            "exit_type": exit_type,
-            "pnl": round(pnl, 2),
-            "pnl_pct": round((exit_price - entry_price) / entry_price * 100, 4),
-            "charges": round(charges, 2),
-            "order_value": order_value,
-        })
-
-        day_pnl += pnl
-        positions_taken += 1
-
-    return trades, day_pnl
+    session = BreakoutSession(
+        max_entry_minute, eod_exit_minute, exchange,
+        bounds=(open_minute, close_minute) if trade_date is not None else None,
+    )
+    return simulate_day(minute_df, eligible_instruments, signal_day_highs, config, margin,
+                        session=session)
 
 
 # ── Pipeline orchestrator ────────────────────────────────────────────────
@@ -529,7 +337,7 @@ def run_intraday_breakout_pipeline(config_path: str) -> SweepResult:
         for k, v in section.items():
             sweep_params[k] = v if isinstance(v, list) else [v]
 
-    combos = list(_cartesian(sweep_params))
+    combos = _cartesian(sweep_params)
     print(f"  Config combinations: {len(combos)}")
 
     sweep = SweepResult("intraday_breakout", "PORTFOLIO", exchange,
@@ -542,10 +350,7 @@ def run_intraday_breakout_pipeline(config_path: str) -> SweepResult:
     df_daily = fetch_daily_data(client, start_date, end_date,
                                 prefetch_days=static.get("prefetch_days", 500))
 
-    start_epoch = int(datetime.strptime(start_date, "%Y-%m-%d")
-                      .replace(tzinfo=timezone.utc).timestamp())
-    end_epoch = int(datetime.strptime(end_date, "%Y-%m-%d")
-                    .replace(tzinfo=timezone.utc).timestamp())
+    start_epoch = date_epoch(start_date)
 
     for cfg_idx, params in enumerate(combos):
         print(f"\n--- Config {cfg_idx + 1}/{len(combos)}: {params} ---")
@@ -557,10 +362,7 @@ def run_intraday_breakout_pipeline(config_path: str) -> SweepResult:
         months = _month_boundaries(start_date, end_date)
         print(f"  Processing {len(months)} months")
 
-        margin = float(initial_capital)
-        all_trades = []
-        equity_points = []  # (epoch, value)
-        equity_points.append((start_epoch, margin))
+        book = BreakoutBook(start_epoch, initial_capital)
         executed_dates: set[str] = set()
 
         for month_start, month_end, month_epoch in months:
@@ -570,10 +372,7 @@ def run_intraday_breakout_pipeline(config_path: str) -> SweepResult:
                 continue
 
             # Phase 2: Daily signals for this month
-            m_start_epoch = int(datetime.strptime(month_start, "%Y-%m-%d")
-                                .replace(tzinfo=timezone.utc).timestamp())
-            m_end_epoch = int(datetime.strptime(month_end, "%Y-%m-%d")
-                              .replace(tzinfo=timezone.utc).timestamp())
+            m_start_epoch, m_end_epoch = month_epoch, date_epoch(month_end)
 
             signals = compute_daily_signals(
                 df_daily, universe, m_start_epoch, m_end_epoch,
@@ -627,24 +426,16 @@ def run_intraday_breakout_pipeline(config_path: str) -> SweepResult:
                 day_trades, day_pnl = simulate_intraday_day(
                     minute_df, signals[epoch],
                     signal_day_highs.get(epoch, {}),
-                    params, margin,
+                    params, book.margin,
                     trade_date=next_date,
                     exchange=exchange,
                 )
 
-                margin += day_pnl
-                all_trades.extend([
-                    {**t, "trade_date": next_date} for t in day_trades
-                ])
+                book.record_day(date_epoch(next_date), day_trades, day_pnl)
                 month_trades += len(day_trades)
 
-                # Record equity point
-                next_epoch = int(datetime.strptime(next_date, "%Y-%m-%d")
-                                 .replace(tzinfo=timezone.utc).timestamp())
-                equity_points.append((next_epoch, margin))
-
             print(f"    {month_start}: {month_trades} trades, "
-                  f"margin={margin:,.0f}")
+                  f"margin={book.margin:,.0f}")
 
             gc.collect()
 
@@ -653,12 +444,11 @@ def run_intraday_breakout_pipeline(config_path: str) -> SweepResult:
                             initial_capital, risk_free_rate=INR_RISK_FREE_RATE,
                             equity_curve_frequency=Frequency.DAILY_TRADING)
 
-        for ep, val in equity_points:
+        for ep, val in book.equity_points:
             br.add_equity_point(ep, val)
 
-        for t in all_trades:
-            trade_epoch = int(datetime.strptime(t["trade_date"], "%Y-%m-%d")
-                              .replace(tzinfo=timezone.utc).timestamp())
+        for t in book.trades:
+            trade_epoch = date_epoch(t["trade_date"])
             br.add_trade(trade_epoch, trade_epoch, t["entry_price"], t["exit_price"],
                          order_value=t["order_value"], charges=t["charges"], symbol=t["symbol"])
 
@@ -671,7 +461,7 @@ def run_intraday_breakout_pipeline(config_path: str) -> SweepResult:
         calmar = s.get("calmar_ratio") or 0
         print(f"\n  Result: CAGR={cagr:.2f}% MDD={max_dd:.2f}% "
               f"Sharpe={sharpe:.3f} Calmar={calmar:.3f} "
-              f"Trades={len(all_trades)}")
+              f"Trades={len(book.trades)}")
 
     elapsed = round(time.time() - pipeline_start, 1)
     print(f"\n--- Intraday Breakout Pipeline Complete: {elapsed}s ---")
@@ -680,32 +470,6 @@ def run_intraday_breakout_pipeline(config_path: str) -> SweepResult:
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────
-
-def _month_boundaries(start_date: str, end_date: str) -> list[tuple]:
-    """Generate (month_start, month_end, month_start_epoch) tuples."""
-    months = []
-    dt = datetime.strptime(start_date, "%Y-%m-%d")
-    end_dt = datetime.strptime(end_date, "%Y-%m-%d")
-
-    while dt <= end_dt:
-        month_start = dt.strftime("%Y-%m-%d")
-        # Month end: last day of this month
-        if dt.month == 12:
-            next_month = dt.replace(year=dt.year + 1, month=1, day=1)
-        else:
-            next_month = dt.replace(month=dt.month + 1, day=1)
-        month_end_dt = next_month - timedelta(days=1)
-        if month_end_dt > end_dt:
-            month_end_dt = end_dt
-        month_end = month_end_dt.strftime("%Y-%m-%d")
-
-        month_epoch = int(dt.replace(tzinfo=timezone.utc).timestamp())
-        months.append((month_start, month_end, month_epoch))
-
-        dt = next_month
-
-    return months
-
 
 def _compute_signal_day_highs(df_daily: pl.DataFrame, universe: list[str],
                                start_epoch: int, end_epoch: int) -> dict:
@@ -761,15 +525,6 @@ def _next_trading_day(df_daily: pl.DataFrame, epoch: int,
 
     next_epoch = next_days["date_epoch"][0]
     return datetime.fromtimestamp(next_epoch, tz=timezone.utc).strftime("%Y-%m-%d")
-
-
-def _cartesian(params: dict) -> list[dict]:
-    """Cartesian product of param lists."""
-    if not params:
-        return [{}]
-    keys = list(params.keys())
-    vals = [params[k] for k in keys]
-    return [dict(zip(keys, combo)) for combo in product(*vals)]
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────
