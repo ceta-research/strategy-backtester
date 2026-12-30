@@ -27,6 +27,7 @@ Typical flow:
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 from pathlib import Path
@@ -168,6 +169,10 @@ def compare(name, result_path):
         if e is None or a is None:
             diffs.append({"field": field, "expected": e, "actual": a,
                           "reason": "null_mismatch"})
+            continue
+        if not math.isfinite(e) or not math.isfinite(a):
+            diffs.append({"field": field, "expected": e, "actual": a,
+                          "reason": "non_finite"})
             continue
         diff = abs(a - e)
         rel_diff = diff / abs(e) if e != 0 else diff

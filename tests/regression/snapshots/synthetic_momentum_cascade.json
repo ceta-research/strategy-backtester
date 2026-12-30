@@ -1,0 +1,27 @@
+{
+  "strategy": "momentum_cascade",
+  "params": {
+    "config_id": "1_1_1_1"
+  },
+  "instrument": "PORTFOLIO",
+  "exchange": "NSE",
+  "pinned_metrics": {
+    "cagr": 0.06434404643922376,
+    "total_return": 0.06411692796080626,
+    "max_drawdown": -0.020992240051022706,
+    "annualized_volatility": 0.023965893935547652,
+    "sharpe_ratio": -0.027370293907680865,
+    "sortino_ratio": -0.02762219754247169,
+    "calmar_ratio": 3.0651348442487456,
+    "total_trades": 34,
+    "win_rate": 0.9118,
+    "profit_factor": 3.0608,
+    "final_value": 10641169.28,
+    "peak_value": 10645479.26
+  },
+  "tolerance": {
+    "abs": 1e-06,
+    "rel": 0.0001
+  },
+  "source_result": "results/regression/synthetic_momentum_cascade.json"
+}
