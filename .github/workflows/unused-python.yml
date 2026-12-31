@@ -1,0 +1,31 @@
+name: Unused Python imports and variables
+
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install Ruff
+        run: >-
+          python -I -m pip --isolated install --disable-pip-version-check
+          --no-cache-dir --only-binary=:all: --no-deps ruff==0.17.8
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Review helper changes with the workflow and refresh this line with sha256sum.
+      - name: Verify the report script from the pull request
+        run: echo '84d5f6cfd5c3e903b35b9175b35867f06f48b42f2ace4b03796b0680b73130b7  scripts/report_unused.py' | sha256sum --check
+      - name: Report findings on changed lines
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python -I scripts/report_unused.py
