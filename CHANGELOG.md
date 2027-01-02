@@ -20,16 +20,16 @@ The first version with a package. The changes are those since engine commit `d51
 
 ### End-of-day results, any strategy
 
-- Runs leave out days with fewer than half the usual number of stocks. With an API provider they also leave out days the exchange was closed. A local provider with listed symbols keeps every day. (#37)
+- Runs leave out days with fewer than half the usual number of stocks. With an API provider they also leave out the closed days in the exchange calendar, which covers 2025 to 2027. A local provider with listed symbols keeps every day. (#37)
 - The equity curve ends after the end-of-run sale, so final value, total return and CAGR include that sale's costs. (#38)
 - Runs on NSE or BSE alone use a 6.5% annual risk-free rate. Set `static.risk_free_rate: 0.02` for the old figure. Other runs, JSON rules and Python signals use 2%. (#68)
 - A run on one known exchange with no `static.benchmark` is compared with that exchange's price index. Set `static.benchmark: ""` for none. (#59)
-- A symbol benchmark leaves out bars from days the exchange was closed. On NSE it also has more splits adjusted. (#37, #39, #43)
+- A symbol benchmark leaves out the same days. On NSE it also has more splits adjusted. (#37, #39, #43)
 - A sale marked as filled at the close no longer frees cash or a position slot for that day's entries. (#22)
 - Orders and stocks that tie after the existing ranking rules are taken in order of instrument name. (#54)
-- In most strategies, a trade whose last bars have no price ends at its last usable close since entry. It could be lost before. (#66)
+- In `eod_technical`, `eod_breakout`, `momentum_cascade`, `trending_value` and the strategies that use the shared exit walk `walk_forward_exit`, a trade whose last bars have no price ends at its last usable close since entry. It could be lost before. (#66)
 - Order sort `top_performer` no longer crashes when its window holds no earlier order. Those orders keep their previous rank. (#40)
-- An active regime filter with no bullish days blocks every entry. Its average now skips unusable closes, and no entry is allowed until the average is full. (#62)
+- An active regime filter with no bullish days blocks every entry. The regime instrument's average skips unusable closes, and no entry is allowed until it is full. (#62)
 - A day with no reading for the regime instrument can't force a sale or count as a flip on its own. (#62)
 - A start time other than midnight UTC is read as the exchange's local date. (#24)
 
@@ -61,7 +61,7 @@ The first version with a package. The changes are those since engine commit `d51
 
 ### Intraday results
 
-- Runs follow the exchange's calendar: no trades on closed days, and shorter hours on half days and special sessions. Trades carry session times instead of midnight. (#24)
+- Runs follow the exchange's calendar: no trades on closed days, and shorter hours on half days and special sessions. ORB and VWAP trades carry session times instead of midnight. (#24)
 - ORB and VWAP runs on BSE, LSE or `US` select that exchange's stocks. LSE pays UK charges, and `US` pays US charges. (#24)
 - ORB and VWAP sweeps follow hold limits and payouts, screen the first session of each date chunk, and keep a last chunk of one day. (#60, #66)
 - Entries that tie are taken in order of symbol. (#54)
@@ -74,7 +74,7 @@ The first version with a package. The changes are those since engine commit `d51
 - A hosted catalog run also refuses unsupported options and exchanges, and providers other than `cr` outside NSE. (#66)
 - The intraday breakout pipeline refuses exchanges other than NSE. ORB and VWAP runs refuse reversed dates and unknown payout types. (#24, #60, #66)
 - A failed read of data the simulation needs ends the run, and no partial result is saved. A benchmark that can't be read still leaves the run without a comparison, with the reason in the result. (#33, #60)
-- A configured regime instrument with no usable price in the run's window ends the run. (#62)
+- A regime instrument with no usable price in the run's window ends the run when its filter is on. (#62)
 - An `eod_technical` run ends when one of its workers dies. (#45)
 
 ### Output and added features
@@ -92,4 +92,5 @@ The first version with a package. The changes are those since engine commit `d51
 - Exchange calendars for NSE, BSE, the US exchanges and LSE, with NSE's and BSE's 2027 holidays. (#24, #72)
 - The API client waits a limited time for each request and retries more failures. (#33, #41)
 - A symbol with an apostrophe no longer breaks a local run's query. (#36)
-- Standalone runners read parquet files under `BACKTEST_DATA_DIR` or `./data`, and `--output` creates missing folders. (#27, #30)
+- Standalone runners read parquet files under `BACKTEST_DATA_DIR` or `./data`. (#27)
+- `run.py --output` creates missing folders. (#30)
