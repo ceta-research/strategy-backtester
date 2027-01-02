@@ -24,7 +24,7 @@ The first version with a package. The changes are those since engine commit `d51
 - The equity curve ends after the end-of-run sale, so final value, total return and CAGR include that sale's costs. (#38)
 - Runs on NSE or BSE alone use a 6.5% annual risk-free rate. Set `static.risk_free_rate: 0.02` for the old figure. Other runs, JSON rules and Python signals use 2%. (#68)
 - A run on one known exchange with no `static.benchmark` is compared with that exchange's price index. Set `static.benchmark: ""` for none. (#59)
-- A symbol benchmark leaves out the same days. On NSE it also has more splits adjusted. (#37, #39, #43)
+- When its session query finds trading days, a symbol benchmark keeps only bars on those days. On NSE it also has more splits adjusted. (#37, #39, #43)
 - A sale marked as filled at the close no longer frees cash or a position slot for that day's entries. (#22)
 - Orders and stocks that tie after the existing ranking rules are taken in order of instrument name. (#54)
 - In `eod_technical`, `eod_breakout`, `momentum_cascade`, `trending_value` and the strategies that use the shared exit walk `walk_forward_exit`, a trade whose last bars have no price ends at its last usable close since entry. It could be lost before. (#66)
