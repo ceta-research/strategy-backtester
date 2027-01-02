@@ -30,6 +30,7 @@ A position-level backtester for trading strategies. A YAML config drives a pipel
 - `templates/`: starter configs (`eod/config.yaml`, `intraday/config.yaml`).
 - `run.py`: local CLI, `python run.py --list | --strategy <name> | --config <yaml> [--output <json>]` (`--strategy` and `--config` not run here: need `CR_API_KEY`). It sends `static.strategy_type: intraday` to `engine/intraday_pipeline.py`, `strategy_rule` to `engine/rule_pipeline.py`, `python_package` to `engine/python_pipeline.py` and everything else to `engine/pipeline.py`. With `PIPELINE_CONFIG` set, as the platform's run wrapper sets it, the run is hosted: it checks the config before fetching (`engine/hosted.py`), exits 2 on a refusal and 1 when there is no result, with the reason as the last stderr line, and doesn't append to `results/catalog.jsonl`. A local run with no result still exits 0.
 - `ALARM_AUDIT.md`: the engine's silent failure paths, each with a verdict on whether it needs an alarm. Update its row when you change one of those paths.
+- `pyproject.toml`, `CHANGELOG.md`: the package other repos can install, which holds `lib/ceta_backtest_metrics.py` alone, and what changed in each version. The changelog's head says how to release. A change to results, config or output adds its line there.
 - `run_remote.py`: runs a script or pipeline YAML on Ceta Research cloud compute. It writes the gitignored `.remote_project.json` and `.remote_hashes.json`.
 
 ## Setup from a fresh clone
@@ -38,17 +39,17 @@ No Python version is pinned. Use 3.12 or later. On 3.11 one test fails (`tests/t
 
 ```bash
 python3.12 -m venv .venv
-.venv/bin/pip install -r requirements.txt pytest
+.venv/bin/pip install -r requirements.txt pytest "setuptools>=77"
 ```
 
-- `pytest` is not in `requirements.txt`.
+- `pytest` and `setuptools`, which the tests need, are not in `requirements.txt`.
 - Stage files by name, never with `git add -A` or `git add .`.
 - `polars==1.37.1` in `requirements.txt` must match `DEFAULT_DEPENDENCIES` in `lib/cloud_orchestrator.py`, which sets the packages of the cloud project.
 - Without a key you can run the tests, `.venv/bin/python run.py --list` and `.venv/bin/python -m py_compile run.py run_remote.py`.
 
 ## Tests and CI gates
 
-Every pull request runs the `pytest` and `regression-compare` checks (`.github/workflows/tests.yml`). The [snapshot guide](tests/regression/snapshots/README.md) has the commands and the recapture rule. There's no Makefile or `pyproject.toml`. Before merging, run the full suite from the repo root.
+Every pull request runs the `pytest` and `regression-compare` checks (`.github/workflows/tests.yml`). The [snapshot guide](tests/regression/snapshots/README.md) has the commands and the recapture rule. There's no Makefile. Before merging, run the full suite from the repo root.
 
 ```bash
 .venv/bin/python -m pytest tests studies/catalog_realism -q
