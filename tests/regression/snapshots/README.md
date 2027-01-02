@@ -3,7 +3,8 @@
 ## Offline pull request checks
 
 Every pull request runs two checks on Python 3.12. To reproduce them from
-the repository root, install `requirements.txt` and `pytest`, then run
+the repository root, install `requirements.txt`, `pytest` and
+`"setuptools>=77"`, then run
 
 ```bash
 python -m pytest tests studies/catalog_realism -q
