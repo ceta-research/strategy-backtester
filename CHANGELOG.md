@@ -12,47 +12,84 @@ A release is an engine commit that the platform's backtest image already builds 
 
 ## 0.1.0 (unreleased)
 
-The first version with a package. The changes are those since engine commit `d518102d3cb868a97fba3db35827d5ec8eea864f`.
+The first version with a package. The changes are those since engine commit `d518102d3cb868a97fba3db35827d5ec8eea864f`. Each line is a summary: the pull request it names has the exact scope and the exceptions. Where no setting is named, none brings the old behaviour back.
 
 ### Package
 
 - `compute_annual_returns`, `compute_drawdown_series` and `compute_rolling_cagr` can be installed on their own as `ceta-backtest-metrics` and imported from `ceta_backtest_metrics`. They need only Python 3.12 or later. `lib.metrics` still has them.
 
-### Changes to results
+### End-of-day results, any strategy
 
-- End-of-day runs leave out days on which most of the exchange has no bars. (#37)
+- Runs leave out days with fewer than half the usual number of stocks. With an API provider they also leave out days the exchange was closed. A local provider with listed symbols keeps every day. (#37)
 - The equity curve ends after the end-of-run sale, so final value, total return and CAGR include that sale's costs. (#38)
-- NSE and BSE end-of-day runs use a 6.5% annual risk-free rate. Set `static.risk_free_rate: 0.02` for the old figure. (#68)
-- An end-of-day run on one of the catalog's exchanges with no `static.benchmark` is compared with that exchange's price index. Set `benchmark: ""` for none. (#59)
-- Research strategies sell at the next open when a closing price triggers the exit. Set `exit_fill: [close]` under `exit` for the old fill. (#57)
-- Exits filled at the close no longer free cash or a position slot for that morning's entries. (#22)
+- Runs on NSE or BSE alone use a 6.5% annual risk-free rate. Set `static.risk_free_rate: 0.02` for the old figure. Other runs, JSON rules and Python signals use 2%. (#68)
+- A run on one known exchange with no `static.benchmark` is compared with that exchange's price index. Set `static.benchmark: ""` for none. (#59)
+- A symbol benchmark leaves out bars from days the exchange was closed. On NSE it also has more splits adjusted. (#37, #39, #43)
+- A sale marked as filled at the close no longer frees cash or a position slot for that day's entries. (#22)
+- Orders and stocks that tie after the existing ranking rules are taken in order of instrument name. (#54)
+- In most strategies, a trade whose last bars have no price ends at its last usable close since entry. It could be lost before. (#66)
+- Order sort `top_performer` no longer crashes when its window holds no earlier order. Those orders keep their previous rank. (#40)
+- An active regime filter with no bullish days blocks every entry. Its average now skips unusable closes, and no entry is allowed until the average is full. (#62)
+- A day with no reading for the regime instrument can't force a sale or count as a flip on its own. (#62)
+- A start time other than midnight UTC is read as the exchange's local date. (#24)
+
+### End-of-day results, catalog strategies
+
+- Scanners in one sweep that share a fetch rank and hold stocks separately, and each exchange uses its own symbol list. (#66)
+- With the `cr` provider, scanners on `NASDAQ`, `NYSE` or `AMEX` match stocks by listing venue. They found no orders before. (#66)
+- `low_pe`, `factor_composite` and `trending_value` can't price a sale from before the entry. A position with no usable close is left out and counted in `provenance.warnings`. (#64)
+- `factor_composite` builds its market average from prices before the start date, and skips a rebalance until the average is full. (#62)
+- `trending_value` checks stops through skipped screens, and skips a stock with no bar on the entry day. (#66)
+- `quality_dip_tiered` screens for quality on a fixed calendar, whatever the start date. (#56)
 - `momentum_cascade` sells at the trigger's close when the next open is unusable, and drops the order when that close is unusable too. (#21)
-- Order sort `top_performer` leaves orders unranked when no earlier one falls in its window. It crashed before. (#40)
-- Ties in rank or score are settled by instrument name. (#54)
-- Quality screens and breakout momentum rankings follow a fixed calendar, whatever the start date. (#56)
-- A regime filter with no bullish days blocks every entry, and a missing regime instrument stops the run. (#62)
-- A rebalance exit can't use a price from before its entry. (#64)
-- `nse_charting_repaired` also repairs the scale break of 3 January 2000, splits on days with a big move, and splits listed under a Bombay or older ticker. (#39, #43)
-- Scanners that share a fetch no longer change each other's results, and each exchange's symbol list applies to that exchange alone. (#66)
-- `trending_value` checks stops through skipped screens. Intraday sweeps follow hold limits and payouts. (#66)
-- Intraday trade profit is reported on the full amount invested. (#67)
-- A result reports the slippage rate the run used. It always said 5 basis points before. (#41)
+- `eod_technical` obeys `entry.disable_close_gt_ma: [true]`, which had no effect before. (#35)
+- `eod_technical` takes a regime sale at the open over another sale at the same day's close. (#22)
+
+### End-of-day results, research strategies
+
+- Strategies that sold at the close that triggers an exit now sell at the next open. Set `exit.exit_fill: [close]` for the old fill. (#57)
+- `connors_rsi` and `ibs_mean_reversion` already sold at the next open. They now use the trigger's close when that open is unusable. (#57)
+- Sales at the open settle before the day's purchases, also in `momentum_top_gainers`, `momentum_dip_quality` and `overnight_hold`. Set `simulation.exit_before_entry: [false]` for the old order. `gap_fill` and `momentum_rebalance` still buy first. (#57)
+- In most of these strategies, exit rules also read the last bar of the data, which can change the last trades. (#57)
+- `enhanced_breakout` screens for quality and ranks momentum on a fixed calendar, whatever the start date. (#56)
+
+### Prices from `nse_charting_repaired`
+
+- The scale break of 3 January 2000 is repaired. A run that reads bars from before 2001 also needs the bhavcopy closes around that day. (#39)
+- More splits are adjusted: those on days with a big move, and those listed under a Bombay or older ticker. (#39, #43)
+- When a ticker was reused, a later company's splits no longer change the older company's prices. (#43)
+
+### Intraday results
+
+- Runs follow the exchange's calendar: no trades on closed days, and shorter hours on half days and special sessions. Trades carry session times instead of midnight. (#24)
+- ORB and VWAP runs on BSE, LSE or `US` select that exchange's stocks. LSE pays UK charges, and `US` pays US charges. (#24)
+- ORB and VWAP sweeps follow hold limits and payouts, screen the first session of each date chunk, and keep a last chunk of one day. (#60, #66)
+- Entries that tie are taken in order of symbol. (#54)
+- Trade profit is reported on the full amount invested. Trades carry fractional quantities and unrounded prices. (#67)
+- Saved sweeps record the curve's frequency, so an ensemble annualizes them on trading days. (#66)
 
 ### Runs that now stop
 
-- A config key that no strategy reads, and an unsupported option in a hosted catalog run, are refused before any data is fetched. (#35, #66)
+- An end-of-day config with an unknown section, strategy or key is refused, and so is a slippage rate that isn't a number between -1 and 1. (#35, #41)
+- A hosted catalog run also refuses unsupported options and exchanges, and providers other than `cr` outside NSE. (#66)
+- The intraday breakout pipeline refuses exchanges other than NSE. ORB and VWAP runs refuse reversed dates and unknown payout types. (#24, #60, #66)
 - A failed read of data the simulation needs ends the run, and no partial result is saved. A benchmark that can't be read still leaves the run without a comparison, with the reason in the result. (#33, #60)
+- A configured regime instrument with no usable price in the run's window ends the run. (#62)
 - An `eod_technical` run ends when one of its workers dies. (#45)
 
-### Added
+### Output and added features
 
 - JSON strategy rules and stored Python signals run as daily backtests, with the eligible instruments recorded at each rebalance. (#32, #34, #49, #63)
 - End-of-day experiments can use rolling walk-forward windows. (#48)
-- Named execution profiles, `delivery_v1` and `stress_v1`. (#29)
-- Portfolio turnover in results, and `compute_forward_metrics` for a dated curve and its fills. (#61)
-- Drawdown percentiles from resampled returns, implementation shortfall, and factor scores against forward returns. (#50, #51, #52)
-- The multi-day pairs backtest can charge borrow fees and limit shares, and lists the days it has no rate for. (#53)
-- US end-of-day runs can use a benchmark. (#23)
-- The daily breakout runner keeps holdings whose only exit is the end of the data. (#73)
-- Exchange calendars for NSE, BSE, the US exchanges and LSE, with NSE's and BSE's 2027 holidays. (#24, #72)
+- Local end-of-day runs, JSON rules and Python signals can use the execution profiles `delivery_v1` and `stress_v1`. (#29)
+- Results include portfolio turnover, and `compute_forward_metrics` takes a dated curve and its fills. (#61)
+- End-of-day results report the slippage rate the run used. They always said 5 basis points before. (#41)
 - `provenance.warnings` lists what went wrong with a run's data. (#33)
+- US end-of-day runs on `cr` can use a benchmark. (#23)
+- Drawdown percentiles from resampled returns, implementation shortfall, and factor scores against forward returns. (#50, #51, #52)
+- The multi-day pairs backtest can charge borrow fees and limit shares, and its report lists the days it has no rate for. (#53)
+- The daily runners date orders on the next trading session, and the breakout runner keeps holdings whose only exit is the end of the data. (#72, #73)
+- Exchange calendars for NSE, BSE, the US exchanges and LSE, with NSE's and BSE's 2027 holidays. (#24, #72)
+- The API client waits a limited time for each request and retries more failures. (#33, #41)
+- A symbol with an apostrophe no longer breaks a local run's query. (#36)
+- Standalone runners read parquet files under `BACKTEST_DATA_DIR` or `./data`, and `--output` creates missing folders. (#27, #30)

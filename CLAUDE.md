@@ -35,7 +35,7 @@ A position-level backtester for trading strategies. A YAML config drives a pipel
 
 ## Setup from a fresh clone
 
-No Python version is pinned. Use 3.12 or later. On 3.11 one test fails (`tests/test_metrics_edge.py::TestDualSharpe::test_zero_vol_returns_none_for_both`), because float `sum()` rounds differently before 3.12.
+No Python version is pinned. Use 3.12 or later. On 3.11 `tests/test_metrics_edge.py::TestDualSharpe::test_zero_vol_returns_none_for_both` fails, because float `sum()` rounds differently before 3.12, and so do the two wheel tests in `tests/test_package.py`, because the package needs 3.12.
 
 ```bash
 python3.12 -m venv .venv
