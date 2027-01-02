@@ -12,7 +12,7 @@ A release is an engine commit that the platform's backtest image already builds 
 
 ## 0.1.0 (unreleased)
 
-The first version with a package. The changes are those since engine commit `d518102d3cb868a97fba3db35827d5ec8eea864f`. Each line is a summary: the pull request it names has the exact scope and the exceptions. Where no setting is named, none brings the old behaviour back.
+The first version with a package. The changes are those since engine commit `d518102d3cb868a97fba3db35827d5ec8eea864f`. Each line is a summary of a change we know of. A run can also change in ways the list misses, so rerun an older backtest before you compare it with a new one. Where no setting is named, none brings the old behaviour back.
 
 ### Package
 
@@ -31,19 +31,21 @@ The first version with a package. The changes are those since engine commit `d51
 - Order sort `top_performer` no longer crashes when its window holds no earlier order. Those orders keep their previous rank. (#40)
 - An active regime filter with no bullish days blocks every entry. The regime instrument's average skips unusable closes, and no entry is allowed until it is full. (#62)
 - A day with no reading for the regime instrument can't force a sale or count as a flip on its own. (#62)
+- Each exchange and scanner in a sweep uses its own symbol list, and one with no list covers its whole exchange. It was limited to the symbols listed elsewhere in the sweep before. (#66)
+- With the `cr` provider, scanners on `NASDAQ`, `NYSE` or `AMEX` match stocks by listing venue. They found no orders before. (#66)
 - A start time other than midnight UTC is read as the exchange's local date. (#24)
 
 ### End-of-day results, catalog strategies
 
-- Scanners in one sweep that share a fetch rank and hold stocks separately, and each exchange uses its own symbol list. (#66)
-- With the `cr` provider, scanners on `NASDAQ`, `NYSE` or `AMEX` match stocks by listing venue. They found no orders before. (#66)
+- Scanners in one sweep that share a fetch rank and hold stocks separately. (#66)
 - `low_pe`, `factor_composite` and `trending_value` can't price a sale from before the entry. A position with no usable close is left out and counted in `provenance.warnings`. (#64)
 - `factor_composite` builds its market average from prices before the start date, and skips a rebalance until the average is full. (#62)
 - `trending_value` checks stops through skipped screens, and skips a stock with no bar on the entry day. (#66)
 - `quality_dip_tiered` screens for quality on a fixed calendar, whatever the start date. (#56)
 - `momentum_cascade` sells at the trigger's close when the next open is unusable, and drops the order when that close is unusable too. (#21)
+- `eod_breakout` with `force_exit_on_regime_flip` obeys a separate exit regime even when no entry regime is set. It had no effect before. (#62)
 - `eod_technical` obeys `entry.disable_close_gt_ma: [true]`, which had no effect before. (#35)
-- `eod_technical` takes a regime sale at the open over another sale at the same day's close. (#22)
+- `eod_technical` takes a regime sale at the open over another sale at the same day's close. In a sweep, an open sale and a close sale on one day each keep their own price. (#22)
 
 ### End-of-day results, research strategies
 
@@ -62,8 +64,9 @@ The first version with a package. The changes are those since engine commit `d51
 ### Intraday results
 
 - Runs follow the exchange's calendar: no trades on closed days, and shorter hours on half days and special sessions. ORB and VWAP trades carry session times instead of midnight. (#24)
+- The intraday breakout pipeline trades a signal from a month's last session on the next month's first session. It skipped it before. (#24)
 - ORB and VWAP runs on BSE, LSE or `US` select that exchange's stocks. LSE pays UK charges, and `US` pays US charges. (#24)
-- ORB and VWAP sweeps follow hold limits and payouts, screen the first session of each date chunk, and keep a last chunk of one day. (#60, #66)
+- ORB and VWAP sweeps follow hold limits and payouts, screen the first session of each date chunk, and keep a last chunk of one day. A configuration with no entries stays in the sweep with no trades. (#60, #66)
 - Entries that tie are taken in order of symbol. (#54)
 - Trade profit is reported on the full amount invested. Trades carry fractional quantities and unrounded prices. (#67)
 - Saved sweeps record the curve's frequency, so an ensemble annualizes them on trading days. (#66)
@@ -74,6 +77,7 @@ The first version with a package. The changes are those since engine commit `d51
 - A hosted catalog run also refuses unsupported options and exchanges, and providers other than `cr` outside NSE. (#66)
 - The intraday breakout pipeline refuses exchanges other than NSE. ORB and VWAP runs refuse reversed dates and unknown payout types. (#24, #60, #66)
 - A failed read of data the simulation needs ends the run, and no partial result is saved. A benchmark that can't be read still leaves the run without a comparison, with the reason in the result. (#33, #60)
+- A fundamentals query with no rows ends the run. `factor_composite` went on with momentum alone before. (#33)
 - A regime instrument with no usable price in the run's window ends the run when its filter is on. (#62)
 - An `eod_technical` run ends when one of its workers dies. (#45)
 
