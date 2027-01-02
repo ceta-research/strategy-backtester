@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ceta-backtest-metrics"
+version = "0.1.0"
+description = "Compute drawdowns, annual returns and rolling CAGR for strategy backtests."
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/ceta-research/strategy-backtester"
+Changelog = "https://github.com/ceta-research/strategy-backtester/blob/main/CHANGELOG.md"
+
+[tool.setuptools]
+py-modules = ["ceta_backtest_metrics"]
+package-dir = {"" = "lib"}
