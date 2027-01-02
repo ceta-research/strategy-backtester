@@ -31,7 +31,7 @@ The first version with a package. The changes are those since engine commit `d51
 - Order sort `top_performer` no longer crashes when its window holds no earlier order. Those orders keep their previous rank. (#40)
 - An active regime filter with no bullish days blocks every entry. The regime instrument's average skips unusable closes, and no entry is allowed until it is full. (#62)
 - A day with no reading for the regime instrument can't force a sale or count as a flip on its own. (#62)
-- Each exchange and scanner in a sweep trades only its own symbol list, and one with no list covers its whole exchange. It was limited to the symbols listed elsewhere in the sweep before. `momentum_dip`, `momentum_rebalance`, `momentum_top_gainers` and `forced_selling_dip` still rank or average across the whole sweep, so a scanner with no list can change what the others pick. (#66)
+- Each exchange and scanner in a sweep trades only its own symbol list, and one with no list covers its whole exchange. It was limited to the symbols listed elsewhere in the sweep before. Research strategies that rank or average across stocks still do so over the whole sweep, so there a scanner with no list can change what the others pick. (#66)
 - With the `cr` provider, scanners on `NASDAQ`, `NYSE` or `AMEX` match stocks by listing venue. They found no orders before. (#66)
 - A start time other than midnight UTC is read as the exchange's local date. (#24)
 
