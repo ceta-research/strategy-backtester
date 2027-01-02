@@ -77,7 +77,7 @@ The first version with a package. The changes are those since engine commit `d51
 - A hosted catalog run also refuses unsupported options and exchanges, and providers other than `cr` outside NSE. (#66)
 - The intraday breakout pipeline refuses exchanges other than NSE. ORB and VWAP runs refuse reversed dates and unknown payout types. (#24, #60, #66)
 - A failed read of data the simulation needs ends the run, and no partial result is saved. A benchmark that can't be read still leaves the run without a comparison, with the reason in the result. (#33, #60)
-- A fundamentals query with no rows ends the run. `factor_composite` went on with momentum alone before. (#33)
+- A fundamentals query with no rows ends a `factor_composite`, `low_pe` or `trending_value` run. `factor_composite` went on with momentum alone before. (#33)
 - A regime instrument with no usable price in the run's window ends the run when its filter is on. (#62)
 - An `eod_technical` run ends when one of its workers dies. (#45)
 
